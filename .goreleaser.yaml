@@ -5,35 +5,14 @@ project_name: g0efilter
 
 before:
   hooks:
-    - env GOWORK=off go -C shared mod tidy
     - env GOWORK=off go -C agent mod tidy
-    - env GOWORK=off go -C dashboard mod tidy
     - env GOWORK=off go -C controller mod tidy
-    - env GOWORK=off go -C dashboard generate ./...
-    # Build the dashboard UI so the embedded assets (go:embed ui/dist) are
-    # fresh in released binaries. Requires pnpm on the release runner.
-    - pnpm --dir dashboard/ui install --frozen-lockfile
-    - pnpm --dir dashboard/ui run build
 
 builds:
   - id: g0efilter
     dir: ./agent
     main: .
     binary: g0efilter
-    env: ['CGO_ENABLED=0', 'GOWORK=off']
-    goos: [linux]
-    goarch: [amd64, arm64]
-    flags: ['-trimpath']
-    ldflags:
-      - -s -w
-      - -X main.version={{ .Version }}
-      - -X main.commit={{ .Commit }}
-      - -X main.date={{ .Date }}
-
-  - id: g0efilter-dashboard
-    dir: ./dashboard
-    main: .
-    binary: g0efilter-dashboard
     env: ['CGO_ENABLED=0', 'GOWORK=off']
     goos: [linux]
     goarch: [amd64, arm64]
@@ -83,30 +62,6 @@ dockers_v2:
     labels:
       org.opencontainers.image.source: 'https://github.com/g0lab/g0efilter'
       org.opencontainers.image.title: 'g0efilter'
-      org.opencontainers.image.version: '{{ .Version }}'
-      org.opencontainers.image.revision: '{{ .Commit }}'
-      org.opencontainers.image.created: '{{ .Date }}'
-
-  - id: g0efilter-dashboard
-    dockerfile: ./dashboard/Containerfile
-    ids:
-      - g0efilter-dashboard
-    images:
-      - docker.io/g0lab/g0efilter-dashboard
-      - ghcr.io/g0lab/g0efilter-dashboard
-    tags:
-      - '{{ .Tag }}'
-      - '{{ if not .Prerelease }}v{{ .Major }}{{ end }}'
-      - '{{ if not .Prerelease }}latest{{ end }}'
-    platforms:
-      - linux/amd64
-      - linux/arm64
-    sbom: 'true'
-    flags:
-      - '--provenance=mode=max'
-    labels:
-      org.opencontainers.image.source: 'https://github.com/g0lab/g0efilter'
-      org.opencontainers.image.title: 'g0efilter-dashboard'
       org.opencontainers.image.version: '{{ .Version }}'
       org.opencontainers.image.revision: '{{ .Commit }}'
       org.opencontainers.image.created: '{{ .Date }}'

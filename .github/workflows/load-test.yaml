@@ -1,17 +1,17 @@
 ---
 name: Load Test
 
-# Scaled-up custom stress run. Normal PR e2e already runs tests/e2e/12_load.sh.
+# Scaled-up custom stress run of TestPhase12Load, which normal PR e2e runs at its default size.
 on:
   workflow_dispatch:
     inputs:
       mode:
         description: 'filter mode'
         type: choice
-        options: [https, dns]
+        options: [https, dns, dns-strict]
         default: https
       total:
-        description: 'total blocked connections to fire'
+        description: 'blocked HTTPS connections to fire (blocked HTTP is half this)'
         default: '2000'
       concurrency:
         description: 'concurrent connections per wave'
@@ -19,6 +19,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  GOWORK: 'off'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -28,6 +31,7 @@ jobs:
   load:
     name: ${{ inputs.mode }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Filter egress
         uses: g0lab/g0efilter@47d4d135c7aa2f32c61a16b0d2c93953c8418a62 # v0.10.4
@@ -38,12 +42,35 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Build agent image
+        uses: docker/bake-action@59cb1203cd42bcefd40a1b6d73b589e48c86040e # v7
+        with:
+          # bake resolves the compose file's relative context against the working
+          # directory, not the file's own location as docker compose does.
+          source: tests/e2e
+          files: compose.build.yaml
+          targets: g0efilter
+          load: true
+          set: |
+            g0efilter.cache-from=type=gha,scope=e2e-agent
+
       - name: Set up Docker Compose
         uses: docker/setup-compose-action@54042514f505b273907334ae2b9cdbb9a0213c1a # v2
 
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: tests/e2e/go.mod
+          cache-dependency-path: tests/e2e/go.sum
+
       - name: Run load test
+        working-directory: tests/e2e
         env:
-          FILTER_MODE: ${{ inputs.mode }}
+          E2E_FILTER_MODE: ${{ inputs.mode }}
+          E2E_BUILD: never
           LOAD_TOTAL: ${{ inputs.total }}
           LOAD_CONCURRENCY: ${{ inputs.concurrency }}
-        run: scripts/load.sh
+        run: go test -count=1 -v -p 1 -parallel=1 -timeout=35m -run '^TestPhase12Load$' .

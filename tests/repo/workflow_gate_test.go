@@ -22,9 +22,7 @@ func gatedWorkflows() []string {
 // advisoryJobs report on a pull request without blocking it, so they stay out of the result
 // job's needs. Listing one here is the only way out of the required check.
 func advisoryJobs() map[string]bool {
-	return map[string]bool{
-		".github/workflows/test.yaml:browser": true,
-	}
+	return map[string]bool{}
 }
 
 type workflow struct {

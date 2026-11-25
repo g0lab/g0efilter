@@ -7,10 +7,9 @@ Thanks for helping improve g0efilter.
 Discuss large features or filtering changes in an issue first. Small fixes,
 documentation, and tests can go straight to a pull request.
 
-The supported dev container provides Go, Node/pnpm, `golangci-lint`, and Docker.
-For a local setup, follow the versions pinned by `go.work` and
-`dashboard/ui/package.json`. Docker with the Compose plugin is required only for
-end-to-end tests.
+The supported dev container provides Go, Node, `golangci-lint`, and Docker.
+For a local setup, follow the versions pinned by `go.work` and `action.yml`.
+Docker with the Compose plugin is required only for end-to-end tests.
 
 ## AI usage
 
@@ -31,18 +30,15 @@ checks.
 
 ## Validation
 
-The agent, dashboard, shared library, controller, and test suites have separate
-Go modules. The committed `go.work` joins them for local development, while the
-canonical scripts test each module independently.
+The agent, controller, and test suites have separate Go modules. The committed
+`go.work` joins them for local development, while the canonical scripts test each
+module independently.
 
-Run the script for each area you changed. The UI build is embedded by the
-dashboard, so run `scripts/test-ui.sh` before the Go suite after a clean checkout
-or a frontend change.
+Run the script for each area you changed.
 
 ```sh
 scripts/test-go.sh       # Go generation, tests, vet, lint, and manifest checks
 scripts/test-action.sh   # GitHub Action scripts and tests
-scripts/test-ui.sh       # UI type-check, lint, unit tests, and builds
 ```
 
 `scripts/test-go.sh` runs the controller's envtest suite and installs its test
@@ -77,9 +73,9 @@ E2E_FILTER_MODE=dns-strict go test -count=1 -v -p 1 -parallel=1 -timeout=35m ./.
 ```
 
 Images build automatically when missing; use `E2E_BUILD=force` after changing
-agent or dashboard code. Controller, webhook, or Kubernetes packaging changes
-should also run the opt-in Kubernetes phases. See `tests/e2e/README.md` for the
-command, modes, and suite selection.
+agent code. Controller, webhook, or Kubernetes packaging changes should also run
+the opt-in Kubernetes phases. See `tests/e2e/README.md` for the command, modes,
+and suite selection.
 
 ## Comments
 
@@ -103,14 +99,8 @@ unnecessary one-line comments.
 
 ## Generated files
 
-After changing `dashboard/store/ent/schema/`, run
-`scripts/gen-migration.sh <name>` and commit the generated client and migration.
-
 After changing `controller/api/`, run `scripts/gen-controller.sh` and commit the
 generated deepcopy methods, CRDs, controller RBAC, and Helm CRD templates.
-
-After frontend changes, run `pnpm build` in `dashboard/ui/`. The generated
-`dashboard/ui/dist/` contents are ignored and must not be committed.
 
 ## Security
 

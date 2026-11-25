@@ -31,7 +31,6 @@ func (s *Stack) DumpDiagnostics(t *testing.T) {
 		container *testcontainers.DockerContainer
 	}{
 		{agentService, s.Agent},
-		{dashboardService, s.Dashboard},
 	} {
 		if c.container == nil {
 			continue

@@ -14,7 +14,7 @@ FILTER="${1:-}"
 
 # Modules holding fuzz targets. go list scopes each one, so nested modules are not
 # walked twice.
-MODULES=("agent" "controller" "dashboard" "shared")
+MODULES=("agent" "controller")
 
 failed=0
 

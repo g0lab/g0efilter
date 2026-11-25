@@ -100,7 +100,7 @@ jobs:
           body="$(printf '%s\n\n%s\n%s' \
             "Updates the unified g0efilter release from $CURRENT_VERSION to $VERSION." \
             "- Runs \`scripts/set-version.sh $VERSION\`" \
-            "- Updates the agent, dashboard, controller, charts, docs, and examples together")"
+            "- Updates the agent, controller, charts, docs, and examples together")"
           gh pr create \
             --base "$DEFAULT_BRANCH" \
             --head "$BRANCH" \

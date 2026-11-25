@@ -15,7 +15,6 @@ What happened?
 - Container runtime and version:
 - Host OS and architecture:
 - Filter mode: [https, dns, or dns-strict]
-- Dashboard enabled: [yes/no]
 
 **Configuration**
 Include only relevant settings. Remove secrets.

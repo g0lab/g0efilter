@@ -47,8 +47,6 @@ jobs:
           cache-dependency-path: |
             agent/go.sum
             controller/go.sum
-            dashboard/go.sum
-            shared/go.sum
             tests/go.sum
 
       - name: Version is consistent
@@ -62,24 +60,6 @@ jobs:
 
       - name: Release invariants
         run: go -C tests test -count=1 ./repo/...
-
-      # GoReleaser builds the dashboard UI in its before hook.
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-        with:
-          package_json_file: dashboard/ui/package.json
-
-      - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '24'
-          cache: pnpm
-          cache-dependency-path: dashboard/ui/pnpm-lock.yaml
-
-      - name: Build dashboard UI
-        run: |
-          pnpm --dir dashboard/ui install --frozen-lockfile
-          pnpm --dir dashboard/ui build
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4

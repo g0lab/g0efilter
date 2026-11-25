@@ -6,8 +6,8 @@ import (
 	"net"
 	"strconv"
 
+	"github.com/g0lab/g0efilter/agent/actions"
 	"github.com/g0lab/g0efilter/agent/policy"
-	"github.com/g0lab/g0efilter/shared/actions"
 )
 
 const enforcementAudit = "audit"

@@ -283,7 +283,7 @@ func TestModuleGoDirectivesDoNotExceedTheReleaseToolchain(t *testing.T) {
 	root := filepath.Join("..", "..")
 	directive := regexp.MustCompile(`(?m)^go (\d+\.\d+\.\d+)$`)
 
-	for _, module := range []string{"agent", "controller", "dashboard", "shared", "tests", "tests/e2e"} {
+	for _, module := range goModules() {
 		match := directive.FindStringSubmatch(readFile(t, filepath.Join(root, module, "go.mod")))
 		if match == nil {
 			t.Errorf("%s/go.mod has no go directive", module)

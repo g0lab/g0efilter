@@ -114,8 +114,7 @@ func TestHelmOptionalSidecarEnvIsAbsentByDefault(t *testing.T) {
 
 	for _, name := range []string{
 		"TENANT_ID", "KUBE_EVENTS_MAX",
-		"DASHBOARD_HOST", "DASHBOARD_API_KEY", "DASHBOARD_QUEUE_SIZE", "DASHBOARD_START_DELAY",
-		"ENABLE_REMOTE_UNBLOCK", "UNBLOCK_POLL_INTERVAL",
+		"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS",
 		"NOTIFICATION_URLS", "NOTIFICATION_BACKOFF_SECONDS", "NOTIFICATION_IGNORE_DOMAINS",
 		"DNS_UPSTREAMS", "DNS_HARDENING", "DNS_RATE_QPS", "DNS_RATE_BURST",
 		"HTTP_PORT", "HTTPS_PORT", "DNS_PORT",
@@ -160,11 +159,8 @@ func TestHelmRendersTheFullSidecarOptionSurface(t *testing.T) {
 
 	docs := byKind(t, decodeDocs(t, run(t, "helm", "template", "release", chart,
 		"--set", "g0efilter.tenantId=tenant-a",
-		"--set", "g0efilter.dashboard.host=http://dash.svc:8081",
-		"--set", "g0efilter.dashboard.apiKeySecret.name=dash-key",
-		"--set", "g0efilter.dashboard.queueSize=2048",
-		"--set", "g0efilter.dashboard.startDelay=10s",
-		"--set", "g0efilter.dashboard.remoteUnblock=true",
+		"--set", "g0efilter.otlp.endpoint=https://otel.example:4318",
+		"--set", "g0efilter.otlp.headersSecret.name=otlp-headers",
 		"--set", "g0efilter.notifications.ignoreDomains={*.noise.example.com}",
 		"--set", "g0efilter.dns.upstreams={10.43.0.10:53}",
 		"--set", "g0efilter.dns.hardening=false",
@@ -176,10 +172,7 @@ func TestHelmRendersTheFullSidecarOptionSurface(t *testing.T) {
 
 	for name, want := range map[string]string{
 		"TENANT_ID":                   "tenant-a",
-		"DASHBOARD_HOST":              "http://dash.svc:8081",
-		"DASHBOARD_QUEUE_SIZE":        "2048",
-		"DASHBOARD_START_DELAY":       "10s",
-		"ENABLE_REMOTE_UNBLOCK":       "true",
+		"OTEL_EXPORTER_OTLP_ENDPOINT": "https://otel.example:4318",
 		"NOTIFICATION_IGNORE_DOMAINS": "*.noise.example.com",
 		"DNS_UPSTREAMS":               "10.43.0.10:53",
 		"DNS_HARDENING":               "false",
@@ -192,14 +185,14 @@ func TestHelmRendersTheFullSidecarOptionSurface(t *testing.T) {
 		}
 	}
 
-	// The key is referenced, never inlined into the pod spec.
-	ref, ok := env["DASHBOARD_API_KEY"]["valueFrom"].(map[string]any)
+	// The headers carry credentials, so they are referenced, never inlined into the pod spec.
+	ref, ok := env["OTEL_EXPORTER_OTLP_HEADERS"]["valueFrom"].(map[string]any)
 	if !ok {
-		t.Fatalf("DASHBOARD_API_KEY is not read from a Secret: %v", env["DASHBOARD_API_KEY"])
+		t.Fatalf("OTEL_EXPORTER_OTLP_HEADERS is not read from a Secret: %v", env["OTEL_EXPORTER_OTLP_HEADERS"])
 	}
 
-	if got := child(t, ref, "secretKeyRef")["name"]; got != "dash-key" {
-		t.Errorf("secret name = %v, want dash-key", got)
+	if got := child(t, ref, "secretKeyRef")["name"]; got != "otlp-headers" {
+		t.Errorf("secret name = %v, want otlp-headers", got)
 	}
 }
 

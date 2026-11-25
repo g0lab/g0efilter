@@ -21,15 +21,6 @@ var asciiExempt = map[string]string{ //nolint:gochecknoglobals // the exemption 
 	// IDNA and punycode conversion cannot be tested without unicode input.
 	"agent/filter/common_test.go":              "IDN test vectors",
 	"agent/filter/matcher_correctness_test.go": "IDN test vectors",
-	"dashboard/server/handlers_test.go":        "unicode sanitisation vectors",
-	"dashboard/server/sanitize_test.go":        "unicode sanitisation vectors",
-
-	// User-facing output rather than source prose.
-	"dashboard/ui/src/App.svelte":        "UI glyphs",
-	"dashboard/ui/src/AggView.svelte":    "UI glyphs",
-	"dashboard/ui/src/SearchView.svelte": "UI glyphs",
-	"dashboard/ui/src/StreamView.svelte": "UI glyphs",
-	"dashboard/ui/src/app.css":           "UI glyphs",
 }
 
 // skipExtensions are binary or generated formats where a byte scan is meaningless.

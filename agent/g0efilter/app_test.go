@@ -5,11 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -24,7 +21,7 @@ type telemetryHook struct {
 	recordedError
 }
 
-func (*telemetryHook) Handle(context.Context, time.Time, string, map[string]any) {}
+func (*telemetryHook) Handle(context.Context, time.Time, slog.Level, string, map[string]any) {}
 
 func (*telemetryHook) Stop(time.Duration) {}
 
@@ -61,34 +58,6 @@ func TestGetenvDefault(t *testing.T) {
 	}
 }
 
-func TestParseDurationDefault(t *testing.T) {
-	t.Parallel()
-
-	fallback := 42 * time.Second
-
-	tests := []struct {
-		name string
-		in   string
-		want time.Duration
-	}{
-		{name: "valid", in: "5s", want: 5 * time.Second},
-		{name: "valid minutes", in: "2m", want: 2 * time.Minute},
-		{name: "invalid", in: "nope", want: fallback},
-		{name: "empty", in: "", want: fallback},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-
-			got := parseDurationDefault(tt.in, fallback)
-			if got != tt.want {
-				t.Fatalf("parseDurationDefault(%q) = %v, want %v", tt.in, got, tt.want)
-			}
-		})
-	}
-}
-
 func TestLoadConfigDefaults(t *testing.T) {
 	t.Setenv("HOSTNAME", "")
 
@@ -108,10 +77,6 @@ func TestLoadConfigDefaults(t *testing.T) {
 		allowClusterResolver: true,
 		maxConns:             defaultMaxConns,
 		connMaxLifetime:      defaultIdleTimeout,
-		enableRemoteUnblock:  false,
-		dashboardHost:        "",
-		dashboardAPIKey:      "",
-		unblockPollInterval:  10 * time.Second,
 		notificationURLs:     "",
 	}
 
@@ -133,10 +98,6 @@ func TestLoadConfigCustomValues(t *testing.T) {
 	t.Setenv("DEFAULT_ACTION", "ALLOW")
 	t.Setenv("LEARNING_MODE", "true")
 	t.Setenv("DNS_HARDENING", "false")
-	t.Setenv("ENABLE_REMOTE_UNBLOCK", "true")
-	t.Setenv("DASHBOARD_HOST", "dash.example.com")
-	t.Setenv("DASHBOARD_API_KEY", "secret123")
-	t.Setenv("UNBLOCK_POLL_INTERVAL", "30s")
 	t.Setenv("NOTIFICATION_URLS", "ntfy://ntfy.example.com/topic")
 	t.Setenv("MAX_CONNECTIONS", "2000")
 	t.Setenv("CONN_MAX_LIFETIME_MS", "120000")
@@ -157,10 +118,6 @@ func TestLoadConfigCustomValues(t *testing.T) {
 		allowClusterResolver: true,
 		maxConns:             2000,
 		connMaxLifetime:      120000,
-		enableRemoteUnblock:  true,
-		dashboardHost:        "dash.example.com",
-		dashboardAPIKey:      "secret123",
-		unblockPollInterval:  30 * time.Second,
 		notificationURLs:     "ntfy://ntfy.example.com/topic",
 	}
 
@@ -513,203 +470,5 @@ func TestIsInodeUnlinkedUnlinkedFile(t *testing.T) {
 
 	if errors.Is(err, errInodeLinked) {
 		t.Fatalf("expected lstat error, not errInodeLinked; got %v", err)
-	}
-}
-
-func TestFetchPendingUnblocksSuccess(t *testing.T) {
-	t.Parallel()
-
-	want := []unblockRequest{
-		{ID: "1", Type: "domain", Value: "example.com"},
-		{ID: "2", Type: "ip", Value: "1.2.3.4"},
-	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/unblocks" {
-			http.NotFound(w, r)
-
-			return
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(unblockResponse{Pending: want})
-	}))
-	defer srv.Close()
-
-	cfg := config{dashboardHost: srv.URL}
-	client := &http.Client{Timeout: 5 * time.Second}
-
-	got, err := fetchPendingUnblocks(context.Background(), client, srv.URL, cfg, discardLogger())
-	if err != nil {
-		t.Fatalf("fetchPendingUnblocks: %v", err)
-	}
-
-	if len(got) != len(want) {
-		t.Fatalf("got %d unblocks, want %d", len(got), len(want))
-	}
-
-	for i, u := range got {
-		if u.ID != want[i].ID || u.Type != want[i].Type || u.Value != want[i].Value {
-			t.Errorf("unblock[%d] = %+v, want %+v", i, u, want[i])
-		}
-	}
-}
-
-func TestFetchPendingUnblocksEmptyResponse(t *testing.T) {
-	t.Parallel()
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(unblockResponse{Pending: nil})
-	}))
-	defer srv.Close()
-
-	cfg := config{dashboardHost: srv.URL}
-	client := &http.Client{Timeout: 5 * time.Second}
-
-	got, err := fetchPendingUnblocks(context.Background(), client, srv.URL, cfg, discardLogger())
-	if err != nil {
-		t.Fatalf("fetchPendingUnblocks: %v", err)
-	}
-
-	if len(got) != 0 {
-		t.Fatalf("expected empty slice, got %v", got)
-	}
-}
-
-func TestFetchPendingUnblocksNonOKStatus(t *testing.T) {
-	t.Parallel()
-
-	tests := []int{
-		http.StatusUnauthorized,
-		http.StatusForbidden,
-		http.StatusInternalServerError,
-		http.StatusServiceUnavailable,
-	}
-
-	for _, code := range tests {
-		t.Run(http.StatusText(code), func(t *testing.T) {
-			t.Parallel()
-
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(code)
-			}))
-			defer srv.Close()
-
-			cfg := config{dashboardHost: srv.URL}
-			client := &http.Client{Timeout: 5 * time.Second}
-
-			_, err := fetchPendingUnblocks(context.Background(), client, srv.URL, cfg, discardLogger())
-			if !errors.Is(err, errUnexpectedHTTPStatus) {
-				t.Fatalf("expected errUnexpectedHTTPStatus for %d, got %v", code, err)
-			}
-		})
-	}
-}
-
-func TestFetchPendingUnblocksMalformedJSON(t *testing.T) {
-	t.Parallel()
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte("{not valid json"))
-	}))
-	defer srv.Close()
-
-	cfg := config{dashboardHost: srv.URL}
-	client := &http.Client{Timeout: 5 * time.Second}
-
-	_, err := fetchPendingUnblocks(context.Background(), client, srv.URL, cfg, discardLogger())
-	if err == nil {
-		t.Fatal("expected error for malformed JSON, got nil")
-	}
-}
-
-func TestFetchPendingUnblocksAPIKey(t *testing.T) {
-	t.Parallel()
-
-	const wantKey = "secret-api-key"
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("X-Api-Key") != wantKey {
-			w.WriteHeader(http.StatusUnauthorized)
-
-			return
-		}
-
-		_ = json.NewEncoder(w).Encode(unblockResponse{})
-	}))
-	defer srv.Close()
-
-	cfg := config{dashboardHost: srv.URL, dashboardAPIKey: wantKey}
-	client := &http.Client{Timeout: 5 * time.Second}
-
-	_, err := fetchPendingUnblocks(context.Background(), client, srv.URL, cfg, discardLogger())
-	if err != nil {
-		t.Fatalf("fetchPendingUnblocks with valid API key: %v", err)
-	}
-}
-
-func TestFetchPendingUnblocksHostnameQueryParam(t *testing.T) {
-	t.Parallel()
-
-	const wantHostname = "node-42"
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("hostname") != wantHostname {
-			http.Error(w, "missing hostname", http.StatusBadRequest)
-
-			return
-		}
-
-		_ = json.NewEncoder(w).Encode(unblockResponse{})
-	}))
-	defer srv.Close()
-
-	cfg := config{dashboardHost: srv.URL, hostname: wantHostname}
-	client := &http.Client{Timeout: 5 * time.Second}
-
-	_, err := fetchPendingUnblocks(context.Background(), client, srv.URL, cfg, discardLogger())
-	if err != nil {
-		t.Fatalf("fetchPendingUnblocks with hostname: %v", err)
-	}
-}
-
-func TestFetchPendingUnblocksNetworkError(t *testing.T) {
-	t.Parallel()
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	srv.Close() // immediately close so the port is refused
-
-	cfg := config{dashboardHost: srv.URL}
-	client := &http.Client{Timeout: 500 * time.Millisecond}
-
-	_, err := fetchPendingUnblocks(context.Background(), client, srv.URL, cfg, discardLogger())
-	if err == nil {
-		t.Fatal("expected error for refused connection, got nil")
-	}
-}
-
-func TestFetchPendingUnblocksContextCancelled(t *testing.T) {
-	t.Parallel()
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(1 * time.Second)
-
-		_ = json.NewEncoder(w).Encode(unblockResponse{})
-	}))
-	defer srv.Close()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel() // cancel immediately
-
-	cfg := config{dashboardHost: srv.URL}
-	client := &http.Client{Timeout: 5 * time.Second}
-
-	_, err := fetchPendingUnblocks(ctx, client, srv.URL, cfg, discardLogger())
-	if err == nil {
-		t.Fatal("expected error for canceled context, got nil")
 	}
 }

@@ -24,25 +24,12 @@ if (( $# == 1 )); then
   RUN_LINT=false
 fi
 
-echo ">>> ent client is up to date"
-GOWORK=off go -C dashboard generate ./store/ent/...
-GOWORK=off go -C dashboard mod tidy
-git diff --exit-code -- dashboard/store/ent \
-  ':(exclude)dashboard/store/ent/migrate/main.go' dashboard/go.mod dashboard/go.sum
-
-echo ">>> migrations match the ent schema"
-# No-op when in sync; a drift rewrites atlas.sum (tracked), tripping the diff.
-GOWORK=off go -C dashboard run -mod=mod store/ent/migrate/main.go ci-check
-GOWORK=off go -C dashboard mod tidy
-git diff --exit-code -- dashboard/store/migrations dashboard/go.mod dashboard/go.sum
-
 if [[ "$RUN_LINT" == true ]]; then
   echo ">>> golangci-lint config verify"
   golangci-lint config verify
 fi
 
-
-for module in shared agent dashboard tests; do
+for module in agent tests; do
   echo ">>> $module module"
   GOWORK=off go -C "$module" mod tidy
   git diff --exit-code -- "$module/go.mod" "$module/go.sum"

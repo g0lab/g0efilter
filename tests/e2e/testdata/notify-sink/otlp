@@ -1,0 +1,12 @@
+#!/bin/sh
+# busybox httpd CGI for OTLP/HTTP: the path the exporter appends to its endpoint
+# arrives as PATH_INFO. One line per request: method, path, then the JSON body.
+{
+	printf '%s %s ' "${REQUEST_METHOD}" "${PATH_INFO}"
+	head -c "${CONTENT_LENGTH:-0}"
+	echo
+} >>/tmp/otlp.txt
+
+echo "Content-Type: application/json"
+echo ""
+echo "{}"

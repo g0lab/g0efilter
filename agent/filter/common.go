@@ -21,11 +21,11 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/g0lab/g0efilter/agent/actions"
 	"github.com/g0lab/g0efilter/agent/flow"
 	"github.com/g0lab/g0efilter/agent/netutil"
 	"github.com/g0lab/g0efilter/agent/policy"
 	"github.com/g0lab/g0efilter/agent/recovery"
-	"github.com/g0lab/g0efilter/shared/actions"
 	"golang.org/x/net/idna"
 	"golang.org/x/sys/unix"
 )

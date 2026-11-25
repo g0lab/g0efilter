@@ -30,8 +30,8 @@ type EgressPolicySpec struct {
 // SidecarSpec tunes the injected sidecar. The defaults match the Kustomize
 // component and the Helm library chart.
 //
-// The API server must be allowed when Events are enabled. Dashboard, notification,
-// remote-unblock and upstream-DNS connections use marked sockets that bypass the
+// The API server must be allowed when Events are enabled. OTLP export,
+// notification and upstream-DNS connections use marked sockets that bypass the
 // packet filter, and their hostname lookups are marked too.
 // +kubebuilder:validation:XValidation:rule="!has(self.metrics) || !self.metrics.enabled || (has(self.mode) && self.mode in ['dns','dns-strict'] ? (has(self.ports) && has(self.ports.dns) ? self.ports.dns : 65053) != (has(self.metrics.port) && self.metrics.port != 0 ? self.metrics.port : 9095) : ((has(self.ports) && has(self.ports.http) ? self.ports.http : 65080) != (has(self.metrics.port) && self.metrics.port != 0 ? self.metrics.port : 9095) && (has(self.ports) && has(self.ports.https) ? self.ports.https : 65443) != (has(self.metrics.port) && self.metrics.port != 0 ? self.metrics.port : 9095)))",message="metrics port must differ from the active proxy ports"
 type SidecarSpec struct {
@@ -80,9 +80,9 @@ type SidecarSpec struct {
 	// +optional
 	Metrics MetricsSpec `json:"metrics,omitempty"`
 
-	// Dashboard ships this sidecar's logs to a g0efilter dashboard.
+	// OTLP exports this sidecar's filter decisions as OpenTelemetry logs.
 	// +optional
-	Dashboard DashboardSpec `json:"dashboard,omitempty"`
+	OTLP OTLPSpec `json:"otlp,omitempty"`
 
 	// Notifications sends blocked-traffic alerts to one or more services.
 	// +optional
@@ -131,7 +131,7 @@ type SidecarSpec struct {
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=32
 	// +kubebuilder:validation:XValidation:rule="self.all(e, !(e.name in ['ALLOWLIST_IPS','ALLOWLIST_DOMAINS','DENYLIST_IPS','DENYLIST_DOMAINS','DEFAULT_ACTION','LEARNING_MODE','POLICY_PATH','POLICY_CONFIGMAP']))",message="extraEnv must not set ALLOWLIST_*, DENYLIST_*, DEFAULT_ACTION, LEARNING_MODE, POLICY_PATH or POLICY_CONFIGMAP: they would stop the sidecar enforcing this policy"
-	// +kubebuilder:validation:XValidation:rule="self.all(e, !(e.name in ['FILTER_MODE','ENFORCE','LOG_LEVEL','TENANT_ID','KUBE_EVENTS','KUBE_EVENTS_MAX','METRICS_ADDR','DASHBOARD_HOST','DASHBOARD_API_KEY','DASHBOARD_QUEUE_SIZE','DASHBOARD_START_DELAY','ENABLE_REMOTE_UNBLOCK','UNBLOCK_POLL_INTERVAL','NOTIFICATION_URLS','NOTIFICATION_BACKOFF_SECONDS','NOTIFICATION_IGNORE_DOMAINS','DNS_UPSTREAMS','DNS_HARDENING','DNS_RATE_QPS','DNS_RATE_BURST','HTTP_PORT','HTTPS_PORT','DNS_PORT','MAX_CONNECTIONS','CONN_MAX_LIFETIME_MS','NFLOG_BUFSIZE','NFLOG_QTHRESH','POD_NAME','POD_NAMESPACE','POD_UID']))",message="extraEnv must not set a variable this spec already controls; use the matching field instead"
+	// +kubebuilder:validation:XValidation:rule="self.all(e, !(e.name in ['FILTER_MODE','ENFORCE','LOG_LEVEL','TENANT_ID','KUBE_EVENTS','KUBE_EVENTS_MAX','METRICS_ADDR','OTEL_EXPORTER_OTLP_ENDPOINT','OTEL_EXPORTER_OTLP_HEADERS','OTEL_EXPORTER_OTLP_LOGS_ENDPOINT','OTEL_EXPORTER_OTLP_LOGS_HEADERS','NOTIFICATION_URLS','NOTIFICATION_BACKOFF_SECONDS','NOTIFICATION_IGNORE_DOMAINS','DNS_UPSTREAMS','DNS_HARDENING','DNS_RATE_QPS','DNS_RATE_BURST','HTTP_PORT','HTTPS_PORT','DNS_PORT','MAX_CONNECTIONS','CONN_MAX_LIFETIME_MS','NFLOG_BUFSIZE','NFLOG_QTHRESH','POD_NAME','POD_NAMESPACE','POD_UID']))",message="extraEnv must not set a variable this spec already controls; use the matching field instead"
 	ExtraEnv []corev1.EnvVar `json:"extraEnv,omitempty"`
 }
 
@@ -152,41 +152,24 @@ type MetricsSpec struct {
 	Annotations bool `json:"annotations,omitempty"`
 }
 
-// DashboardSpec points the sidecar at a g0efilter dashboard.
-type DashboardSpec struct {
-	// Host is the dashboard's URL, such as
-	// `http://g0efilter-dashboard.g0efilter-system.svc:8081`. Shipping is off while
-	// this is empty.
-	// +kubebuilder:validation:MaxLength=253
+// OTLPSpec exports filter decisions over OTLP/HTTP with JSON encoding.
+// +kubebuilder:validation:XValidation:rule="!has(self.headersSecretRef) || (has(self.endpoint) && size(self.endpoint) > 0)",message="headersSecretRef needs an endpoint"
+type OTLPSpec struct {
+	// Endpoint is the OTLP/HTTP base URL, such as
+	// `http://otel-collector.observability.svc:4318`. Records are posted to its
+	// `/v1/logs` path. Export is off while this is empty. Use https when headers
+	// carry credentials.
+	// +kubebuilder:validation:MaxLength=2048
+	// +kubebuilder:validation:Pattern=`^https?://`
 	// +optional
-	Host string `json:"host,omitempty"`
+	Endpoint string `json:"endpoint,omitempty"`
 
-	// APIKeySecretRef reads the dashboard machine API key from a Secret in the pod's
-	// own namespace. The controller never reads the Secret; kubelet resolves it, so a
-	// missing key surfaces as the pod failing to start.
+	// HeadersSecretRef reads `key=value,...` request headers, such as an API key,
+	// from a Secret in the pod's own namespace. The controller never reads the
+	// Secret; kubelet resolves it, so a missing key surfaces as the pod failing to
+	// start.
 	// +optional
-	APIKeySecretRef *corev1.SecretKeySelector `json:"apiKeySecretRef,omitempty"`
-
-	// QueueSize buffers log entries while shipping. The oldest are dropped when it
-	// fills, so the sidecar never blocks the traffic it is filtering.
-	// +kubebuilder:validation:Minimum=1
-	// +optional
-	QueueSize *int32 `json:"queueSize,omitempty"`
-
-	// StartDelay waits before the first shipment, giving the dashboard time to come
-	// up alongside the pod.
-	// +kubebuilder:validation:XValidation:rule="duration(self) >= duration('0s')",message="startDelay must not be negative"
-	// +optional
-	StartDelay *metav1.Duration `json:"startDelay,omitempty"`
-
-	// RemoteUnblock polls the dashboard for operator-approved unblock requests.
-	// +optional
-	RemoteUnblock bool `json:"remoteUnblock,omitempty"`
-
-	// UnblockPollInterval is how often the dashboard is polled for unblock requests.
-	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="unblockPollInterval must be positive"
-	// +optional
-	UnblockPollInterval *metav1.Duration `json:"unblockPollInterval,omitempty"`
+	HeadersSecretRef *corev1.SecretKeySelector `json:"headersSecretRef,omitempty"`
 }
 
 // NotificationsSpec configures alerts for blocked traffic.

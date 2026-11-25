@@ -8,7 +8,6 @@ import (
 	"github.com/g0lab/g0efilter/controller/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // ContainerName is the injected container, and the marker that a pod is done.
@@ -51,7 +50,7 @@ type sidecarSettings struct {
 	metrics       bool
 	metricsPort   int32
 	annotations   bool
-	dashboard     v1alpha1.DashboardSpec
+	otlp          v1alpha1.OTLPSpec
 	notifications v1alpha1.NotificationsSpec
 	dns           v1alpha1.DNSSpec
 	ports         v1alpha1.PortsSpec
@@ -76,7 +75,7 @@ func resolve(spec v1alpha1.SidecarSpec, defaults Defaults) sidecarSettings {
 		metrics:       spec.Metrics.Enabled,
 		metricsPort:   spec.Metrics.Port,
 		annotations:   spec.Metrics.Annotations,
-		dashboard:     spec.Dashboard,
+		otlp:          spec.OTLP,
 		notifications: spec.Notifications,
 		dns:           spec.DNS,
 		ports:         spec.Ports,
@@ -231,7 +230,7 @@ func env(settings sidecarSettings, configMapName string) []corev1.EnvVar {
 	vars = appendIf(vars, settings.tenantID != "", plain("TENANT_ID", settings.tenantID))
 
 	vars = append(vars, observabilityEnv(settings)...)
-	vars = append(vars, dashboardEnv(settings.dashboard)...)
+	vars = append(vars, otlpEnv(settings.otlp)...)
 	vars = append(vars, notificationsEnv(settings.notifications)...)
 	vars = append(vars, dnsEnv(settings.dns)...)
 	vars = append(vars, listenerEnv(settings.ports)...)
@@ -260,21 +259,16 @@ func observabilityEnv(settings sidecarSettings) []corev1.EnvVar {
 	return vars
 }
 
-func dashboardEnv(spec v1alpha1.DashboardSpec) []corev1.EnvVar {
+func otlpEnv(spec v1alpha1.OTLPSpec) []corev1.EnvVar {
 	var vars []corev1.EnvVar
 
-	if spec.Host != "" {
-		vars = append(vars, plain("DASHBOARD_HOST", spec.Host))
+	if spec.Endpoint != "" {
+		vars = append(vars, plain("OTEL_EXPORTER_OTLP_ENDPOINT", spec.Endpoint))
 	}
 
-	if spec.APIKeySecretRef != nil {
-		vars = append(vars, secretRef("DASHBOARD_API_KEY", spec.APIKeySecretRef))
+	if spec.HeadersSecretRef != nil {
+		vars = append(vars, secretRef("OTEL_EXPORTER_OTLP_HEADERS", spec.HeadersSecretRef))
 	}
-
-	vars = appendInt32(vars, "DASHBOARD_QUEUE_SIZE", spec.QueueSize)
-	vars = appendDuration(vars, "DASHBOARD_START_DELAY", spec.StartDelay)
-	vars = appendIf(vars, spec.RemoteUnblock, plain("ENABLE_REMOTE_UNBLOCK", "true"))
-	vars = appendDuration(vars, "UNBLOCK_POLL_INTERVAL", spec.UnblockPollInterval)
 
 	return vars
 }
@@ -358,14 +352,6 @@ func appendInt32(vars []corev1.EnvVar, name string, value *int32) []corev1.EnvVa
 	}
 
 	return append(vars, plain(name, strconv.Itoa(int(*value))))
-}
-
-func appendDuration(vars []corev1.EnvVar, name string, value *metav1.Duration) []corev1.EnvVar {
-	if value == nil {
-		return vars
-	}
-
-	return append(vars, plain(name, value.Duration.String()))
 }
 
 func plain(name, value string) corev1.EnvVar {

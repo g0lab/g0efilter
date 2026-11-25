@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/florianl/go-nflog/v2"
+	"github.com/g0lab/g0efilter/agent/actions"
 	"github.com/g0lab/g0efilter/agent/flow"
-	"github.com/g0lab/g0efilter/shared/actions"
 )
 
 func TestParseNflogConfig(t *testing.T) {

@@ -9,7 +9,6 @@ List the checks relevant to this change. Explain anything skipped or failing.
 ```sh
 scripts/test-go.sh
 scripts/test-action.sh
-scripts/test-ui.sh
 FUZZTIME=1m scripts/test-fuzz.sh
 ```
 

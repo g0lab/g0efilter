@@ -337,15 +337,18 @@ func TestHelmValuesSchemaRejectsBadValues(t *testing.T) {
 	}
 }
 
-func TestHelmAcceptsFractionalDurations(t *testing.T) {
+// Mirrors the CRD rule: headers without an endpoint would be silently unused.
+func TestHelmRejectsOTLPHeadersWithoutAnEndpoint(t *testing.T) {
 	t.Parallel()
 
 	chart := repoPath("examples", "helm", "demo")
 	chart = localHelmChart(t, chart)
 
-	run(t, "helm", "template", "release", chart,
-		"--set", "g0efilter.dashboard.startDelay=1.5s",
-		"--set", "g0efilter.dashboard.unblockPollInterval=0.5m")
+	out := runHelmExpectingFailure(t, "template", "release", chart,
+		"--set", "g0efilter.otlp.headersSecret.name=otlp-headers")
+	if !strings.Contains(out, "headersSecret needs") {
+		t.Fatalf("unexpected failure: %s", out)
+	}
 }
 
 // The library chart's own values.yaml supplies the defaults through Helm's subchart

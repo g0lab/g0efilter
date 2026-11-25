@@ -2,17 +2,13 @@
 package g0efilter
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -21,15 +17,15 @@ import (
 	"strings"
 	"time"
 
+	"github.com/g0lab/g0efilter/agent/actions"
 	"github.com/g0lab/g0efilter/agent/filter"
+	"github.com/g0lab/g0efilter/agent/logging"
 	"github.com/g0lab/g0efilter/agent/metrics"
-	"github.com/g0lab/g0efilter/agent/netutil"
 	"github.com/g0lab/g0efilter/agent/nftables"
+	"github.com/g0lab/g0efilter/agent/otlp"
 	"github.com/g0lab/g0efilter/agent/policy"
 	"github.com/g0lab/g0efilter/agent/recovery"
 	"github.com/g0lab/g0efilter/agent/telemetry"
-	"github.com/g0lab/g0efilter/shared/actions"
-	"github.com/g0lab/g0efilter/shared/logging"
 	"golang.org/x/sys/unix"
 )
 
@@ -57,9 +53,6 @@ var (
 	errPortConflict                = errors.New("port conflict detected")
 	errUnsupportedDomainConstraint = errors.New("unsupported domain port constraint")
 	errPolicyPathEmpty             = errors.New("policy path is empty")
-	errUnknownUnblockType          = errors.New("unknown unblock type")
-	errAckFailed                   = errors.New("unblock acknowledgment failed")
-	errUnexpectedHTTPStatus        = errors.New("unexpected HTTP status")
 	errInodeLinked                 = errors.New("inode still linked")
 )
 
@@ -73,7 +66,8 @@ type policyUpdate struct {
 func Run(version, date, commit string) error {
 	cfg := loadConfig()
 
-	hook, registry := telemetry.NewFromEnv(context.Background(), os.Stdout, logging.ParseLevel(cfg.logLevel), version)
+	export, exportErr := exportConfig(cfg, version)
+	hook, registry := telemetry.NewFromEnv(os.Stdout, logging.ParseLevel(cfg.logLevel), export)
 	cfg = withTelemetry(cfg, hook, registry)
 
 	lg := logging.New(cfg.logLevel, os.Stdout, logging.WithHook(hook))
@@ -84,7 +78,7 @@ func Run(version, date, commit string) error {
 	cfg = resolvePolicyPath(cfg, fallbackPolicyPath, lg)
 
 	logStartupInfo(lg, cfg, version, date, commit)
-	logDashboardInfo(lg, cfg)
+	logExportInfo(lg, export, exportErr)
 	logNotificationInfo(lg, cfg)
 
 	err := preflight(cfg, lg)
@@ -121,8 +115,6 @@ func Run(version, date, commit string) error {
 
 	reloadCh := make(chan policyUpdate, 1)
 	startPolicyWatcher(ctx, tracked, cfg, lg, initialHash, reloadCh, hupCh)
-
-	startRemoteUnblockPolling(ctx, tracked, cfg, lg)
 
 	lg.Info("startup.ready", "mode", cfg.mode, "filter_count", len(pol.AllowDomains))
 
@@ -168,10 +160,6 @@ type config struct {
 	bootstrap            datapath // the environment's datapath settings, restored when a policy drops its runtime block
 	maxConns             int
 	connMaxLifetime      int
-	enableRemoteUnblock  bool
-	dashboardHost        string
-	dashboardAPIKey      string
-	unblockPollInterval  time.Duration
 	notificationURLs     string
 	metrics              *metrics.Metrics
 	policyErrors         policyErrorReporter
@@ -229,10 +217,6 @@ func loadConfig() config {
 		dnsRateBurst:         parseIntDefault(getenvDefault("DNS_RATE_BURST", ""), 0),
 		maxConns:             parseIntDefault(getenvDefault("MAX_CONNECTIONS", ""), defaultMaxConns),
 		connMaxLifetime:      parseIntDefault(getenvDefault("CONN_MAX_LIFETIME_MS", ""), defaultIdleTimeout),
-		enableRemoteUnblock:  strings.EqualFold(getenvDefault("ENABLE_REMOTE_UNBLOCK", "false"), "true"),
-		dashboardHost:        strings.TrimSpace(getenvDefault("DASHBOARD_HOST", "")),
-		dashboardAPIKey:      strings.TrimSpace(getenvDefault("DASHBOARD_API_KEY", "")),
-		unblockPollInterval:  parseDurationDefault(getenvDefault("UNBLOCK_POLL_INTERVAL", "10s"), 10*time.Second),
 		notificationURLs:     strings.TrimSpace(getenvDefault("NOTIFICATION_URLS", "")),
 	}
 }
@@ -597,19 +581,36 @@ func logStartupInfo(lg *slog.Logger, cfg config, version, date, commit string) {
 	}
 }
 
-func logDashboardInfo(lg *slog.Logger, cfg config) {
-	if cfg.dashboardHost == "" {
-		lg.Info("dashboard.logging_disabled")
-
-		return
+// exportConfig resolves OTLP decision export. An unusable configuration leaves
+// export off rather than half-configuring it.
+func exportConfig(cfg config, version string) (otlp.Config, error) {
+	hostname := cfg.hostname
+	if hostname == "" {
+		hostname, _ = os.Hostname()
 	}
 
-	disp := cfg.dashboardHost
-	if !strings.HasPrefix(disp, "http://") && !strings.HasPrefix(disp, "https://") {
-		disp = "http://" + disp
+	export, err := otlp.ConfigFromEnv(os.Getenv, version, hostname)
+	if err != nil {
+		return otlp.Config{}, fmt.Errorf("decision export: %w", err)
 	}
 
-	lg.Info("dashboard.logging_enabled", "host", disp)
+	return export, nil
+}
+
+// Only the endpoint is logged: the headers carry credentials.
+func logExportInfo(lg *slog.Logger, export otlp.Config, err error) {
+	switch {
+	case err != nil:
+		lg.Error("otlp.disabled", "err", err)
+	case export.Endpoint == "":
+		lg.Info("otlp.disabled")
+	default:
+		lg.Info("otlp.enabled", "endpoint", export.RedactedEndpoint())
+
+		if strings.HasPrefix(export.Endpoint, "http://") && len(export.Headers) > 0 {
+			lg.Warn("otlp.headers_unencrypted", "hint", "use an https endpoint to protect the headers")
+		}
+	}
 }
 
 // The URLs carry tokens, so only the service count is logged.
@@ -1035,27 +1036,6 @@ func startNflogStream(ctx context.Context, tracked *group, lg *slog.Logger) {
 	})
 }
 
-func startRemoteUnblockPolling(ctx context.Context, tracked *group, cfg config, lg *slog.Logger) {
-	if !cfg.enableRemoteUnblock {
-		lg.Debug("remote_unblock.disabled", "reason", "ENABLE_REMOTE_UNBLOCK=false")
-
-		return
-	}
-
-	if cfg.dashboardHost == "" || cfg.dashboardAPIKey == "" {
-		lg.Warn("remote_unblock.disabled", "reason", "missing DASHBOARD_HOST or DASHBOARD_API_KEY")
-
-		return
-	}
-
-	lg.Info("remote_unblock.enabled",
-		"dashboard", cfg.dashboardHost,
-		"poll_interval", cfg.unblockPollInterval.String(),
-	)
-
-	tracked.run(lg, "remote_unblock", func() { pollRemoteUnblocks(ctx, cfg, lg) })
-}
-
 // shouldWatchPolicy reports whether the policy file drives the running ruleset,
 // and why it does not when it is false.
 func shouldWatchPolicy(cfg config) (bool, string) {
@@ -1308,224 +1288,4 @@ func parseIntDefault(s string, def int) int {
 	}
 
 	return n
-}
-
-func parseDurationDefault(s string, def time.Duration) time.Duration {
-	d, err := time.ParseDuration(s)
-	if err != nil {
-		return def
-	}
-
-	return d
-}
-
-// pollRemoteUnblocks polls the dashboard for pending unblock requests and applies them to the policy.
-func pollRemoteUnblocks(
-	ctx context.Context,
-	cfg config,
-	lg *slog.Logger,
-) {
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-		// SO_MARK bypass so unblock polling is not filtered like client traffic.
-		Transport: &http.Transport{DialContext: netutil.MarkedDialer(10 * time.Second).DialContext},
-	}
-
-	baseURL := cfg.dashboardHost
-	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
-		baseURL = "http://" + baseURL
-	}
-
-	t := time.NewTicker(cfg.unblockPollInterval)
-	defer t.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			recovery.Call(lg, "remote_unblock", func() {
-				processRemoteUnblocks(ctx, client, baseURL, cfg, lg)
-			})
-		}
-	}
-}
-
-// unblockResponse represents the API response from /api/v1/unblocks.
-type unblockResponse struct {
-	Pending []unblockRequest `json:"pending"`
-}
-
-// unblockRequest represents a single unblock request from the dashboard.
-type unblockRequest struct {
-	ID    string `json:"id"`
-	Type  string `json:"type"`
-	Value string `json:"value"`
-}
-
-func processRemoteUnblocks(
-	ctx context.Context,
-	client *http.Client,
-	baseURL string,
-	cfg config,
-	lg *slog.Logger,
-) {
-	unblocks, err := fetchPendingUnblocks(ctx, client, baseURL, cfg, lg)
-	if err != nil {
-		lg.Warn("remote_unblock.fetch_failed", "err", err)
-
-		return
-	}
-
-	if len(unblocks) == 0 {
-		return
-	}
-
-	lg.Debug("remote_unblock.pending", "count", len(unblocks))
-
-	// Process each unblock request
-	// The file watcher will detect the policy file change and trigger a reload
-	processUnblockBatch(ctx, client, baseURL, cfg, lg, unblocks)
-}
-
-func fetchPendingUnblocks(
-	ctx context.Context,
-	client *http.Client,
-	baseURL string,
-	cfg config,
-	lg *slog.Logger,
-) ([]unblockRequest, error) {
-	endpoint := baseURL + "/api/v1/unblocks"
-	if cfg.hostname != "" {
-		endpoint += "?hostname=" + url.QueryEscape(cfg.hostname)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, fmt.Errorf("create request: %w", err)
-	}
-
-	req.Header.Set("X-Api-Key", cfg.dashboardAPIKey)
-
-	lg.Log(ctx, logging.LevelTrace, "remote_unblock.request",
-		"method", req.Method,
-		"url", endpoint,
-		"has_api_key", cfg.dashboardAPIKey != "",
-	)
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("send request: %w", err)
-	}
-
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		lg.Log(ctx, logging.LevelTrace, "remote_unblock.response",
-			"status", resp.StatusCode,
-			"url", endpoint,
-		)
-
-		return nil, fmt.Errorf("%w: %d", errUnexpectedHTTPStatus, resp.StatusCode)
-	}
-
-	var unblocks unblockResponse
-
-	err = json.NewDecoder(resp.Body).Decode(&unblocks)
-	if err != nil {
-		return nil, fmt.Errorf("decode response: %w", err)
-	}
-
-	return unblocks.Pending, nil
-}
-
-func processUnblockBatch(
-	ctx context.Context,
-	client *http.Client,
-	baseURL string,
-	cfg config,
-	lg *slog.Logger,
-	unblocks []unblockRequest,
-) {
-	for _, ub := range unblocks {
-		err := applyUnblock(cfg.policyPath, ub, lg)
-		if err != nil {
-			lg.Error("remote_unblock.apply_failed",
-				"id", ub.ID,
-				"type", ub.Type,
-				"value", ub.Value,
-				"err", err,
-			)
-
-			continue
-		}
-
-		// Acknowledge the unblock
-		err = acknowledgeUnblock(ctx, client, baseURL, cfg.dashboardAPIKey, ub.ID)
-		if err != nil {
-			lg.Warn("remote_unblock.ack_failed", "id", ub.ID, "err", err)
-		} else {
-			lg.Info("remote_unblock.applied",
-				"id", ub.ID,
-				"type", ub.Type,
-				"value", ub.Value,
-			)
-		}
-	}
-}
-
-func applyUnblock(policyPath string, ub unblockRequest, lg *slog.Logger) error {
-	switch ub.Type {
-	case "domain":
-		err := policy.AppendDomain(policyPath, ub.Value)
-		if err != nil {
-			return fmt.Errorf("append domain: %w", err)
-		}
-
-		return nil
-	case "ip":
-		err := policy.AppendIP(policyPath, ub.Value)
-		if err != nil {
-			return fmt.Errorf("append ip: %w", err)
-		}
-
-		return nil
-	default:
-		lg.Warn("remote_unblock.unknown_type", "type", ub.Type)
-
-		return fmt.Errorf("%w: %s", errUnknownUnblockType, ub.Type)
-	}
-}
-
-func acknowledgeUnblock(ctx context.Context, client *http.Client, baseURL, apiKey, id string) error {
-	body, err := json.Marshal(map[string]string{"id": id})
-	if err != nil {
-		return fmt.Errorf("marshal ack body: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		baseURL+"/api/v1/unblocks/ack",
-		bytes.NewReader(body),
-	)
-	if err != nil {
-		return fmt.Errorf("create ack request: %w", err)
-	}
-
-	req.Header.Set("X-Api-Key", apiKey)
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("send ack request: %w", err)
-	}
-
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%w: status %d", errAckFailed, resp.StatusCode)
-	}
-
-	return nil
 }

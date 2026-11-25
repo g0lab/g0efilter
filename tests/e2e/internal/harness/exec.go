@@ -62,13 +62,6 @@ func (s *Stack) ExecTester(t *testing.T, command ...string) ExecResult {
 	return s.exec(t, s.Tester, command...)
 }
 
-// ExecDashboard runs a command in the dashboard container.
-func (s *Stack) ExecDashboard(t *testing.T, command ...string) ExecResult {
-	t.Helper()
-
-	return s.exec(t, s.Dashboard, command...)
-}
-
 func (s *Stack) exec(t *testing.T, c *testcontainers.DockerContainer, command ...string) ExecResult {
 	t.Helper()
 

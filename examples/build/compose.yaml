@@ -7,8 +7,6 @@ services:
         BINARY: source
     image: g0efilter:latest
     container_name: g0efilter
-    ports:
-      - '127.0.0.1:8081:8081'
     volumes:
       - ./policy/:/app/policy/
     cap_drop:
@@ -21,41 +19,15 @@ services:
     cap_add:
       - NET_ADMIN
 
-  # Give the dashboard's non-root user ownership of its data volume.
-  dashboard-data-init:
-    image: alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
-    command: ['chown', '-R', '65532:65532', '/app/data']
-    user: '0:0'
-    cap_drop:
-      - ALL
-    cap_add:
-      - CHOWN
-    security_opt:
-      - no-new-privileges
-    volumes:
-      - dashboard-data:/app/data
-
-  g0efilter-dashboard:
-    build:
-      context: ../..
-      dockerfile: examples/build/Containerfile.dashboard
-    image: g0efilter-dashboard:latest
-    container_name: g0efilter-dashboard
+  example-container:
+    image: docker.io/alpine/curl:latest
+    command: 'sh -c "sleep infinity"'
+    network_mode: 'service:g0efilter'
     cap_drop:
       - ALL
     security_opt:
       - no-new-privileges
     read_only: true
-    depends_on:
-      dashboard-data-init:
-        condition: service_completed_successfully
-    env_file:
-      - ../.env.dashboard
-    volumes:
-      - dashboard-data:/app/data
-    # The dashboard shares the agent's network namespace, so it is reached on the
-    # port the agent publishes above.
-    network_mode: 'service:g0efilter'
 
   # The controller needs Kubernetes; this profile only builds its image.
   g0efilter-controller:
@@ -69,6 +41,3 @@ services:
     security_opt:
       - no-new-privileges
     read_only: true
-
-volumes:
-  dashboard-data:

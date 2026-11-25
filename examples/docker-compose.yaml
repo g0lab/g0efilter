@@ -14,27 +14,10 @@ services:
       - NET_ADMIN
     security_opt:
       - no-new-privileges
-    ports:
-      - '127.0.0.1:8081:8081'
     read_only: true
     restart: always
     env_file:
       - .env
-
-  g0efilter-dashboard:
-    image: docker.io/g0lab/g0efilter-dashboard:v0
-    container_name: g0efilter-dashboard
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges
-    read_only: true
-    volumes:
-      - g0efilter-dashboard-data:/app/data
-    env_file:
-      - .env.dashboard
-    network_mode: 'service:g0efilter'
-    restart: always
 
   example-container:
     image: docker.io/alpine/curl:latest
@@ -45,6 +28,3 @@ services:
     security_opt:
       - no-new-privileges
     read_only: true
-
-volumes:
-  g0efilter-dashboard-data:

@@ -1,5 +1,5 @@
 // Package netutil provides the SO_MARK dialer that lets g0efilter's own
-// outbound traffic (proxy upstreams, dashboard shipping, notifications)
+// outbound traffic (proxy upstreams, OTLP export, notifications)
 // bypass its nftables rules.
 package netutil
 

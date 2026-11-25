@@ -1,18 +1,10 @@
 # Examples
 
-The default example starts g0efilter, its dashboard, and a test container with
-Docker Compose:
+The default example starts g0efilter and a test container with Docker Compose:
 
 ```sh
 cd examples
 docker compose up -d
-```
-
-Open <http://localhost:8081>. The dashboard prints its first admin password
-once:
-
-```sh
-docker compose logs g0efilter-dashboard
 ```
 
 Try an allowed domain from the test container:
@@ -28,10 +20,11 @@ docker compose exec example-container curl -I --max-time 5 https://example.com
 ```
 
 Edit `policy/policy.yaml` to change the rules. Changes reload automatically.
+Decisions appear in the agent log:
 
-Before using this setup outside your machine, replace
-`your-secure-api-key-here` with the same random value in `.env` and
-`.env.dashboard`.
+```sh
+docker compose logs g0efilter
+```
 
 If you enable alerts, put `NOTIFICATION_URLS` in `.env`. The URLs contain tokens,
 so keep them out of `docker-compose.yaml` and version control. Kubernetes

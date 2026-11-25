@@ -7,7 +7,6 @@ ARG DATE=unknown
 WORKDIR /build
 
 COPY agent/go.mod agent/go.sum ./agent/
-COPY shared/go.mod shared/go.sum ./shared/
 RUN GOWORK=off go -C agent mod download
 
 COPY . .

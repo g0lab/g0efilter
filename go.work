@@ -3,8 +3,6 @@ go 1.27.0
 use (
 	./agent
 	./controller
-	./dashboard
-	./shared
 	./tests
 	./tests/e2e
 )

@@ -20,13 +20,9 @@ const (
 	FilterModeDNSStrict FilterMode = "dns-strict"
 )
 
-// DefaultAPIKey authenticates the test stack.
-const DefaultAPIKey = "your-secure-api-key-here"
-
 const (
 	defaultAgentImage      = "g0efilter:test"
 	defaultProductionImage = "g0efilter:production"
-	defaultDashboardImage  = "g0efilter-dashboard:test"
 )
 
 // StackConfig describes a test stack.
@@ -36,14 +32,6 @@ type StackConfig struct {
 	LearningMode  bool
 	Enforce       string
 
-	APIKey       string
-	AuthMode     string
-	AdminHash    string
-	CookieSecure bool
-	Ephemeral    bool
-	FleetEnabled bool
-	CORSOrigin   string
-
 	NotifyURLs string
 
 	// PolicyDir is bind-mounted at /app/policy. Leave empty to have the harness
@@ -51,9 +39,8 @@ type StackConfig struct {
 	// that happened to start it (shared stacks outlive their first test).
 	PolicyDir string
 
-	AgentImage     string
-	DashboardImage string
-	TesterImage    string
+	AgentImage  string
+	TesterImage string
 }
 
 // BaselineConfig is the default-deny stack the shared behavior phases use.
@@ -61,22 +48,14 @@ func BaselineConfig(t *testing.T, mode FilterMode) StackConfig {
 	t.Helper()
 
 	return StackConfig{
-		Mode:           mode,
-		DefaultAction:  "deny",
-		LearningMode:   false,
-		Enforce:        "block",
-		APIKey:         DefaultAPIKey,
-		AuthMode:       "none",
-		AdminHash:      "",
-		CookieSecure:   true,
-		Ephemeral:      false,
-		FleetEnabled:   false,
-		CORSOrigin:     "",
-		NotifyURLs:     "",
-		PolicyDir:      "",
-		AgentImage:     Env("G0EFILTER_IMAGE", defaultAgentImage),
-		DashboardImage: Env("G0EFILTER_DASHBOARD_IMAGE", defaultDashboardImage),
-		TesterImage:    Env("E2E_TESTER_IMAGE", "alpine/curl:latest"),
+		Mode:          mode,
+		DefaultAction: "deny",
+		LearningMode:  false,
+		Enforce:       "block",
+		NotifyURLs:    "",
+		PolicyDir:     "",
+		AgentImage:    Env("G0EFILTER_IMAGE", defaultAgentImage),
+		TesterImage:   Env("E2E_TESTER_IMAGE", "alpine/curl:latest"),
 	}
 }
 
@@ -137,10 +116,7 @@ func newPolicyDir() (string, error) {
 func (c StackConfig) fingerprint() string {
 	return strings.Join([]string{
 		string(c.Mode), c.DefaultAction, strconv.FormatBool(c.LearningMode), c.Enforce,
-		c.APIKey, c.AuthMode, c.AdminHash, strconv.FormatBool(c.CookieSecure),
-		strconv.FormatBool(c.Ephemeral), strconv.FormatBool(c.FleetEnabled), c.CORSOrigin,
-		c.NotifyURLs,
-		c.PolicyDir, c.AgentImage, c.DashboardImage, c.TesterImage,
+		c.NotifyURLs, c.PolicyDir, c.AgentImage, c.TesterImage,
 	}, "|")
 }
 
