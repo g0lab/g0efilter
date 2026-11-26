@@ -163,11 +163,16 @@ for example `g0efilter.action`, `g0efilter.component`,
 Records are batched, up to 512 at a time or every second, through a queue of
 2048 records. When the queue is full, new records are dropped rather than
 slowing traffic. Network errors and HTTP 429, 502, 503 and 504 are retried with
-backoff, honouring `Retry-After`, until the export timeout; any other failure
-drops the batch. Redirects are not followed. Lost records are logged as
-warnings and counted in `g0efilter_otlp_dropped_records_total`, by `reason`:
+backoff until the export timeout; any other failure drops the batch. A
+`Retry-After` from the receiver also holds back later batches, for up to a
+minute, while the queue absorbs new records. Redirects are not followed. Lost
+records are counted in `g0efilter_otlp_dropped_records_total`, by `reason`:
 `queue_full`, `export_failed`, or `rejected` when the receiver accepted the
 batch but reported some records as rejected.
+
+Lost records, warnings sent by the receiver, and success responses that are not
+OTLP (a sign the endpoint is not a collector) are logged as warnings, each at
+most once every 30 seconds with a count of the repeats it suppressed.
 
 Export traffic bypasses the filter, as notification traffic does, so the policy
 does not need to allow the endpoint. That makes the endpoint trusted

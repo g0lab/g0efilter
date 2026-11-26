@@ -46,7 +46,10 @@ const (
 	maxBackoff       = 5 * time.Second
 	maxResponseBytes = 64 << 10
 	maxMessageBytes  = 256
-	dropLogInterval  = 30 * time.Second
+	// warnInterval spaces repeats of each exporter warning; the metrics count every drop.
+	warnInterval = 30 * time.Second
+	// maxRetryAfter bounds a Retry-After so a misbehaving proxy cannot stop export.
+	maxRetryAfter = time.Minute
 
 	attrPrefix = "g0efilter."
 )
@@ -55,6 +58,8 @@ const (
 //
 //nolint:gochecknoglobals // fixed lookup table
 var severityNumbers = map[string]int{"TRACE": 1, "DEBUG": 5, "INFO": 9, "WARN": 13, "ERROR": 17}
+
+const eventQueueFull = "otlp.queue_full"
 
 var (
 	errConfig      = errors.New("invalid OTLP configuration")
@@ -246,12 +251,29 @@ type Exporter struct {
 	cancel   context.CancelFunc
 
 	queueDrops atomic.Int64
+
+	// Owned by the run goroutine.
+	resumeAt   time.Time
+	warned     map[string]time.Time
+	suppressed map[string]int
 }
 
 // New starts an exporter. dial carries the SO_MARK bypass so exports are not
 // filtered by the agent itself; nil uses the default dialer. Failures are
 // logged through slog's default logger.
 func New(
+	cfg Config,
+	dial func(ctx context.Context, network, addr string) (net.Conn, error),
+	onDrop DropFunc,
+) *Exporter {
+	exp := newExporter(cfg, dial, onDrop)
+
+	go exp.run()
+
+	return exp
+}
+
+func newExporter(
 	cfg Config,
 	dial func(ctx context.Context, network, addr string) (net.Conn, error),
 	onDrop DropFunc,
@@ -266,24 +288,22 @@ func New(
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	exp := &Exporter{
+	return &Exporter{
 		cfg: cfg,
 		client: &http.Client{
 			Transport: transport,
 			// A redirect would forward the headers, which carry credentials, to another URL.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		onDrop: onDrop,
-		queue:  make(chan Record, queueSize),
-		stop:   make(chan struct{}),
-		done:   make(chan struct{}),
-		ctx:    ctx,
-		cancel: cancel,
+		onDrop:     onDrop,
+		queue:      make(chan Record, queueSize),
+		stop:       make(chan struct{}),
+		done:       make(chan struct{}),
+		ctx:        ctx,
+		cancel:     cancel,
+		warned:     map[string]time.Time{},
+		suppressed: map[string]int{},
 	}
-
-	go exp.run()
-
-	return exp
 }
 
 // Export queues a record for the next batch.
@@ -323,7 +343,6 @@ func (e *Exporter) run() {
 	defer ticker.Stop()
 
 	batch := make([]Record, 0, maxBatch)
-	lastDropLog := time.Time{}
 
 	for {
 		select {
@@ -331,18 +350,16 @@ func (e *Exporter) run() {
 			batch = e.add(batch, r)
 		case <-ticker.C:
 			batch = e.flush(batch)
-			lastDropLog = e.reportQueueDrops(lastDropLog)
+			e.reportQueueDrops()
 		case <-e.stop:
-			for {
-				select {
-				case r := <-e.queue:
-					batch = e.add(batch, r)
-				default:
-					e.flush(batch)
-
-					return
-				}
+			// Records still arriving cannot hold shutdown open: only those queued now are sent.
+			for range len(e.queue) {
+				batch = e.add(batch, <-e.queue)
 			}
+
+			e.flush(batch)
+
+			return
 		}
 	}
 }
@@ -364,20 +381,32 @@ func (e *Exporter) flush(batch []Record) []Record {
 	return batch[:0]
 }
 
-// reportQueueDrops logs queue overflow at most once per dropLogInterval.
-func (e *Exporter) reportQueueDrops(last time.Time) time.Time {
-	if time.Since(last) < dropLogInterval {
-		return last
+// reportQueueDrops logs the overflow Export counted, once per warnInterval.
+func (e *Exporter) reportQueueDrops() {
+	if time.Since(e.warned[eventQueueFull]) < warnInterval {
+		return
 	}
 
-	dropped := e.queueDrops.Swap(0)
-	if dropped == 0 {
-		return last
+	if dropped := e.queueDrops.Swap(0); dropped > 0 {
+		e.warn(eventQueueFull, "dropped", dropped)
+	}
+}
+
+// warn logs event at most once per warnInterval, noting how many repeats it suppressed.
+func (e *Exporter) warn(event string, args ...any) {
+	if time.Since(e.warned[event]) < warnInterval {
+		e.suppressed[event]++
+
+		return
 	}
 
-	slog.Warn("otlp.queue_full", "dropped", dropped)
+	if n := e.suppressed[event]; n > 0 {
+		args = append(args, "suppressed", n)
+	}
 
-	return time.Now()
+	e.warned[event], e.suppressed[event] = time.Now(), 0
+
+	slog.Warn(event, args...)
 }
 
 func (e *Exporter) drop(reason string, count int) {
@@ -387,69 +416,89 @@ func (e *Exporter) drop(reason string, count int) {
 }
 
 func (e *Exporter) send(batch []Record) {
-	var rejected int
+	// A Retry-After that outlasted an earlier batch still applies; the queue absorbs the pause.
+	sleep(e.ctx, time.Until(e.resumeAt))
+
+	var resp ack
 
 	body, err := json.Marshal(newExportRequest(e.cfg, batch))
 	if err == nil {
 		ctx, cancel := context.WithTimeout(e.ctx, e.cfg.Timeout)
-		rejected, err = e.post(ctx, body)
+		resp, err = e.post(ctx, body)
 
 		cancel()
 	}
 
-	if err != nil {
+	switch {
+	case err != nil:
 		e.drop(ReasonExportFailed, len(batch))
-		slog.Warn("otlp.export_failed",
-			"endpoint", e.cfg.RedactedEndpoint(), "records", len(batch), "err", err)
-
-		return
+		e.warn("otlp.export_failed", "endpoint", e.cfg.RedactedEndpoint(), "records", len(batch), "err", err)
+	case resp.invalid:
+		e.warn("otlp.invalid_response", "endpoint", e.cfg.RedactedEndpoint())
+	case resp.rejected > 0:
+		e.drop(ReasonRejected, min(resp.rejected, len(batch)))
+		e.warn("otlp.records_rejected", "rejected", resp.rejected, "message", resp.message)
+	case resp.message != "":
+		e.warn("otlp.export_warning", "message", resp.message)
 	}
-
-	e.drop(ReasonRejected, min(rejected, len(batch)))
 }
 
-// post retries network errors and OTLP's retryable statuses, honoring Retry-After,
-// until the deadline. It returns how many records an accepting endpoint rejected.
-func (e *Exporter) post(ctx context.Context, body []byte) (int, error) {
+// post retries network errors and OTLP's retryable statuses until the deadline,
+// honoring Retry-After for this batch and later ones.
+func (e *Exporter) post(ctx context.Context, body []byte) (ack, error) {
 	backoff := initialBackoff
 
 	for {
-		rejected, retryAfter, err := e.attempt(ctx, body)
+		resp, retryAfter, err := e.attempt(ctx, body)
 		if err == nil {
-			return rejected, nil
+			return resp, nil
 		}
 
 		if retryAfter < 0 || ctx.Err() != nil {
-			return 0, err
+			return ack{}, err
 		}
 
-		wait := retryAfter
-		if wait == 0 {
+		wait := min(retryAfter, maxRetryAfter)
+		if wait > 0 {
+			e.resumeAt = time.Now().Add(wait)
+		} else {
 			wait = jitter(backoff)
 			backoff = min(backoff*2, maxBackoff)
 		}
 
 		if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < wait {
-			return 0, fmt.Errorf("%w: %w", errRetryBudget, err)
+			return ack{}, fmt.Errorf("%w: %w", errRetryBudget, err)
 		}
 
-		timer := time.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-
-			return 0, err
-		case <-timer.C:
+		if !sleep(ctx, wait) {
+			return ack{}, err
 		}
 	}
 }
 
-// attempt posts once and returns how many records were rejected. A negative
-// retryAfter means a failure is final; zero means retry after the usual backoff.
-func (e *Exporter) attempt(ctx context.Context, body []byte) (int, time.Duration, error) {
+// sleep waits for d unless ctx ends first, reporting whether it waited it out.
+func sleep(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return true
+	}
+
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+// attempt posts once. A negative retryAfter means a failure is final; zero means
+// retry after the usual backoff.
+func (e *Exporter) attempt(ctx context.Context, body []byte) (ack, time.Duration, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.cfg.Endpoint, bytes.NewReader(body))
 	if err != nil {
-		return 0, -1, errBuildRequest
+		return ack{}, -1, errBuildRequest
 	}
 
 	for k, v := range e.cfg.Headers {
@@ -465,18 +514,18 @@ func (e *Exporter) attempt(ctx context.Context, body []byte) (int, time.Duration
 			err = urlErr.Err
 		}
 
-		return 0, 0, fmt.Errorf("post: %w", err)
+		return ack{}, 0, fmt.Errorf("post: %w", err)
 	}
 
+	// A longer body is cut off and its connection closed rather than drained.
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
-	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
 
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return rejectedRecords(respBody), 0, nil
+		return parseAck(respBody), 0, nil
 	}
 
-	return 0, retryDelay(resp), fmt.Errorf("%w: %d", errStatus, resp.StatusCode)
+	return ack{}, retryDelay(resp), fmt.Errorf("%w: %d", errStatus, resp.StatusCode)
 }
 
 // retryDelay is negative for the statuses OTLP does not allow a retry of.
@@ -489,25 +538,38 @@ func retryDelay(resp *http.Response) time.Duration {
 	}
 }
 
-// partialSuccess is the part of an OTLP response that reports records the
-// endpoint accepted the request for but still dropped.
-type partialSuccess struct {
+// ack is what an endpoint that accepted a request said about it.
+type ack struct {
+	rejected int
+	// message explains the rejection or, with nothing rejected, is a warning.
+	message string
+	// invalid marks a body that is not an OTLP response, so the endpoint may not be a collector.
+	invalid bool
+}
+
+// exportResponse is the JSON ExportLogsServiceResponse.
+type exportResponse struct {
 	PartialSuccess struct {
 		RejectedLogRecords json.Number `json:"rejectedLogRecords"`
 		ErrorMessage       string      `json:"errorMessage"`
 	} `json:"partialSuccess"`
 }
 
-func rejectedRecords(body []byte) int {
-	var resp partialSuccess
+// parseAck reads a success response. An empty body is accepted, as some receivers send none.
+func parseAck(body []byte) ack {
+	var resp exportResponse
 
-	if len(body) == 0 || json.Unmarshal(body, &resp) != nil {
-		return 0
+	if len(body) == 0 {
+		return ack{}
+	}
+
+	if json.Unmarshal(body, &resp) != nil {
+		return ack{invalid: true}
 	}
 
 	rejected, err := resp.PartialSuccess.RejectedLogRecords.Int64()
-	if err != nil || rejected <= 0 {
-		return 0
+	if err != nil || rejected < 0 {
+		rejected = 0
 	}
 
 	message := resp.PartialSuccess.ErrorMessage
@@ -515,9 +577,7 @@ func rejectedRecords(body []byte) int {
 		message = message[:maxMessageBytes]
 	}
 
-	slog.Warn("otlp.records_rejected", "rejected", rejected, "message", message)
-
-	return int(min(rejected, math.MaxInt32))
+	return ack{rejected: int(min(rejected, math.MaxInt32)), message: message}
 }
 
 func parseRetryAfter(value string) time.Duration {

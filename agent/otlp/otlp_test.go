@@ -414,6 +414,107 @@ func TestExportCountsPartiallyRejectedRecords(t *testing.T) {
 	}
 }
 
+func TestParseAck(t *testing.T) {
+	t.Parallel()
+
+	for body, want := range map[string]ack{
+		"":   {},
+		"{}": {},
+		`{"partialSuccess":{"rejectedLogRecords":"2","errorMessage":"too old"}}`: {rejected: 2, message: "too old"},
+		`{"partialSuccess":{"errorMessage":"use a newer schema"}}`:               {message: "use a newer schema"},
+		"<html>ok</html>":           {invalid: true},
+		`{"partialSuccess":{"rejec`: {invalid: true},
+	} {
+		if got := parseAck([]byte(body)); got != want {
+			t.Errorf("parseAck(%q) = %+v, want %+v", body, got, want)
+		}
+	}
+}
+
+func TestRetryAfterHoldsLaterBatches(t *testing.T) {
+	t.Parallel()
+
+	var calls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if calls.Add(1) == 1 {
+			w.Header().Set("Retry-After", "1")
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	d := &drops{}
+	exp := newExporter(Config{Endpoint: srv.URL, Timeout: 100 * time.Millisecond}, nil, d.record)
+
+	t.Cleanup(exp.cancel)
+
+	// The pause outlasts the first batch's timeout, so that batch is dropped...
+	exp.send([]Record{{Event: "first"}})
+
+	start := time.Now()
+
+	// ...and the next one waits it out instead of hitting the throttled endpoint.
+	exp.send([]Record{{Event: "second"}})
+
+	if elapsed := time.Since(start); elapsed < 500*time.Millisecond {
+		t.Fatalf("second batch sent after %v, inside the Retry-After pause", elapsed)
+	}
+
+	if calls.Load() != 2 || d.get(ReasonExportFailed) != 1 {
+		t.Fatalf("calls = %d, failed = %d; want 2 and 1", calls.Load(), d.get(ReasonExportFailed))
+	}
+}
+
+func TestWarnSuppressesRepeats(t *testing.T) {
+	t.Parallel()
+
+	exp := newExporter(Config{}, nil, nil)
+	t.Cleanup(exp.cancel)
+
+	exp.warn("otlp.test")
+	exp.warn("otlp.test")
+	exp.warn("otlp.other")
+
+	if exp.suppressed["otlp.test"] != 1 || exp.suppressed["otlp.other"] != 0 {
+		t.Fatalf("suppressed = %v, want one repeat of otlp.test only", exp.suppressed)
+	}
+}
+
+func TestShutdownReturnsWhileRecordsKeepArriving(t *testing.T) {
+	t.Parallel()
+
+	exp, _ := newTestExporter(t, func(http.ResponseWriter, *http.Request) {}, nil)
+
+	stop := make(chan struct{})
+
+	t.Cleanup(func() { close(stop) })
+
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				exp.Export(Record{Time: time.Now(), Event: "dns.allowed"})
+			}
+		}
+	}()
+
+	done := make(chan struct{})
+
+	go func() {
+		exp.Shutdown(time.Second)
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Shutdown kept draining records that arrived after it began")
+	}
+}
+
 // Network errors must not echo the endpoint, whose query may carry a token.
 func TestAttemptErrorOmitsTheEndpoint(t *testing.T) {
 	t.Parallel()
