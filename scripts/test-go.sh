@@ -2,8 +2,9 @@
 # Go test runner, used by CI and runnable locally:
 #   scripts/test-go.sh [--skip-lint]
 # Confirms every module is tidy, vets, runs the race-enabled suites with coverage,
-# checks the generated controller output, and lints as CI does. Keep this a superset
-# of the per-module steps in .github/workflows/ci-go.yaml.
+# checks the generated controller output and for reachable known vulnerabilities,
+# and lints as CI does. Keep this a superset of the per-module steps in
+# .github/workflows/ci-go.yaml.
 # Requires the Go toolchain and golangci-lint; chart linting also needs ct.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -65,6 +66,13 @@ echo ">>> generated controller output is up to date"
 scripts/gen-controller.sh > /dev/null
 git diff --exit-code -- deploy/crds controller/api deploy/controller \
   deploy/helm/g0efilter-controller/templates
+
+# Shipped modules only. The weekly scheduled CI run catches vulnerabilities published
+# between changes.
+echo ">>> known vulnerabilities"
+for module in agent controller; do
+  scripts/govulncheck.sh -C "$module" ./...
+done
 
 # A bad ${{ }} expression stops GitHub loading the workflow at all, so its checks never
 # report and a required one blocks every pull request.

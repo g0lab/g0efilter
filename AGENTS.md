@@ -15,7 +15,7 @@ Prefer inspecting the repository tree over maintaining detailed package lists he
 Run the canonical script for the files you changed:
 
 ```sh
-scripts/test-go.sh       # Go generation, tests, vet, lint
+scripts/test-go.sh       # Go generation, tests, vet, lint, govulncheck
 scripts/test-action.sh   # GitHub Action
 scripts/test-fuzz.sh     # every Go fuzz target, FUZZTIME per target
 scripts/test-kernel.sh   # nftables netlink against a real kernel, in Docker

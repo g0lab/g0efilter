@@ -37,7 +37,7 @@ module independently.
 Run the script for each area you changed.
 
 ```sh
-scripts/test-go.sh       # Go generation, tests, vet, lint, and manifest checks
+scripts/test-go.sh       # Go generation, tests, vet, lint, govulncheck, manifest checks
 scripts/test-action.sh   # GitHub Action scripts and tests
 ```
 
