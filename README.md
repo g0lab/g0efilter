@@ -212,22 +212,23 @@ the job report, and security limits.
 - [Configuration and environment variables](docs/configuration.md)
 - [GitHub Actions](docs/github-actions.md)
 - [Upgrading](docs/upgrading.md)
+- [Verifying releases](docs/verifying.md)
 - [Contributing](CONTRIBUTING.md)
 
-## Verify container signatures
+## Verify releases
 
-Images use [Cosign](https://github.com/sigstore/cosign) keyless signatures.
-Signatures are stored in `g0lab/signatures`:
+Images, binaries and Helm charts carry keyless signatures and signed SLSA
+provenance from the release workflow, and each image has an OpenVEX document for
+vulnerability scanners. To check an image's provenance:
 
 ```sh
-COSIGN_REPOSITORY=docker.io/g0lab/signatures \
-cosign verify g0lab/g0efilter:v0 \
-  --certificate-identity-regexp=https://github.com/g0lab/g0efilter \
-  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
-  -o text
+gh attestation verify oci://docker.io/g0lab/g0efilter:v0 \
+  --repo g0lab/g0efilter \
+  --signer-workflow g0lab/g0efilter/.github/workflows/release-build.yaml
 ```
 
-Use `g0lab/g0efilter-controller:v0` to verify the controller image.
+See [Verifying releases](docs/verifying.md) for Cosign signatures, checksums,
+SBOMs and VEX.
 
 ## License
 

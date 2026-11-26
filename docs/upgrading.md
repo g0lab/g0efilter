@@ -26,5 +26,9 @@ over OpenTelemetry instead; see
   three uncompressed backups (`.1` is the newest), with no age limit. Compressed
   backups from earlier versions (`*.log.gz`) are not cleaned up; delete them
   when you no longer need them. The terminal log format is unchanged.
+- **Signature checks.** Releases are now signed by the reusable
+  `release-build.yaml` workflow rather than `release.yaml`. If you pin the
+  signer, for example with `cosign verify --certificate-identity` or an admission
+  policy, update it; see [Verifying releases](verifying.md).
 - **Agent image base.** The agent image is built on distroless `static` instead
   of `scratch`. It still has no shell and runs as uid 65534.

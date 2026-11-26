@@ -14,3 +14,8 @@ Report vulnerabilities privately through GitHub:
 - Repository > **Security** > **Report a vulnerability**
 - Include reproduction steps, the affected version, and the impact.
 - Do not open a public issue or pull request with exploit details.
+
+## Verify a release
+
+Release images, binaries and charts are signed and carry SLSA provenance; see
+[Verifying releases](docs/verifying.md).

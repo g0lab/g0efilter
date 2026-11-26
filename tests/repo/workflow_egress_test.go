@@ -17,6 +17,8 @@ func TestEveryWorkflowJobFiltersEgress(t *testing.T) {
 	}
 
 	type job struct {
+		// Uses calls a reusable workflow, whose own jobs this test checks.
+		Uses  string `yaml:"uses"`
 		Steps []step `yaml:"steps"`
 	}
 
@@ -42,6 +44,10 @@ func TestEveryWorkflowJobFiltersEgress(t *testing.T) {
 		}
 
 		for id, job := range parsed.Jobs {
+			if strings.HasPrefix(job.Uses, "./.github/workflows/") {
+				continue
+			}
+
 			filtered := false
 
 			for _, step := range job.Steps {

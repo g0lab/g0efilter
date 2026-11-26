@@ -145,9 +145,9 @@ func releaseGoVersion(t *testing.T) string {
 
 	pins := workflowGoVersions(t)
 
-	version, ok := pins["release.yaml"]
+	version, ok := pins["release-build.yaml"]
 	if !ok {
-		t.Fatal("release.yaml does not pin a Go version")
+		t.Fatal("release-build.yaml does not pin a Go version")
 	}
 
 	return version
@@ -180,7 +180,7 @@ func TestWorkflowGoVersionsAgree(t *testing.T) {
 
 	for _, name := range names {
 		if pins[name] != want {
-			t.Errorf("%s pins Go %s, want %s to match release.yaml", name, pins[name], want)
+			t.Errorf("%s pins Go %s, want %s to match release-build.yaml", name, pins[name], want)
 		}
 	}
 }

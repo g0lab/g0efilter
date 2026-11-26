@@ -17,11 +17,12 @@ builds:
     goos: [linux]
     goarch: [amd64, arm64]
     flags: ['-trimpath']
+    mod_timestamp: '{{ .CommitTimestamp }}'
     ldflags:
       - -s -w
       - -X main.version={{ .Version }}
       - -X main.commit={{ .Commit }}
-      - -X main.date={{ .Date }}
+      - -X main.date={{ .CommitDate }}
 
   - id: g0efilter-controller
     dir: ./controller
@@ -31,11 +32,12 @@ builds:
     goos: [linux]
     goarch: [amd64, arm64]
     flags: ['-trimpath']
+    mod_timestamp: '{{ .CommitTimestamp }}'
     ldflags:
       - -s -w
       - -X main.version={{ .Version }}
       - -X main.commit={{ .Commit }}
-      - -X main.date={{ .Date }}
+      - -X main.date={{ .CommitDate }}
 
 checksum:
   name_template: 'checksums.txt'
@@ -59,12 +61,17 @@ dockers_v2:
     sbom: 'true'
     flags:
       - '--provenance=mode=max'
-    labels:
+    # Labels land in the image config; annotations on the index, where registries
+    # and `docker buildx imagetools inspect` read them.
+    labels: &agent-metadata
       org.opencontainers.image.source: 'https://github.com/g0lab/g0efilter'
       org.opencontainers.image.title: 'g0efilter'
+      org.opencontainers.image.description: 'Controls network traffic leaving containers, without decrypting TLS'
+      org.opencontainers.image.licenses: 'MIT'
       org.opencontainers.image.version: '{{ .Version }}'
       org.opencontainers.image.revision: '{{ .Commit }}'
-      org.opencontainers.image.created: '{{ .Date }}'
+      org.opencontainers.image.created: '{{ .CommitDate }}'
+    annotations: *agent-metadata
 
   - id: g0efilter-controller
     dockerfile: ./controller/Containerfile
@@ -83,12 +90,15 @@ dockers_v2:
     sbom: 'true'
     flags:
       - '--provenance=mode=max'
-    labels:
+    labels: &controller-metadata
       org.opencontainers.image.source: 'https://github.com/g0lab/g0efilter'
       org.opencontainers.image.title: 'g0efilter-controller'
+      org.opencontainers.image.description: 'Injects the g0efilter sidecar into Kubernetes pods'
+      org.opencontainers.image.licenses: 'MIT'
       org.opencontainers.image.version: '{{ .Version }}'
       org.opencontainers.image.revision: '{{ .Commit }}'
-      org.opencontainers.image.created: '{{ .Date }}'
+      org.opencontainers.image.created: '{{ .CommitDate }}'
+    annotations: *controller-metadata
 
 release:
   github:
