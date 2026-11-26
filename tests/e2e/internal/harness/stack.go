@@ -153,7 +153,7 @@ func start(t *testing.T, cfg StackConfig, shared bool) *Stack {
 	ctx, cancel := context.WithTimeout(context.Background(), startupTimeout)
 	defer cancel()
 
-	// The agent's own healthcheck needs no shell, so it also gates the scratch production image.
+	// The agent's own healthcheck needs no shell, so it also gates the shell-less production image.
 	err = stack.
 		WithEnv(cfg.composeEnv()).
 		WaitForService(agentService,

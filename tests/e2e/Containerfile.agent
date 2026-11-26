@@ -17,7 +17,7 @@ RUN GOWORK=off go -C agent build -trimpath \
     -o /build/g0efilter .
 
 # Adds sh, cat and nft so tests can inspect the agent; the image phase covers the
-# shipped scratch image built from agent/Containerfile.
+# shipped distroless image built from agent/Containerfile.
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 
 RUN apk add --no-cache nftables

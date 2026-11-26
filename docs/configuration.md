@@ -190,8 +190,9 @@ cap_add: [NET_ADMIN]
 ```
 
 The image sets `NET_ADMIN` as a file capability on `/app/g0efilter`, which
-programs nftables directly over netlink. The image is built `FROM scratch` and
-holds only the agent and CA certificates, so it has no shell or `nft` binary.
+programs nftables directly over netlink. The image is built on distroless
+`static`, which adds CA certificates and timezone data but no shell or package
+manager, so it has no shell or `nft` binary.
 
 The host needs Linux 5.6 or later. Every ruleset declares sets that match an
 address, protocol and port range together, and older kernels reject them.

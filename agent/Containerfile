@@ -32,13 +32,15 @@ RUN apk add --no-cache libcap \
  && setcap cap_net_admin=eip /g0efilter \
  && getcap /g0efilter | grep -q cap_net_admin
 
-FROM scratch
+# The controller's base: signed, with CA certificates and tzdata as packages that
+# SBOMs and scanners can see, and no shell or package manager.
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
-COPY --from=caps /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=caps /g0efilter /app/g0efilter
 
 WORKDIR /app
 
+# Not the base's 65532: every manifest and doc runs the agent as 65534.
 USER 65534:65534
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

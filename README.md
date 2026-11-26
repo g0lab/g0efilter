@@ -77,8 +77,8 @@ docker compose up -d
 
 See the [examples](examples/) for complete Compose files and policies. See
 [the privilege model](docs/configuration.md#privileges) for how the container
-runs unprivileged with only `NET_ADMIN`. The agent image is built `FROM scratch`
-and programs nftables over netlink, so it has no shell or `nft` binary.
+runs unprivileged with only `NET_ADMIN`. The agent image is built on distroless
+`static` and programs nftables over netlink, so it has no shell or `nft` binary.
 
 ## Filter modes
 

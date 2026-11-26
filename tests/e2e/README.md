@@ -60,7 +60,7 @@ E2E_FILTER_MODE=https      go test -count=1 -v -run '^TestSharedBehaviour/Phase0
 ## Production image
 
 `g0efilter:test` adds a shell and `nft` so phases can inspect the agent and its
-ruleset. `g0efilter:production` is the shipped scratch image: phase 15 checks its
+ruleset. `g0efilter:production` is the shipped distroless image: phase 15 checks its
 file capabilities, and phase 23 runs it as the sidecar in every mode. Phase 23
 asserts only through traffic, agent logs, the notification sink and
 `/app/g0efilter healthcheck`, because harness helpers that exec `sh`, `cat` or
