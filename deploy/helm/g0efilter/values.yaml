@@ -115,8 +115,8 @@ nflog:
   bufSize: null
   qthresh: null
 
-runAsUser: 65534
-runAsGroup: 65534
+runAsUser: 65532
+runAsGroup: 65532
 
 resources:
   requests:

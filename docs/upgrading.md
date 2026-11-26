@@ -30,5 +30,9 @@ over OpenTelemetry instead; see
   `release-build.yaml` workflow rather than `release.yaml`. If you pin the
   signer, for example with `cosign verify --certificate-identity` or an admission
   policy, update it; see [Verifying releases](verifying.md).
-- **Agent image base.** The agent image is built on distroless `static` instead
-  of `scratch`. It still has no shell and runs as uid 65534.
+- **Agent image and user.** The agent image is built on distroless `static`
+  instead of `scratch`, still with no shell. It runs as uid/gid 65532, the base's
+  `nonroot` user, instead of 65534, and so do the Helm chart, the Kustomize
+  component and the controller's sidecar. Give 65532 any volume the agent writes
+  to, such as for `LOG_FILE`, `DECISION_LOG_FILE` or learning mode, or keep 65534
+  with `runAsUser` and `runAsGroup` (`--user 65534:65534` outside Kubernetes).

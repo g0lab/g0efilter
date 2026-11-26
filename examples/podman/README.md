@@ -1,6 +1,6 @@
 # Podman
 
-g0efilter runs rootless under Podman 5 or later as uid 65534 with
+g0efilter runs rootless under Podman 5 or later as uid 65532 with
 `CAP_NET_ADMIN` inside the user namespace.
 
 This example uses Quadlet for a systemd-managed service. For a short-lived

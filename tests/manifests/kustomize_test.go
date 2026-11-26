@@ -230,7 +230,7 @@ func assertSidecarSecurity(t *testing.T, pod map[string]any) {
 
 	wantFlags := map[string]any{
 		"runAsNonRoot":             true,
-		"runAsUser":                65534,
+		"runAsUser":                65532,
 		"readOnlyRootFilesystem":   true,
 		"allowPrivilegeEscalation": false,
 	}

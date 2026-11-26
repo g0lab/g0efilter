@@ -381,7 +381,7 @@ denied verdict is blocked or only logged.
 | `connections.max` | `MAX_CONNECTIONS` | `0` is unlimited. |
 | `connections.maxLifetime` | `CONN_MAX_LIFETIME_MS` | A duration. One absolute deadline, not an idle timeout. |
 | `nflog.bufSize`, `nflog.qthresh` | `NFLOG_BUFSIZE`, `NFLOG_QTHRESH` | Raise only if the logs report dropped netfilter messages. |
-| `runAsUser`, `runAsGroup` | - | Must not be 0. |
+| `runAsUser`, `runAsGroup` | - | Default 65532. Must not be 0. |
 | `resources` | - | Requests and limits. |
 | `extraEnv` | - | For agent options this API does not model yet. |
 

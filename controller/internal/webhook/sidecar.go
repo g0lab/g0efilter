@@ -26,7 +26,7 @@ const (
 	defaultMode        = "https"
 	defaultEnforcement = "block"
 	defaultLogLevel    = "INFO"
-	defaultUser        = 65534
+	defaultUser        = 65532
 	defaultMetrics     = 9095
 )
 

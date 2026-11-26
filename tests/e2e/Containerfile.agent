@@ -32,7 +32,7 @@ RUN apk add --no-cache --virtual .setcap libcap \
     && getcap /app/g0efilter | grep -q cap_net_admin \
     && apk del .setcap
 
-USER 65534:65534
+USER 65532:65532
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["/app/g0efilter", "healthcheck"]

@@ -23,7 +23,7 @@ type OneShot struct {
 	Env   map[string]string
 	// CapAdd lists capabilities to grant on top of a full drop.
 	CapAdd []string
-	// User overrides the image's user, e.g. "65534:65534".
+	// User overrides the image's user, e.g. "65532:65532".
 	User string
 	// Binds are host:container mounts.
 	Binds []string

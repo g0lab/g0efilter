@@ -182,7 +182,7 @@ would be sent over plain `http`. Keep those headers in a secret store.
 
 ### Privileges
 
-The agent starts and stays at uid/gid 65534. It needs only `NET_ADMIN`:
+The agent starts and stays at uid/gid 65532. It needs only `NET_ADMIN`:
 
 ```yaml
 cap_drop: [ALL]

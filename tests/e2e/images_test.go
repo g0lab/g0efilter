@@ -31,7 +31,7 @@ func TestPhase15FileCapabilities(t *testing.T) {
 		{
 			name:     "the image default user programs nftables without root",
 			caps:     []string{"NET_ADMIN"},
-			wantText: []string{"euid=65534", "net_admin: effective=true", "can program nftables"},
+			wantText: []string{"euid=65532", "net_admin: effective=true", "can program nftables"},
 			// NET_ADMIN is the only capability the image needs now; a regression that
 			// reintroduced the privilege drop would run as root instead.
 			wantAbsent: []string{"euid=0"},
@@ -42,7 +42,7 @@ func TestPhase15FileCapabilities(t *testing.T) {
 			name:     "no-new-privileges does not strip the file capabilities",
 			caps:     []string{"NET_ADMIN"},
 			security: []string{"no-new-privileges"},
-			wantText: []string{"euid=65534", "can program nftables"},
+			wantText: []string{"euid=65532", "can program nftables"},
 		},
 		{
 			// Not the shipped configuration, but an explicit --user 0 override must

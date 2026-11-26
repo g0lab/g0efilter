@@ -9,7 +9,7 @@ services:
     cap_drop:
       - ALL
     cap_add:
-      # The only capability needed: the image runs as uid 65534 and carries
+      # The only capability needed: the image runs as uid 65532 and carries
       # CAP_NET_ADMIN as a file capability.
       - NET_ADMIN
     security_opt:
