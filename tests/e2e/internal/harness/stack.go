@@ -29,9 +29,11 @@ const (
 )
 
 // NotifySinkURLs address the sink by service name, so reaching it needs a DNS lookup.
-// Both land on /cgi-bin/message because busybox httpd runs CGI only under /cgi-bin/.
-const NotifySinkURLs = "gotify://notify-sink:8080/cgi-bin/" + NotifySinkGotifyToken + "?disabletls=yes " +
-	"ntfy://notify-sink:8080/cgi-bin/message?scheme=http"
+// Both land on the message CGI because busybox httpd runs CGI only under /cgi-bin/.
+// ntfy's topic sits behind a base path, which shoutrrr 0.25 publishes to as
+// /cgi-bin/message/ and earlier versions as /cgi-bin/message/alerts.
+const NotifySinkURLs = "gotify://notify-sink:8080/cgi-bin/" + NotifySinkGotifyToken + "?disabletls=yes&useheader=yes " +
+	"ntfy://notify-sink:8080/cgi-bin/message/alerts?disabletls=yes"
 
 // NotifySinkGotifyToken passes shoutrrr's Gotify format check; the sink records it.
 const NotifySinkGotifyToken = "Aaa.bbb.ccc.ddd" //nolint:gosec // A test fixture, not a credential.
