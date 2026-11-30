@@ -5,10 +5,10 @@ entries:
       org.opencontainers.image.source: https://github.com/g0lab/g0efilter
     apiVersion: v2
     appVersion: 0.11.0
-    created: "2026-11-30T09:20:54.918729954Z"
+    created: "2026-11-30T10:02:05.54881954Z"
     description: Library chart that injects the g0efilter egress-filter sidecar into
       a pod template.
-    digest: e365d026c866d107a495e4043908fe01fb66d69a64de3764c06df252e1b82400
+    digest: a30e124a3a344d1d59a681fabf5a36e0119e1cb428a36c28740543b8d889f03c
     home: https://github.com/g0lab/g0efilter
     keywords:
     - egress
@@ -468,10 +468,10 @@ entries:
       org.opencontainers.image.source: https://github.com/g0lab/g0efilter
     apiVersion: v2
     appVersion: 0.11.0
-    created: "2026-11-30T09:20:54.919420446Z"
+    created: "2026-11-30T10:02:05.549538922Z"
     description: Installs the g0efilter control plane - the EgressPolicy controller
       and the sidecar-injecting mutating webhook.
-    digest: 72bb9ef184bcbc3a08726806a3479f5f3ff4cfb305c21524093554f98381f82e
+    digest: 23489bc8b220881c22ac64fa263f27504786b161bfbb71c40c409835cb12af30
     home: https://github.com/g0lab/g0efilter
     keywords:
     - egress
@@ -1326,4 +1326,4 @@ entries:
     urls:
     - https://github.com/g0lab/g0efilter/releases/download/g0efilter-dashboard-0.8.1/g0efilter-dashboard-0.8.1.tgz
     version: 0.8.1
-generated: "2026-11-30T09:20:54.918214961Z"
+generated: "2026-11-30T10:02:05.548255709Z"
