@@ -28,14 +28,19 @@ E2E_FILTER_MODE=dns         go test -count=1 -v -p 1 -parallel=1 -timeout=35m ./
 E2E_FILTER_MODE=dns-strict  go test -count=1 -v -p 1 -parallel=1 -timeout=35m ./...
 ```
 
+To run from a container against the host's Docker, mount the socket, the
+repository and `$TMPDIR` at their host paths and use host networking: the harness
+hands Docker those paths as bind sources.
+
 Each run covers one filter mode; suites that do not apply to it skip. Full
 coverage means all three, which is how CI runs them:
 
 | Mode | Suites |
 | --- | --- |
-| `https` | shared phases, IPv6, learning, audit, resources, load, images, production image, IP port constraints |
-| `dns` | shared phases, learning, resources, load, IP allowlist, production image |
-| `dns-strict` | dns-strict enforcement, IP allowlist, IP/domain port constraints, load, production image |
+| every mode | shared phases, learning, resources, load, notifications, resilience, clean shutdown, production image |
+| `https` | adds IPv6, audit, images, IP port constraints |
+| `dns` | adds IP allowlist |
+| `dns-strict` | adds dns-strict enforcement, IP allowlist, IP/domain port constraints |
 
 The suite builds `g0efilter:test` and `g0efilter:production` from the repository
 source when they are missing, so a fresh clone needs no separate step. It will not
