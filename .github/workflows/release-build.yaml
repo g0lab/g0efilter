@@ -282,7 +282,12 @@ jobs:
             version="$(awk '/^version:/ { print $2; exit }' "$chart")"
             package=".cr-release-packages/${name}-${version}.tgz"
             test -f "$package"
-            output="$(helm push "$package" oci://ghcr.io/g0lab/helm 2>&1)"
+            # Under -e a failed assignment exits before the echo, hiding helm's error.
+            if ! output="$(helm push "$package" oci://ghcr.io/g0lab/helm 2>&1)"; then
+              echo "$output"
+              echo "::error::helm push failed for $name"
+              exit 1
+            fi
             echo "$output"
             digest="$(awk '$1 == "Digest:" { print $2 }' <<< "$output")"
             if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
