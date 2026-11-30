@@ -1,8 +1,9 @@
 #!/bin/sh
-# busybox httpd CGI: records the POST so the test can assert delivery. The query
-# carries gotify's token, which is how the two services are told apart.
+# busybox httpd CGI: records the POST so the test can assert delivery. gotify
+# sends its token in the X-Gotify-Key header, which is how the two services are
+# told apart.
 {
-	echo "query=${QUERY_STRING}"
+	echo "query=${QUERY_STRING} gotify-key=${HTTP_X_GOTIFY_KEY}"
 	head -c "${CONTENT_LENGTH:-0}"
 	echo
 } >>/tmp/received.txt

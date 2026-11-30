@@ -301,8 +301,7 @@ func waitForAlertDeliveries(t *testing.T, s *harness.Stack, target string) {
 	harness.Eventually(t, 30*time.Second, time.Second, func() (bool, string) {
 		got := s.NotificationsReceived(t)
 
-		// gotify identifies itself by the token it puts in the query.
-		gotify := strings.Contains(got, "query=token="+harness.NotifySinkGotifyToken)
+		gotify := strings.Contains(got, "gotify-key="+harness.NotifySinkGotifyToken)
 		delivered := strings.Count(got, "Blocked ")
 
 		return gotify && delivered >= 2 && strings.Contains(got, target),
