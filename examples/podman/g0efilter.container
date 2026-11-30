@@ -24,7 +24,7 @@ Environment=DNS_UPSTREAMS=1.1.1.1:53
 Environment=POLICY_PATH=/app/policy/policy.yaml
 Environment=LOG_LEVEL=INFO
 
-# NET_ADMIN is the only capability needed; the image runs as uid 65534 and carries
+# NET_ADMIN is the only capability needed; the image runs as uid 65532 and carries
 # it as a file capability. Works rootless.
 DropCapability=ALL
 AddCapability=NET_ADMIN

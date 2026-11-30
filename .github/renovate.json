@@ -33,6 +33,14 @@
       "matchStrings": ["go-version:\\s*'(?<currentValue>\\d+\\.\\d+\\.\\d+)'"],
       "depNameTemplate": "go",
       "datasourceTemplate": "golang-version"
+    },
+    {
+      "customType": "regex",
+      "description": "scripts/govulncheck.sh runs govulncheck at a pinned version rather than as a module tool, so the shipped modules' go.sum stays free of it.",
+      "managerFilePatterns": ["/^scripts/.+\\.sh$/"],
+      "matchStrings": ["golang\\.org/x/vuln/cmd/govulncheck@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"],
+      "depNameTemplate": "golang.org/x/vuln",
+      "datasourceTemplate": "go"
     }
   ],
   "packageRules": [
@@ -60,22 +68,6 @@
       "matchUpdateTypes": ["minor", "patch"],
       "matchManagers": ["gomod"],
       "groupName": "gomod"
-    },
-    {
-      "matchUpdateTypes": ["minor", "patch"],
-      "matchManagers": ["npm"],
-      "groupName": "npm"
-    },
-    {
-      "description": "The default replace strategy rewrites a range only once the new version falls outside it, so a caret range keeps its stale floor while the lockfile moves underneath it. bump keeps the declared minimum equal to the version pnpm installs and CI actually tests.",
-      "matchManagers": ["npm"],
-      "rangeStrategy": "bump"
-    },
-    {
-      "description": "engines.node is a deliberate major floor, held in step with the node-version pins in the workflows, the devcontainer and the dashboard Containerfiles. bump would narrow it to a patch-precise floor on every 24.x release, which changes nothing CI resolves and only risks rejecting a contributor. replace stays quiet until a new Node major is latest, then offers it as a major for a human to land alongside the other pins.",
-      "matchManagers": ["npm"],
-      "matchDepTypes": ["engines"],
-      "rangeStrategy": "replace"
     },
     {
       "matchUpdateTypes": ["minor", "patch"],

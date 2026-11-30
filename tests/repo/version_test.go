@@ -14,7 +14,7 @@ import (
 // some and not others ships a chart that installs a different agent than its
 // controller, so every pin is checked against VERSION.
 var taggedPins = []*regexp.Regexp{ //nolint:gochecknoglobals // the pin list is the test's data
-	// docker.io/g0lab/g0efilter:v0.8.0, and the dashboard and controller images.
+	// docker.io/g0lab/g0efilter:v0.8.0, and the controller image.
 	regexp.MustCompile(`g0lab/g0efilter[a-z-]*:v([0-9]+\.[0-9]+\.[0-9]+[^\s'"]*)`),
 	// github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.8.0
 	regexp.MustCompile(`\?ref=v([0-9]+\.[0-9]+\.[0-9]+[^\s'"]*)`),
@@ -179,8 +179,6 @@ func TestEveryExpectedFileCarriesAVersionPin(t *testing.T) {
 		"deploy/helm/g0efilter/Chart.yaml",
 		"deploy/helm/g0efilter-controller/values.yaml",
 		"deploy/helm/g0efilter-controller/Chart.yaml",
-		"deploy/helm/g0efilter-dashboard/values.yaml",
-		"deploy/helm/g0efilter-dashboard/Chart.yaml",
 		"deploy/controller/deployment.yaml",
 		"controller/internal/webhook/sidecar.go",
 	}

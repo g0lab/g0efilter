@@ -41,20 +41,12 @@ linters:
           - gocognit
           - cyclop
       # Preserve external JSON field names.
-      - path: tests/e2e/internal/harness/(dashboard|load)\.go
+      - path: tests/e2e/internal/harness/load\.go
         linters:
           - tagliatelle
       - path: tests/e2e/internal/harness/.*_test\.go
         linters:
           - testpackage
-      # The hand-written Ent schema is framework boilerplate; only the generated client is auto-excluded.
-      - path: dashboard/store/ent
-        linters:
-          - revive
-      - path: dashboard/store/ent
-        text: 'ST1000'
-        linters:
-          - staticcheck
   settings:
     depguard:
       rules:
@@ -67,9 +59,6 @@ linters:
               desc: 'Use math/rand/v2 instead'
     goconst:
       ignore-tests: true
-    gomoddirectives:
-      # Agent and dashboard are binary modules developed with the sibling shared module.
-      replace-local: true
     gomodguard_v2:
       local-replace-directives: true
     govet:

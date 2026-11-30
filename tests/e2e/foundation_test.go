@@ -1,15 +1,12 @@
 package e2e_test
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"log"
-	"net/http"
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/g0lab/g0efilter/tests/e2e/internal/harness"
 	tclog "github.com/testcontainers/testcontainers-go/log"
@@ -42,9 +39,9 @@ func TestFoundation(t *testing.T) {
 
 	t.Run("service handles resolve", func(t *testing.T) {
 		for name, c := range map[string]any{
-			"agent":     stack.Agent,
-			"dashboard": stack.Dashboard,
-			"tester":    stack.Tester,
+			"agent":       stack.Agent,
+			"tester":      stack.Tester,
+			"notify-sink": stack.NotifySink,
 		} {
 			if c == nil {
 				t.Errorf("no container handle for %s", name)
@@ -68,42 +65,6 @@ func TestFoundation(t *testing.T) {
 		}
 	})
 
-	t.Run("dashboard is reachable from the tester", func(t *testing.T) {
-		res := stack.ExecTester(t, "curl", "-sf", "http://127.0.0.1:8081/health")
-		if res.ExitCode != 0 {
-			t.Fatalf("health check failed: exit=%d output=%q", res.ExitCode, res.Output)
-		}
-	})
-
-	t.Run("dashboard is reachable on a mapped host port", func(t *testing.T) {
-		if strings.HasSuffix(stack.DashboardURL, ":8081") {
-			t.Errorf("dashboard was published on the fixed port 8081 (%s); "+
-				"concurrent stacks would collide", stack.DashboardURL)
-		}
-
-		client := &http.Client{Timeout: 10 * time.Second}
-
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, stack.DashboardURL+"/health", nil)
-		if err != nil {
-			t.Fatalf("build health request: %v", err)
-		}
-
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("GET %s/health: %v", stack.DashboardURL, err)
-		}
-		defer func() { _ = resp.Body.Close() }()
-
-		body, _ := io.ReadAll(resp.Body)
-
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("health status = %d, want 200 (body %q)", resp.StatusCode, body)
-		}
-	})
-
 	t.Run("agent applied the baseline policy", func(t *testing.T) {
 		res := stack.ExecAgent(t, "cat", "/app/policy/policy.yaml")
 		if !strings.Contains(res.Output, "probe.g0lab.com") {
@@ -123,15 +84,15 @@ func TestFoundation(t *testing.T) {
 	})
 
 	t.Run("a second stack starts without name collisions", func(t *testing.T) {
-		// The decisive isolation check: fixed container names or a fixed host port
-		// would make this fail, and with it any hope of concurrent suites.
+		// The decisive isolation check: fixed container names would make this
+		// fail, and with it any hope of concurrent suites.
 		other := harness.StartStack(t, harness.BaselineConfig(t, mode))
 
-		if other.DashboardURL == stack.DashboardURL {
-			t.Errorf("both stacks published the same URL %s", other.DashboardURL)
+		if other.Agent.GetContainerID() == stack.Agent.GetContainerID() {
+			t.Errorf("both stacks share the agent container %s", other.Agent.GetContainerID())
 		}
 
-		res := other.ExecTester(t, "curl", "-sf", "http://127.0.0.1:8081/health")
+		res := other.ExecAgent(t, "/app/g0efilter", "healthcheck")
 		if res.ExitCode != 0 {
 			t.Errorf("second stack unhealthy: exit=%d output=%q", res.ExitCode, res.Output)
 		}
@@ -148,6 +109,6 @@ func TestSharedStackIsReused(t *testing.T) {
 
 	if first != second {
 		t.Errorf("identical configurations started two stacks (%s vs %s)",
-			first.DashboardURL, second.DashboardURL)
+			first.Agent.GetContainerID(), second.Agent.GetContainerID())
 	}
 }

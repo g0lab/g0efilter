@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/g0lab/g0efilter/agent/actions"
 	"github.com/g0lab/g0efilter/agent/netutil"
-	"github.com/g0lab/g0efilter/shared/actions"
 )
 
 // The SO_MARK bypass lets g0efilter's own polling escape the egress filter. It is

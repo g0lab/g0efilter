@@ -14,11 +14,9 @@ ARG TARGETOS TARGETARCH VERSION=dev COMMIT=unknown DATE=unknown
 WORKDIR /build
 
 COPY agent/go.mod agent/go.sum ./agent/
-COPY shared/go.mod shared/go.sum ./shared/
 RUN GOWORK=off go -C agent mod download
 
 COPY agent ./agent
-COPY shared ./shared
 
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOWORK=off go -C agent build -trimpath \
     -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
@@ -34,14 +32,15 @@ RUN apk add --no-cache libcap \
  && setcap cap_net_admin=eip /g0efilter \
  && getcap /g0efilter | grep -q cap_net_admin
 
-FROM scratch
+# The controller's base: signed, with CA certificates and tzdata as packages that
+# SBOMs and scanners can see, and no shell or package manager.
+FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 
-COPY --from=caps /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=caps /g0efilter /app/g0efilter
 
 WORKDIR /app
 
-USER 65534:65534
+USER 65532:65532
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["/app/g0efilter", "healthcheck"]

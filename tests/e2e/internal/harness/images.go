@@ -51,24 +51,23 @@ func ensureImages() error {
 
 	agent := Env("G0EFILTER_IMAGE", defaultAgentImage)
 	production := ProductionImage()
-	dashboard := Env("G0EFILTER_DASHBOARD_IMAGE", defaultDashboardImage)
 
 	// A custom tag is the caller's to provide; building would overwrite the
 	// default tags instead, which is not what they asked for.
-	if agent != defaultAgentImage || production != defaultProductionImage || dashboard != defaultDashboardImage {
+	if agent != defaultAgentImage || production != defaultProductionImage {
 		if mode == buildModeForce {
-			return fmt.Errorf("%w: custom tags %s, %s, %s", errCannotBuildCustomTags, agent, production, dashboard)
+			return fmt.Errorf("%w: custom tags %s, %s", errCannotBuildCustomTags, agent, production)
 		}
 
 		return nil
 	}
 
-	if mode != buildModeForce && imageExists(agent) && imageExists(production) && imageExists(dashboard) {
+	if mode != buildModeForce && imageExists(agent) && imageExists(production) {
 		return nil
 	}
 
-	fmt.Fprintf(os.Stderr, "building %s, %s and %s (E2E_BUILD=%s); set E2E_BUILD=never to skip\n",
-		agent, production, dashboard, mode)
+	fmt.Fprintf(os.Stderr, "building %s and %s (E2E_BUILD=%s); set E2E_BUILD=never to skip\n",
+		agent, production, mode)
 
 	ctx, cancel := context.WithTimeout(context.Background(), buildTimeout)
 	defer cancel()
@@ -80,7 +79,7 @@ func ensureImages() error {
 
 	//nolint:gosec // fixed argv; the compose file path is derived from this source file
 	cmd := exec.CommandContext(ctx, "docker", "compose",
-		"-f", composeFile, "build", "g0efilter", "g0efilter-production", "g0efilter-dashboard")
+		"-f", composeFile, "build", "g0efilter", "g0efilter-production")
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 

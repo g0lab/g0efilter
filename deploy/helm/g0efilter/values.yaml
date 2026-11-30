@@ -56,19 +56,16 @@ metrics:
   # Add prometheus.io/* scrape annotations to the pod template.
   annotations: true
 
-# Ship this sidecar's logs to a g0efilter dashboard. The connection and its DNS
-# lookup use marked sockets that bypass filtering.
-dashboard:
-  host: ''
-  # Read the machine API key from a Secret in the workload's namespace rather than
-  # putting it in values.
-  apiKeySecret:
+# Export filter decisions as OpenTelemetry logs (OTLP/HTTP, JSON) to this base
+# URL, for example http://otel-collector.observability.svc:4318. The connection
+# and its DNS lookup use marked sockets that bypass filtering.
+otlp:
+  endpoint: ''
+  # Read OTEL_EXPORTER_OTLP_HEADERS (key=value,...), such as an API key, from a
+  # Secret in the workload's namespace rather than putting it in values.
+  headersSecret:
     name: ''
-    key: api-key
-  queueSize: null
-  startDelay: ''
-  remoteUnblock: false
-  unblockPollInterval: ''
+    key: headers
 
 # Alerts for blocked traffic. The sidecar reaches these services without the
 # policy allowing them.
@@ -118,8 +115,8 @@ nflog:
   bufSize: null
   qthresh: null
 
-runAsUser: 65534
-runAsGroup: 65534
+runAsUser: 65532
+runAsGroup: 65532
 
 resources:
   requests:

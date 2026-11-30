@@ -62,24 +62,6 @@ jobs:
           restore-keys: |
             ci-go-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ steps.go.outputs.go-version }}-
 
-      # Go tests embed and exercise the built dashboard UI.
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-        with:
-          package_json_file: dashboard/ui/package.json
-
-      - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '24'
-          cache: pnpm
-          cache-dependency-path: dashboard/ui/pnpm-lock.yaml
-
-      - name: Build dashboard UI
-        run: |
-          pnpm --dir dashboard/ui install --frozen-lockfile
-          pnpm --dir dashboard/ui build
-
       - name: Set up kubectl
         uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5
 
@@ -91,24 +73,6 @@ jobs:
         with:
           version: '${{ env.GOLANGCI_LINT_VERSION }}'
           working-directory: agent
-          args: >
-            --timeout=10m
-            ./...
-
-      - name: Lint dashboard module
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
-        with:
-          version: '${{ env.GOLANGCI_LINT_VERSION }}'
-          working-directory: dashboard
-          args: >
-            --timeout=10m
-            ./...
-
-      - name: Lint shared module
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
-        with:
-          version: '${{ env.GOLANGCI_LINT_VERSION }}'
-          working-directory: shared
           args: >
             --timeout=10m
             ./...
@@ -151,7 +115,24 @@ jobs:
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: agent/coverage.txt,dashboard/coverage.txt,shared/coverage.txt,tests/coverage.txt,controller/coverage.txt
+          files: agent/coverage.txt,tests/coverage.txt,controller/coverage.txt
+
+      # The release people run can stay affected after main is fixed, for example by a
+      # Go patch release, until a new g0efilter release ships it.
+      - name: Scan the latest release
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          dir="$RUNNER_TEMP/latest-release"
+          gh release download --repo "$GITHUB_REPOSITORY" --dir "$dir" \
+            --pattern checksums.txt --pattern '*_linux_amd64.tar.gz'
+          cd "$dir"
+          sha256sum --ignore-missing -c checksums.txt
+          tar -xzf ./*_linux_amd64.tar.gz g0efilter g0efilter-controller
+          for binary in g0efilter g0efilter-controller; do
+            "$GITHUB_WORKSPACE/scripts/govulncheck.sh" -mode=binary "$binary"
+          done
 
   # Releases ship amd64 and arm64, so the netlink encoding is proven on both.
   kernel:

@@ -19,6 +19,9 @@ a pod template's initContainers: anything ordered before it has unfiltered egres
 {{- if and $c.metrics.enabled (eq $c.mode "https") (or (eq $metricsPort $httpPort) (eq $metricsPort $httpsPort)) -}}
 {{- fail "g0efilter.metrics.port must differ from the active HTTP and HTTPS proxy ports" -}}
 {{- end -}}
+{{- if and $c.otlp.headersSecret.name (not $c.otlp.endpoint) -}}
+{{- fail "g0efilter.otlp.headersSecret needs g0efilter.otlp.endpoint" -}}
+{{- end -}}
 - name: g0efilter
   image: {{ printf "%s:%s" $c.image.repository $c.image.tag | quote }}
   imagePullPolicy: {{ $c.image.pullPolicy }}
@@ -76,29 +79,16 @@ a pod template's initContainers: anything ordered before it has unfiltered egres
           fieldPath: metadata.uid
     {{- include "g0efilter.optionalInt" (list "KUBE_EVENTS_MAX" $c.events.maxDenials) }}
     {{- end }}
-    {{- with $c.dashboard.host }}
-    - name: DASHBOARD_HOST
+    {{- with $c.otlp.endpoint }}
+    - name: OTEL_EXPORTER_OTLP_ENDPOINT
       value: {{ . | quote }}
     {{- end }}
-    {{- with $c.dashboard.apiKeySecret.name }}
-    - name: DASHBOARD_API_KEY
+    {{- with $c.otlp.headersSecret.name }}
+    - name: OTEL_EXPORTER_OTLP_HEADERS
       valueFrom:
         secretKeyRef:
           name: {{ . | quote }}
-          key: {{ $c.dashboard.apiKeySecret.key | quote }}
-    {{- end }}
-    {{- include "g0efilter.optionalInt" (list "DASHBOARD_QUEUE_SIZE" $c.dashboard.queueSize) }}
-    {{- with $c.dashboard.startDelay }}
-    - name: DASHBOARD_START_DELAY
-      value: {{ . | quote }}
-    {{- end }}
-    {{- if $c.dashboard.remoteUnblock }}
-    - name: ENABLE_REMOTE_UNBLOCK
-      value: "true"
-    {{- end }}
-    {{- with $c.dashboard.unblockPollInterval }}
-    - name: UNBLOCK_POLL_INTERVAL
-      value: {{ . | quote }}
+          key: {{ $c.otlp.headersSecret.key | quote }}
     {{- end }}
     {{- with $c.notifications.urlsSecret.name }}
     - name: NOTIFICATION_URLS

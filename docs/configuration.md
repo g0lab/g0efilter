@@ -2,8 +2,6 @@
 
 ## Environment variables
 
-### g0efilter
-
 | Variable | Description | Default |
 | --- | --- | --- |
 | `FILTER_MODE` | `https`, `dns`, or `dns-strict` | `https` |
@@ -24,17 +22,18 @@
 | `DNS_RATE_QPS` | Sustained queries/sec. Redirected workloads share one budget | `50` |
 | `DNS_RATE_BURST` | Hardening rate limiter: burst allowance per source | `100` |
 | `LOG_LEVEL` | TRACE, DEBUG, INFO, WARN, ERROR | `INFO` |
-| `LOG_FILE` | Optional path for a persistent log file | unset |
-| `DECISION_LOG_FILE` | Optional JSON Lines file containing `ALLOWED`, `BLOCKED`, and `AUDIT` decisions | unset |
+| `LOG_FILE` | Optional path for a persistent log file, written instead of stdout. Rotates at 100 MB, keeping three backups (`.1` newest) | unset |
+| `DECISION_LOG_FILE` | Optional JSON Lines file containing `ALLOWED`, `BLOCKED`, and `AUDIT` decisions. Rotates like `LOG_FILE` | unset |
 | `BRIDGE_INTERFACES` | Comma-separated bridge names or patterns whose forwarded egress is filtered, for example `docker0,br-*`. Traffic that stays on a listed bridge is not filtered | unset |
-| `HOSTNAME` | Identifies this instance in shipped logs | unset |
+| `HOSTNAME` | Identifies this instance in logs, alerts and exported decisions | unset |
 | `TENANT_ID` | Optional tenant identifier added to netfilter log events | unset |
-| `DASHBOARD_HOST` | Dashboard URL for log shipping | unset |
-| `DASHBOARD_API_KEY` | Active dashboard machine API key used for log shipping and remote unblock | unset |
-| `DASHBOARD_QUEUE_SIZE` | Log buffer before shipping; drops when full | `1024` |
-| `DASHBOARD_START_DELAY` | Delay before log shipping starts (`5s`, `1m`, ...) | `5s` |
-| `ENABLE_REMOTE_UNBLOCK` | Poll dashboard for remote unblock requests | `false` |
-| `UNBLOCK_POLL_INTERVAL` | Unblock poll interval | `10s` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | OTLP/HTTP base URL (`http://` or `https://`) for [decision export](#export-decisions-with-opentelemetry); `/v1/logs` is appended. Export is off unless this or the logs endpoint is set | unset |
+| `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | Full OTLP logs URL, used as-is. Takes precedence over `OTEL_EXPORTER_OTLP_ENDPOINT` | unset |
+| `OTEL_EXPORTER_OTLP_HEADERS` / `OTEL_EXPORTER_OTLP_LOGS_HEADERS` | Export request headers, such as an API key: `key1=value1,key2=value2`, values may be percent-encoded. The logs variant wins. Never logged | unset |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` / `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` | Only `http/json` is supported. Any other value disables export and logs an error at startup | `http/json` |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` / `OTEL_EXPORTER_OTLP_LOGS_TIMEOUT` | Milliseconds allowed for each export, including retries. The logs variant wins | `10000` |
+| `OTEL_SERVICE_NAME` | `service.name` of exported records | `g0efilter` |
+| `OTEL_RESOURCE_ATTRIBUTES` | Extra resource attributes on exported records, `key1=value1,key2=value2` | unset |
 | `NOTIFICATION_URLS` | Whitespace-separated [shoutrrr](https://shoutrrr.nickfedor.com/) URLs for blocked-traffic alerts | unset |
 | `NOTIFICATION_BACKOFF_SECONDS` | Duplicate-alert backoff | `60` |
 | `NOTIFICATION_IGNORE_DOMAINS` | Blocks that should not alert (see below) | unset |
@@ -55,7 +54,7 @@ On Kubernetes these are set for you. `EgressPolicy`'s
 map onto this table. They omit settings that would replace the rendered policy:
 the allowlist/denylist variables, `DEFAULT_ACTION`, and `LEARNING_MODE`.
 
-#### Notifications
+### Notifications
 
 `NOTIFICATION_URLS` takes whitespace-separated
 [shoutrrr](https://shoutrrr.nickfedor.com/) service URLs. Every service receives
@@ -106,9 +105,84 @@ not alert. The block is still enforced and logged.
 discovery on `ff02::` addresses and NTP retries. `ip-only` hides both, along
 with every other block that has no hostname.
 
-#### Privileges
+### Export decisions with OpenTelemetry
 
-The agent starts and stays at uid/gid 65534. It needs only `NET_ADMIN`:
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to export decisions as OpenTelemetry log
+records over OTLP/HTTP with JSON encoding. Every `BLOCKED`, `AUDIT` and
+`ALLOWED` decision is exported except connections to allowlisted IPs
+(`ALLOWED` with component `nflog`): those are too frequent to ship, so only
+`DECISION_LOG_FILE` keeps them. The agent reads only the standard `OTEL_*`
+variables in the table above.
+
+Send them to an OpenTelemetry Collector, Grafana Alloy or any other OTLP/HTTP
+receiver that accepts JSON, and forward from there to Loki, Elasticsearch,
+Datadog or another backend. Metrics stay on the Prometheus endpoint set by
+`METRICS_ADDR`. A Collector (the `otelcol-contrib` distribution, for the
+Prometheus receiver) that takes both and prints them:
+
+```yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+  prometheus:
+    config:
+      scrape_configs:
+        - job_name: g0efilter
+          static_configs:
+            - targets: ['g0efilter:9095']
+exporters:
+  debug: {}  # replace with your backend's exporter
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [debug]
+    metrics:
+      receivers: [prometheus]
+      exporters: [debug]
+```
+
+```sh
+# A Collector on the same host or network
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+
+# A remote backend that needs an API key: always https
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otlp.example.com
+OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer%20TOKEN
+```
+
+Each log record has the decision time, a severity from the log level, the event
+name as its body, and the decision's fields as attributes prefixed `g0efilter.`,
+for example `g0efilter.action`, `g0efilter.component`,
+`g0efilter.destination_ip` and `g0efilter.reason`. The resource carries
+`service.name`, `service.version` (the agent version), `host.name` (from
+`HOSTNAME`) and any `OTEL_RESOURCE_ATTRIBUTES`.
+
+Records are batched, up to 512 at a time or every second, through a queue of
+2048 records. When the queue is full, new records are dropped rather than
+slowing traffic. Network errors and HTTP 429, 502, 503 and 504 are retried with
+backoff until the export timeout; any other failure drops the batch. A
+`Retry-After` from the receiver also holds back later batches, for up to a
+minute, while the queue absorbs new records. Redirects are not followed. Lost
+records are counted in `g0efilter_otlp_dropped_records_total`, by `reason`:
+`queue_full`, `export_failed`, or `rejected` when the receiver accepted the
+batch but reported some records as rejected.
+
+Lost records, warnings sent by the receiver, and success responses that are not
+OTLP (a sign the endpoint is not a collector) are logged as warnings, each at
+most once every 30 seconds with a count of the repeats it suppressed.
+
+Export traffic bypasses the filter, as notification traffic does, so the policy
+does not need to allow the endpoint. That makes the endpoint trusted
+configuration. Use `https` whenever it leaves the host or cluster, and always
+with headers that carry credentials; the agent warns at startup when headers
+would be sent over plain `http`. Keep those headers in a secret store.
+
+### Privileges
+
+The agent starts and stays at uid/gid 65532. It needs only `NET_ADMIN`:
 
 ```yaml
 cap_drop: [ALL]
@@ -116,8 +190,9 @@ cap_add: [NET_ADMIN]
 ```
 
 The image sets `NET_ADMIN` as a file capability on `/app/g0efilter`, which
-programs nftables directly over netlink. The image is built `FROM scratch` and
-holds only the agent and CA certificates, so it has no shell or `nft` binary.
+programs nftables directly over netlink. The image is built on distroless
+`static`, which adds CA certificates and timezone data but no shell or package
+manager, so it has no shell or `nft` binary.
 
 The host needs Linux 5.6 or later. Every ruleset declares sets that match an
 address, protocol and port range together, and older kernels reject them.
@@ -145,99 +220,3 @@ kubectl exec <pod> -c g0efilter -- /app/g0efilter caps
 
 It checks the capability state and nftables netlink access, exiting non-zero with a
 remediation hint on failure.
-
-The dashboard image runs as uid 65532; its `/app/data` volume must be writable by
-that user. The supplied Compose example handles this.
-
-### g0efilter-dashboard
-
-| Variable | Description | Default |
-| --- | --- | --- |
-| `PORT` | Listen address/port for UI and API | `:8081` |
-| `API_KEY` | Machine API key. Generated and printed once when the key store is empty | unset |
-| `LOG_LEVEL` | TRACE, DEBUG, INFO, WARN, ERROR | `INFO` |
-| `BUFFER_SIZE` | In-memory event buffer; oldest dropped when full | `5000` |
-| `READ_LIMIT` | Max events per API request | `5000` |
-| `SSE_RETRY_MS` | SSE client retry interval (ms) | `2000` |
-| `WRITE_TIMEOUT` | HTTP write timeout in seconds (0 = none, recommended for SSE) | `0` |
-| `RATE_RPS` | Rate limit, requests per second | `50` |
-| `RATE_BURST` | Rate limit burst | `100` |
-| `AUTH_MODE` | Web UI auth: `session` (built-in login), `none` (reverse proxy only), `forward` (trust proxy header), `jwt` (validate bearer token) | `session` |
-| `ADMIN_USERNAME` | Login user for `session` mode | `admin` |
-| `ADMIN_PASSWORD_HASH` | bcrypt admin hash. If absent, generates and prints a password once | unset |
-| `SESSION_TTL` | Session lifetime (Go duration, e.g. `24h`) | `24h` |
-| `COOKIE_SECURE` | Mark the session cookie `Secure` (HTTPS-only; localhost exempt). Set `false` only for plain-HTTP trials | `true` |
-| `FORWARD_AUTH_HEADER` | Identity header trusted in `forward` mode | `X-Forwarded-User` |
-| `JWT_SECRET` / `JWT_PUBLIC_KEY` / `JWKS_URL` | `jwt` mode key source (exactly one): HS256 secret, asymmetric PEM (inline or `@/path`), or an OIDC JWKS endpoint | unset |
-| `JWT_USERNAME_CLAIM` | Claim used as the principal in `jwt` mode | `sub` |
-| `JWT_ISSUER` / `JWT_AUDIENCE` | Optional `iss` / `aud` values required in `jwt` mode | unset |
-| `CORS_ALLOWED_ORIGINS` | Comma-separated browser origins allowed to call the API (credentials enabled; `*` not allowed). Empty = same-origin only | unset |
-| `DB_PATH` | SQLite file for dashboard state. Mount `/app/data` as a writable volume | `/app/data/dashboard.db` |
-| `EPHEMERAL` | Keep all dashboard state in memory and reset it on restart | `false` |
-| `LOG_RETENTION` | Target persisted log rows. Pruning runs every 256 inserts, so the count may briefly exceed this value | `100000` |
-| `FLEET_ENABLED` | Enable fleet management (requires persistent storage) | `false` |
-
-#### Dashboard authentication
-
-`AUTH_MODE=session` protects the UI with a login and server-side sessions.
-
-Set `ADMIN_PASSWORD_HASH` to a bcrypt hash:
-
-```sh
-docker run --rm -i docker.io/g0lab/g0efilter-dashboard:v0 hash-password
-```
-
-If no hash or admin user exists, the dashboard generates a password and prints
-it once as `dashboard.bootstrap_admin`.
-
-Reset a lost password with:
-
-```sh
-docker run --rm -v g0efilter-dashboard-data:/app/data \
-  docker.io/g0lab/g0efilter-dashboard:v0 reset-password
-```
-
-The optional final argument is a username. `ADMIN_PASSWORD_HASH` overrides a
-stored reset. Ephemeral mode resets credentials unless a hash is configured.
-
-#### API keys
-
-Machine endpoints use `X-Api-Key`. Set `API_KEY` to seed the first key. If the
-key store is empty, the dashboard generates a key and prints it once as
-`dashboard.bootstrap_api_key`.
-
-Copy an active key to each agent's `DASHBOARD_API_KEY`. Create or revoke keys in
-the UI or through `/api/v1/apikeys`. Ephemeral mode resets keys on restart.
-
-#### Other authentication modes
-
-- `none`: no UI authentication; use only behind an authenticating proxy.
-- `forward`: trust the proxy identity in `FORWARD_AUTH_HEADER`.
-- `jwt`: validate a bearer token or `jwt` cookie.
-
-JWT mode requires exactly one of `JWT_SECRET`, `JWT_PUBLIC_KEY`, or `JWKS_URL`.
-It validates signatures and time claims; issuer, audience, and username-claim
-settings add further checks. Invalid key configuration fails startup.
-
-#### CORS
-
-The API is same-origin by default. Set `CORS_ALLOWED_ORIGINS` to a comma-separated
-list for other browser origins. `*` is not allowed because requests include
-credentials.
-
-#### Fleet management (optional)
-
-Set `FLEET_ENABLED=true` to enable fleet management. It requires persistent
-storage. Clients reconcile through `POST /api/v1/sync`. The g0efilter agent does
-not include a sync client.
-
-The dashboard resolves policy from an instance override or its group. Manage
-both in the **Fleet** tab. See [fleet endpoints](endpoints.md#fleet) for the
-protocol.
-
-#### Persistent logs
-
-SQLite stores dashboard state and traffic logs. `LOG_RETENTION` sets the target
-row count. The dashboard prunes every 256 inserts. Set `EPHEMERAL=true` to keep
-state in memory and reset it on restart. Fleet management is unavailable in
-ephemeral mode.

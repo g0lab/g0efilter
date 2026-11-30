@@ -39,7 +39,6 @@ jobs:
             raw.githubusercontent.com
             proxy.golang.org
             sum.golang.org
-            registry.npmjs.org
             nodejs.org
             index.docker.io
             registry-1.docker.io

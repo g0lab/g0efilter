@@ -49,7 +49,7 @@ jobs:
             exit 0
           fi
           if git diff --name-only "$BASE" "$HEAD" | grep -qE \
-            '^(agent|controller|dashboard|deploy|shared|scripts|tests/e2e)/|^examples/(helm|kubernetes)/|^go\.work$|^\.github/workflows/test\.yaml$'; then
+            '^(agent|controller|deploy|scripts|tests/e2e)/|^examples/(helm|kubernetes)/|^go\.work$|^\.github/workflows/test\.yaml$'; then
             echo 'relevant=true' >> "$GITHUB_OUTPUT"
           else
             echo 'relevant=false' >> "$GITHUB_OUTPUT"
@@ -85,13 +85,11 @@ jobs:
           set: |
             g0efilter.cache-from=type=gha,scope=e2e-agent
             g0efilter.cache-to=type=gha,scope=e2e-agent,mode=max
-            g0efilter-dashboard.cache-from=type=gha,scope=e2e-dashboard
-            g0efilter-dashboard.cache-to=type=gha,scope=e2e-dashboard,mode=max
             g0efilter-production.cache-from=type=gha,scope=e2e-production
             g0efilter-production.cache-to=type=gha,scope=e2e-production,mode=max
 
       - name: Save images
-        run: docker save g0efilter:test g0efilter:production g0efilter-dashboard:test | gzip -1 > e2e-images.tar.gz
+        run: docker save g0efilter:test g0efilter:production | gzip -1 > e2e-images.tar.gz
 
       - name: Upload images
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -147,75 +145,6 @@ jobs:
           E2E_FILTER_MODE: ${{ matrix.mode }}
           E2E_BUILD: never
         run: go test -count=1 -v -p 1 -parallel=1 -timeout=35m ./...
-
-  # Advisory, so outside the result job: a browser or runner flake shows on the pull
-  # request without blocking the merge. tests/repo lists it as advisory.
-  browser:
-    name: E2E (browser)
-    needs: build
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - name: Filter egress
-        uses: g0lab/g0efilter@47d4d135c7aa2f32c61a16b0d2c93953c8418a62 # v0.10.4
-        with:
-          egress-policy: audit
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Set up Docker Compose
-        uses: docker/setup-compose-action@54042514f505b273907334ae2b9cdbb9a0213c1a # v2
-
-      - name: Download images
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: e2e-images
-
-      - name: Load images
-        run: docker load -i e2e-images.tar.gz
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-        with:
-          package_json_file: dashboard/ui/package.json
-
-      - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: 24
-          cache: pnpm
-          cache-dependency-path: dashboard/ui/pnpm-lock.yaml
-
-      - name: Install Chromium
-        working-directory: dashboard/ui
-        # The runner image ships Chromium's libraries; --with-deps only added apt, and with
-        # it Ubuntu mirror outages, for fonts no test renders.
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm exec playwright install chromium
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: tests/e2e/go.mod
-          cache-dependency-path: tests/e2e/go.sum
-
-      - name: Test dashboard
-        working-directory: tests/e2e
-        env:
-          E2E_FILTER_MODE: https
-          E2E_BROWSER: '1'
-          E2E_BUILD: never
-        run: go test -count=1 -v -timeout=15m -run '^TestPhase14Dashboard$/^Browser$' .
-
-      - name: Test demo dashboard
-        if: ${{ !cancelled() }}
-        working-directory: dashboard/ui
-        env:
-          DASHBOARD_E2E_DEMO: '1'
-        run: pnpm test:e2e -- demo.spec.ts
 
   kubernetes:
     name: E2E (kubernetes)

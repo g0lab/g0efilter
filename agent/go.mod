@@ -4,12 +4,10 @@ go 1.27.0
 
 require (
 	github.com/florianl/go-nflog/v2 v2.3.0
-	github.com/g0lab/g0efilter/shared v0.0.0
 	github.com/google/nftables v0.3.0
 	github.com/mdlayher/netlink v1.11.2
 	github.com/miekg/dns v1.1.73
 	github.com/nicholas-fedor/shoutrrr v0.24.0
-	github.com/rs/zerolog v1.35.1
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/crypto v0.59.0
 	golang.org/x/net v0.62.0
@@ -25,7 +23,4 @@ require (
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
-	gopkg.in/natefinch/lumberjack.v2 v2.2.1 // indirect
 )
-
-replace github.com/g0lab/g0efilter/shared => ../shared

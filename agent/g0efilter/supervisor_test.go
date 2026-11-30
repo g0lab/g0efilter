@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/g0lab/g0efilter/agent/actions"
 	"github.com/g0lab/g0efilter/agent/policy"
 	"github.com/g0lab/g0efilter/agent/recovery"
-	"github.com/g0lab/g0efilter/shared/actions"
 )
 
 type syncBuffer struct {

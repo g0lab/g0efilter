@@ -61,8 +61,8 @@ patches:
                         fieldPath: metadata.namespace
                 securityContext:
                   runAsNonRoot: true
-                  runAsUser: 65534
-                  runAsGroup: 65534
+                  runAsUser: 65532
+                  runAsGroup: 65532
                   readOnlyRootFilesystem: true
                   allowPrivilegeEscalation: false
                   seccompProfile:
@@ -135,8 +135,8 @@ patches:
                             fieldPath: metadata.namespace
                     securityContext:
                       runAsNonRoot: true
-                      runAsUser: 65534
-                      runAsGroup: 65534
+                      runAsUser: 65532
+                      runAsGroup: 65532
                       readOnlyRootFilesystem: true
                       allowPrivilegeEscalation: false
                       seccompProfile:

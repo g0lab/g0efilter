@@ -86,13 +86,9 @@ func everyOption() v1alpha1.SidecarSpec {
 		TenantID:         "tenant-a",
 		Events:           true,
 		EventsMaxDenials: new(int32(3)),
-		Dashboard: v1alpha1.DashboardSpec{
-			Host:                "http://dashboard.g0efilter-system.svc:8081",
-			APIKeySecretRef:     secretKey("dashboard-key", "api-key"),
-			QueueSize:           new(int32(2048)),
-			StartDelay:          duration(10 * time.Second),
-			RemoteUnblock:       true,
-			UnblockPollInterval: duration(30 * time.Second),
+		OTLP: v1alpha1.OTLPSpec{
+			Endpoint:         "https://otel-collector.observability.svc:4318",
+			HeadersSecretRef: secretKey("otlp-headers", "headers"),
 		},
 		Notifications: v1alpha1.NotificationsSpec{
 			URLsSecretRef:  secretKey("notification-urls", "urls"),
@@ -128,11 +124,7 @@ func TestTheFullOptionSurfaceRenders(t *testing.T) {
 		"TENANT_ID":                    "tenant-a",
 		"KUBE_EVENTS":                  "true",
 		"KUBE_EVENTS_MAX":              "3",
-		"DASHBOARD_HOST":               "http://dashboard.g0efilter-system.svc:8081",
-		"DASHBOARD_QUEUE_SIZE":         "2048",
-		"DASHBOARD_START_DELAY":        "10s",
-		"ENABLE_REMOTE_UNBLOCK":        "true",
-		"UNBLOCK_POLL_INTERVAL":        "30s",
+		"OTEL_EXPORTER_OTLP_ENDPOINT":  "https://otel-collector.observability.svc:4318",
 		"NOTIFICATION_BACKOFF_SECONDS": "120",
 		"NOTIFICATION_IGNORE_DOMAINS":  "*.telemetry.example.com,noise.example.com",
 		"DNS_UPSTREAMS":                "10.43.0.10:53,1.1.1.1:53",
@@ -152,7 +144,7 @@ func TestTheFullOptionSurfaceRenders(t *testing.T) {
 		}
 	}
 
-	assertSecretRef(t, sidecar, "DASHBOARD_API_KEY", "dashboard-key", "api-key")
+	assertSecretRef(t, sidecar, "OTEL_EXPORTER_OTLP_HEADERS", "otlp-headers", "headers")
 	assertSecretRef(t, sidecar, "NOTIFICATION_URLS", "notification-urls", "urls")
 }
 

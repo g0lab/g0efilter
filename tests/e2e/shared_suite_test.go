@@ -2,7 +2,6 @@ package e2e_test
 
 import (
 	"fmt"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -16,9 +15,8 @@ func TestSharedBehaviour(t *testing.T) {
 
 	t.Run("Phase01Baseline", func(t *testing.T) { phase01Baseline(t, stack, mode) })
 	t.Run("Phase02IPv6Egress", func(t *testing.T) { phase02IPv6Egress(t, stack, mode) })
-	t.Run("Phase03UnblockReload", func(t *testing.T) { phase03UnblockReload(t, stack) })
-	t.Run("Phase04IPv6Unblock", func(t *testing.T) { phase04IPv6Unblock(t, stack, mode) })
-	t.Run("Phase05DashboardLogs", func(t *testing.T) { phase05DashboardLogs(t, stack) })
+	t.Run("Phase04IPv6Allowlist", func(t *testing.T) { phase04IPv6Allowlist(t, stack, mode) })
+	t.Run("Phase05OTLPExport", func(t *testing.T) { phase05OTLPExport(t, stack) })
 	t.Run("Phase06Regex", func(t *testing.T) { phase06Regex(t, stack) })
 	t.Run("Phase07DefaultAllow", func(t *testing.T) { phase07DefaultAllow(t, stack) })
 }
@@ -109,149 +107,23 @@ func phase02IPv6Egress(t *testing.T, s *harness.Stack, mode harness.FilterMode) 
 	s.AssertBlocked(t, "https://denied.g0lab.com", "-6")
 }
 
-func phase03UnblockReload(t *testing.T, s *harness.Stack) {
-	s.ResetPolicy(t)
-
-	api := s.DashboardAPI(t)
-
-	created := harness.Do[harness.UnblockResponse](t, api, http.MethodPost, harness.APIRoot+"/unblocks",
-		harness.UnblockRequest{Type: "domain", Value: "denied.g0lab.com", TargetHostname: "host-01"})
-	if created.StatusCode != http.StatusOK && created.StatusCode != http.StatusCreated {
-		t.Fatalf("create unblock: status=%d body=%s", created.StatusCode, created.RawBody)
-	}
-
-	if created.Body.Status != "pending" {
-		t.Fatalf("new unblock status = %q, want pending (%s)", created.Body.Status, created.RawBody)
-	}
-
-	if created.Body.ID == "" {
-		t.Fatalf("no id returned: %s", created.RawBody)
-	}
-
-	t.Run("pending status carries the target hostname", func(t *testing.T) {
-		status := harness.Do[harness.UnblockStatus](t, api, http.MethodGet,
-			harness.APIRoot+"/unblocks/status", nil)
-
-		found := false
-
-		for _, p := range status.Body.Pending {
-			if p.Value == "denied.g0lab.com" && p.TargetHostname == "host-01" {
-				found = true
-			}
-		}
-
-		if !found {
-			t.Fatalf("denied.g0lab.com for host-01 not pending: %s", status.RawBody)
-		}
-	})
-
-	t.Run("agent polls, applies and acknowledges", func(t *testing.T) {
-		harness.Eventually(t, 90*time.Second, 2*time.Second, func() (bool, string) {
-			status := harness.Do[harness.UnblockStatus](t, api, http.MethodGet,
-				harness.APIRoot+"/unblocks/status", nil)
-
-			return len(status.Body.Pending) == 0, "unblock still pending: " + status.RawBody
-		})
-
-		status := harness.Do[harness.UnblockStatus](t, api, http.MethodGet,
-			harness.APIRoot+"/unblocks/status", nil)
-
-		found := false
-
-		for _, c := range status.Body.Completed {
-			if c.Value == "denied.g0lab.com" && c.TargetHostname == "host-01" {
-				found = true
-			}
-		}
-
-		if !found {
-			t.Errorf("completed entry lost its target hostname: %s", status.RawBody)
-		}
-	})
-
-	s.AssertPolicyContains(t, "denied.g0lab.com", 30*time.Second)
-
-	// The agent rewrote the policy itself, so wait for its own reload rather than
-	// writing a new one.
-	harness.Eventually(t, 45*time.Second, time.Second, func() (bool, string) {
-		res := s.Curl(t, "https://denied.g0lab.com", 10*time.Second)
-
-		return res.ExitCode == 0, "denied.g0lab.com still blocked after unblock"
-	})
-
-	s.AssertAllowed(t, "https://denied.g0lab.com")
-	s.AssertAllowed(t, "http://denied.g0lab.com")
-
-	t.Run("input validation", func(t *testing.T) {
-		cases := []struct {
-			name string
-			body any
-			path string
-			want int
-			opts []harness.RequestOption
-		}{
-			{
-				"invalid type",
-				harness.UnblockRequest{Type: "badtype", Value: "example.com"},
-				harness.APIRoot + "/unblocks", http.StatusBadRequest, nil,
-			},
-			{
-				"invalid ip",
-				harness.UnblockRequest{Type: "ip", Value: "not-an-ip"},
-				harness.APIRoot + "/unblocks", http.StatusBadRequest, nil,
-			},
-			{
-				"unknown ack id",
-				map[string]string{"id": "nonexistent-id"},
-				harness.APIRoot + "/unblocks/ack", http.StatusNotFound, nil,
-			},
-		}
-
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				got := api.Status(t, http.MethodPost, tc.path, tc.body, tc.opts...)
-				if got != tc.want {
-					t.Errorf("status = %d, want %d", got, tc.want)
-				}
-			})
-		}
-
-		t.Run("unauthenticated poll", func(t *testing.T) {
-			got := api.Status(t, http.MethodGet, harness.APIRoot+"/unblocks", nil, harness.NoAuth())
-			if got != http.StatusUnauthorized {
-				t.Errorf("status = %d, want 401", got)
-			}
-		})
-	})
-}
-
-func phase04IPv6Unblock(t *testing.T, s *harness.Stack, mode harness.FilterMode) {
+func phase04IPv6Allowlist(t *testing.T, s *harness.Stack, mode harness.FilterMode) {
 	if mode != harness.FilterModeHTTPS {
-		t.Skipf("IPv6 unblock phase runs in https mode only (got %s)", mode)
+		t.Skipf("IPv6 allowlist phase runs in https mode only (got %s)", mode)
 	}
 
 	const v6 = "2606:4700:4700::1111"
 
-	s.ResetPolicy(t)
+	s.WritePolicyAndWait(t, `---
+allowlist:
+  ips:
+    - '1.1.1.1'
+    - '`+v6+`'
+  domains:
+    - 'probe.g0lab.com'
+`)
 
-	api := s.DashboardAPI(t)
-
-	created := harness.Do[harness.UnblockResponse](t, api, http.MethodPost, harness.APIRoot+"/unblocks",
-		harness.UnblockRequest{Type: "ip", Value: v6, TargetHostname: "host-01"})
-	if created.Body.Status != "pending" || created.Body.ID == "" {
-		t.Fatalf("create IPv6 unblock failed: %s", created.RawBody)
-	}
-
-	harness.Eventually(t, 90*time.Second, 2*time.Second, func() (bool, string) {
-		status := harness.Do[harness.UnblockStatus](t, api, http.MethodGet,
-			harness.APIRoot+"/unblocks/status", nil)
-
-		return len(status.Body.Pending) == 0, "IPv6 unblock still pending: " + status.RawBody
-	})
-
-	s.AssertPolicyContains(t, v6, 30*time.Second)
-
-	s.AssertNFTContains(t, "ip6", "g0efilter_v6", v6, "unblocked address in allow_daddr_v6")
+	s.AssertNFTContains(t, "ip6", "g0efilter_v6", v6, "allow-listed address in allow_daddr_v6")
 	s.AssertNFTTableExists(t, "g0efilter_nat_v6")
 	s.AssertNFTContains(t, "ip6", "g0efilter_v6", "icmpv6 type echo-request", "v6 filter has icmpv6 echo-request")
 	s.AssertNFTContains(t, "ip6", "g0efilter_v6", "ip6 daddr @allow_daddr_v6", "v6 filter has the allow rule")
@@ -268,58 +140,20 @@ func phase04IPv6Unblock(t *testing.T, s *harness.Stack, mode harness.FilterMode)
 	s.AssertReachable(t, "https://["+v6+"]", "-6")
 }
 
-func phase05DashboardLogs(t *testing.T, s *harness.Stack) {
+func phase05OTLPExport(t *testing.T, s *harness.Stack) {
 	s.ResetPolicy(t)
 
-	api := s.DashboardAPI(t)
+	mark := s.OTLPLogMark(t)
 
-	s.AssertAllowed(t, "https://probe.g0lab.com")
 	s.AssertBlocked(t, "https://denied.g0lab.com")
 
-	api.WaitForLog(t, "denied.g0lab.com", 20*time.Second)
+	record := s.WaitForOTLPRecord(t, mark, func(r harness.OTLPRecord) bool {
+		return r.Attributes["g0efilter.action"] == "BLOCKED" && r.Mentions("denied.g0lab.com")
+	}, 20*time.Second)
 
-	all := api.Logs(t, "")
-	if len(all) == 0 {
-		t.Fatal("dashboard has no log entries")
+	if !strings.HasSuffix(record.Body, ".blocked") {
+		t.Errorf("exported record body = %q, want the blocked event name", record.Body)
 	}
-
-	t.Logf("%d log entries shipped", len(all))
-
-	assertLogged(t, api.Logs(t, "probe.g0lab.com"), "probe.g0lab.com", "ALLOWED")
-	assertLogged(t, api.Logs(t, "denied.g0lab.com"), "denied.g0lab.com", "BLOCKED")
-
-	t.Run("entries carry the fields the UI needs", func(t *testing.T) {
-		var haveAction, haveSource, haveFlow, haveProto bool
-
-		for _, e := range all {
-			haveAction = haveAction || e.Action != ""
-			haveSource = haveSource || e.SourceIP != ""
-			haveFlow = haveFlow || e.FlowID != ""
-			haveProto = haveProto || e.Protocol == "TCP" || e.Protocol == "UDP"
-		}
-
-		if !haveAction || !haveSource || !haveFlow || !haveProto {
-			t.Errorf("missing fields: action=%v source_ip=%v flow_id=%v protocol=%v",
-				haveAction, haveSource, haveFlow, haveProto)
-		}
-	})
-}
-
-func assertLogged(t *testing.T, entries []harness.LogEntry, host, action string) {
-	t.Helper()
-
-	for _, e := range entries {
-		if e.Action != action {
-			continue
-		}
-
-		if strings.Contains(e.HTTPS, host) || strings.Contains(e.HTTPHost, host) ||
-			strings.Contains(e.Message, host) || strings.Contains(e.Dst, host) {
-			return
-		}
-	}
-
-	t.Errorf("no %s entry for %s in %d results", action, host, len(entries))
 }
 
 func phase06Regex(t *testing.T, s *harness.Stack) {

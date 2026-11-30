@@ -140,7 +140,7 @@ type RequestData struct {
 	UserAgent   string
 }
 
-// Stands in for a Gotify server: shoutrrr posts a JSON body with the token in the query.
+// Stands in for a Gotify server: shoutrrr posts a JSON body with the token in X-Gotify-Key.
 func createMockNotificationServer(t *testing.T, requestChan chan<- *RequestData) *httptest.Server {
 	t.Helper()
 
@@ -151,7 +151,7 @@ func createMockNotificationServer(t *testing.T, requestChan chan<- *RequestData)
 			Method:      r.Method,
 			ContentType: r.Header.Get("Content-Type"),
 			FormValues:  decodePayload(t, r),
-			AuthToken:   r.URL.Query().Get("token"),
+			AuthToken:   r.Header.Get("X-Gotify-Key"),
 			UserAgent:   r.Header.Get("User-Agent"),
 		}
 
@@ -212,8 +212,10 @@ func setupTestNotifier(t *testing.T, serverURL string) *alerting.Notifier {
 	return notifier
 }
 
+// useheader is pinned so the test does not depend on shoutrrr's default, which flipped in v0.25.
 func gotifyURL(serverURL string) string {
-	return "gotify://" + strings.TrimPrefix(serverURL, "http://") + "/" + gotifyTestToken + "?disabletls=yes"
+	return "gotify://" + strings.TrimPrefix(serverURL, "http://") + "/" + gotifyTestToken +
+		"?disabletls=yes&useheader=yes"
 }
 
 func validateNotificationRequestData(t *testing.T, data *RequestData, expectedInfo alerting.BlockedConnectionInfo) {

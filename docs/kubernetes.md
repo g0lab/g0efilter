@@ -39,15 +39,14 @@ overlays. Tests keep all four paths in sync.
 | Chart | Type | Use |
 | --- | --- | --- |
 | `g0efilter-controller` | application | The control plane: controller, webhook, CRDs and RBAC. One `helm install` per cluster. |
-| `g0efilter-dashboard` | application | The dashboard the sidecars ship their logs to. |
 | `g0efilter` | library | Sidecar templates for a chart you maintain; not directly installable. |
 
-All three are published to `https://g0lab.github.io/g0efilter` and to
+Both are published to `https://g0lab.github.io/g0efilter` and to
 `oci://ghcr.io/g0lab/helm`, and share the release's version.
 
 #### Upgrades and rollback
 
-The application charts support Helm release rollback:
+The controller chart supports Helm release rollback:
 
 ```sh
 helm history g0efilter -n g0efilter-system
@@ -56,8 +55,7 @@ helm rollback g0efilter <revision> -n g0efilter-system --wait
 
 With Helm 4, use `helm upgrade --rollback-on-failure`; with Helm 3, use
 `helm upgrade --atomic`. A rollback restores rendered Kubernetes resources and
-image tags, not application data. The dashboard claim is retained. Back up SQLite
-before an upgrade if its migrations may not work with an older dashboard.
+image tags, not application data.
 
 The controller chart manages CRDs as templates, so their schemas also roll back.
 Existing custom resources do not; check compatibility with the older controller
@@ -164,15 +162,15 @@ g0efilter:
     configMapName: my-policy
   dns:
     upstreams: ['10.96.0.10:53']
-  dashboard:
-    host: http://g0efilter-dashboard.g0efilter-system.svc:8081
-    apiKeySecret:
-      name: g0efilter-dashboard-key
+  otlp:
+    endpoint: https://otel-collector.observability.svc:4318
+    headersSecret:
+      name: otlp-headers
+      key: headers
 ```
 
 The chart mirrors the `EgressPolicy` [sidecar options](#sidecar-options).
-`connections.maxLifetimeMs` is expressed in milliseconds; dashboard durations
-are strings such as `10s`.
+`connections.maxLifetimeMs` is expressed in milliseconds.
 
 A numeric value left `null` is not rendered, so the agent applies its own default.
 That distinction matters where `0` means something: `connections.max: 0` is
@@ -370,12 +368,8 @@ denied verdict is blocked or only logged.
 | `eventsMaxDenials` | `KUBE_EVENTS_MAX` | Caps Events per pod. `0` records none. |
 | `metrics.enabled`, `metrics.port` | `METRICS_ADDR` | Also declares the container port. |
 | `metrics.annotations` | - | Adds `prometheus.io/*` to the pod. |
-| `dashboard.host` | `DASHBOARD_HOST` | Where to ship logs. |
-| `dashboard.apiKeySecretRef` | `DASHBOARD_API_KEY` | Read from a Secret in the pod's namespace. |
-| `dashboard.queueSize` | `DASHBOARD_QUEUE_SIZE` | Oldest entries drop when full, so shipping never blocks traffic. |
-| `dashboard.startDelay` | `DASHBOARD_START_DELAY` | A duration, e.g. `10s`. |
-| `dashboard.remoteUnblock` | `ENABLE_REMOTE_UNBLOCK` | |
-| `dashboard.unblockPollInterval` | `UNBLOCK_POLL_INTERVAL` | |
+| `otlp.endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://` or `https://` base URL for [decision export](configuration.md#export-decisions-with-opentelemetry). |
+| `otlp.headersSecretRef` | `OTEL_EXPORTER_OTLP_HEADERS` | Read from a Secret in the pod's namespace, because headers usually carry an API key. |
 | `notifications.urlsSecretRef` | `NOTIFICATION_URLS` | shoutrrr service URLs, from a Secret because they carry tokens. |
 | `notifications.backoffSeconds` | `NOTIFICATION_BACKOFF_SECONDS` | |
 | `notifications.ignoreDomains` | `NOTIFICATION_IGNORE_DOMAINS` | See [notifications](configuration.md#notifications). |
@@ -387,11 +381,11 @@ denied verdict is blocked or only logged.
 | `connections.max` | `MAX_CONNECTIONS` | `0` is unlimited. |
 | `connections.maxLifetime` | `CONN_MAX_LIFETIME_MS` | A duration. One absolute deadline, not an idle timeout. |
 | `nflog.bufSize`, `nflog.qthresh` | `NFLOG_BUFSIZE`, `NFLOG_QTHRESH` | Raise only if the logs report dropped netfilter messages. |
-| `runAsUser`, `runAsGroup` | - | Must not be 0. |
+| `runAsUser`, `runAsGroup` | - | Default 65532. Must not be 0. |
 | `resources` | - | Requests and limits. |
 | `extraEnv` | - | For agent options this API does not model yet. |
 
-Allow the API server when Kubernetes Events are enabled. Dashboard, remote-unblock, notification and upstream-DNS connections use marked
+Allow the API server when Kubernetes Events are enabled. OTLP export, notification and upstream-DNS connections use marked
 sockets. Their hostname lookups are marked too, so they need no policy rule.
 
 Credentials use Secret references because `EgressPolicy` is readable as a custom
@@ -422,7 +416,11 @@ spec:
 
 `extraEnv` cannot override derived settings or replace the rendered policy with
 `ALLOWLIST_*`, `DENYLIST_*`, `DEFAULT_ACTION`, `LEARNING_MODE`, `POLICY_PATH`, or
-`POLICY_CONFIGMAP`. The CRD rejects these names.
+`POLICY_CONFIGMAP`. Nor can it set `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` or
+`OTEL_EXPORTER_OTLP_LOGS_HEADERS`; use `otlp` instead. The CRD rejects these
+names. Other `OTEL_*` variables, such as `OTEL_SERVICE_NAME`,
+`OTEL_RESOURCE_ATTRIBUTES` and `OTEL_EXPORTER_OTLP_TIMEOUT`, can be set here.
 
 Learning mode needs a writable policy and is therefore unavailable here. Use
 `enforcement: audit` to test the rendered policy.
@@ -558,6 +556,7 @@ g0efilter_connections_total{component,action}
 g0efilter_denials_total{component,reason}
 g0efilter_policy_reloads_total{result}
 g0efilter_panics_total{component}
+g0efilter_otlp_dropped_records_total{reason}
 ```
 
 Metrics never use destinations as labels. Label combinations are capped, and
@@ -573,74 +572,58 @@ The controller exposes its own metrics on 8080. Enable
 `metrics.service.enabled` in the controller chart, and
 `metrics.serviceMonitor.enabled` with Prometheus Operator.
 
-### Dashboard
+### Decision export
 
-The dashboard collects what the sidecars ship and shows live and stored traffic:
-
-```sh
-helm install g0efilter-dashboard oci://ghcr.io/g0lab/helm/g0efilter-dashboard \
-  --namespace g0efilter-system --create-namespace
-```
-
-SQLite limits the chart to one replica with a `Recreate` strategy and
-`ReadWriteOnce` claim. The retained claim survives uninstall. For an in-memory
-install, set `ephemeral: true` and `persistence.enabled: false`.
-
-On first start, the dashboard generates an admin password and machine API key. It
-prints each credential once:
+Sidecars can send their decisions to an OpenTelemetry Collector or Grafana Alloy
+over OTLP/HTTP; see
+[export decisions with OpenTelemetry](configuration.md#export-decisions-with-opentelemetry).
+Headers that carry an API key belong in a Secret in each workload namespace:
 
 ```sh
-kubectl -n g0efilter-system logs deploy/g0efilter-dashboard | grep 'dashboard.bootstrap_'
+umask 077 && printf '%s' 'authorization=Bearer%20TOKEN' > headers
+kubectl -n tenant-a create secret generic otlp-headers --from-file=headers
+rm headers
 ```
-
-To supply both credentials without storing them in the Helm release, create a
-Secret from files:
-
-```bash
-umask 077
-G0EFILTER_CREDENTIAL_DIR="$(mktemp -d)"
-trap 'rm -r "$G0EFILTER_CREDENTIAL_DIR"' EXIT
-openssl rand -hex 32 > "$G0EFILTER_CREDENTIAL_DIR/api-key"
-read -rsp 'Admin password: ' G0EFILTER_ADMIN_PASSWORD
-printf '\n'
-printf '%s' "$G0EFILTER_ADMIN_PASSWORD" | \
-  docker run --rm -i docker.io/g0lab/g0efilter-dashboard:v0.10.4 hash-password \
-  > "$G0EFILTER_CREDENTIAL_DIR/admin-password-hash"
-unset G0EFILTER_ADMIN_PASSWORD
-kubectl -n g0efilter-system create secret generic g0efilter-dashboard \
-  --from-file=api-key="$G0EFILTER_CREDENTIAL_DIR/api-key" \
-  --from-file=admin-password-hash="$G0EFILTER_CREDENTIAL_DIR/admin-password-hash"
-```
-
-```yaml
-secrets:
-  existingSecret: g0efilter-dashboard
-  existingSecretKeys:
-    apiKey: true
-    adminPasswordHash: true
-```
-
-Declare only keys that are present. This lets the chart validate JWT setup and
-show recovery instructions when an optional credential is generated at startup.
-
-The API key Secret must exist in each workload namespace:
 
 ```yaml
 spec:
   sidecar:
-    dashboard:
-      host: http://g0efilter-dashboard.g0efilter-system.svc:8081
-      apiKeySecretRef:
-        name: g0efilter-dashboard-key
-        key: api-key
+    otlp:
+      endpoint: https://otel-collector.observability.svc:4318
+      headersSecretRef:
+        name: otlp-headers
+        key: headers
 ```
 
-Dashboard connections and their DNS lookups use marked sockets, so they need no
-policy rule.
+Or set `g0efilter.otlp.endpoint` and `g0efilter.otlp.headersSecret` with the Helm
+chart. With Kustomize, add the variables to the `g0efilter` init container:
 
-`auth.mode` defaults to `session`. Use `none` only behind an authenticating proxy;
-`forward` and `jwt` delegate authentication. See
-[dashboard authentication](configuration.md#dashboard-authentication).
+```yaml
+patches:
+  - target:
+      kind: Deployment
+      name: web
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: web
+      spec:
+        template:
+          spec:
+            initContainers:
+              - name: g0efilter
+                env:
+                  - name: OTEL_EXPORTER_OTLP_ENDPOINT
+                    value: https://otel-collector.observability.svc:4318
+                  - name: OTEL_EXPORTER_OTLP_HEADERS
+                    valueFrom:
+                      secretKeyRef:
+                        name: otlp-headers
+                        key: headers
+```
+
+Export connections use marked sockets, so they need no policy rule.
 
 ### Building a policy by observation
 

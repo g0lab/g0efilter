@@ -23,4 +23,4 @@ library-chart values:
 See [docs/kubernetes.md](../docs/kubernetes.md) for usage.
 
 The Helm repository at `https://g0lab.github.io/g0efilter` and OCI namespace
-`oci://ghcr.io/g0lab/helm` publish the library, controller, and dashboard charts.
+`oci://ghcr.io/g0lab/helm` publish the library and controller charts.

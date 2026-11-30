@@ -21,7 +21,7 @@ type fakeSystem struct {
 }
 
 func newFake(effective, permitted, inheritable bool) *fakeSystem {
-	f := &fakeSystem{uid: 65534}
+	f := &fakeSystem{uid: 65532}
 
 	if effective {
 		f.current.effective = with(f.current.effective, NetAdmin)
@@ -119,8 +119,8 @@ func TestVerifyAcceptsEffectiveNetAdmin(t *testing.T) {
 		t.Errorf("incomplete state: %+v", state)
 	}
 
-	if state.EUID != 65534 {
-		t.Errorf("EUID = %d, want 65534", state.EUID)
+	if state.EUID != 65532 {
+		t.Errorf("EUID = %d, want 65532", state.EUID)
 	}
 }
 

@@ -236,7 +236,7 @@ spec:
                   fieldPath: metadata.uid
           securityContext:
             runAsNonRoot: true
-            runAsUser: 65534
+            runAsUser: 65532
             readOnlyRootFilesystem: true
             capabilities:
               drop: ['ALL']

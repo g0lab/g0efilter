@@ -16,7 +16,6 @@ vendor/
 # Env files (keep example .env files tracked)
 .env
 !examples/.env
-!examples/.env.dashboard
 
 .vscode/
 

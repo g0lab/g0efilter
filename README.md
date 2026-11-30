@@ -1,8 +1,6 @@
 [![agent pulls](https://img.shields.io/docker/pulls/g0lab/g0efilter.svg?label=agent%20pulls)](https://hub.docker.com/r/g0lab/g0efilter)
-[![dashboard pulls](https://img.shields.io/docker/pulls/g0lab/g0efilter-dashboard.svg?label=dashboard%20pulls)](https://hub.docker.com/r/g0lab/g0efilter-dashboard)
 [![controller pulls](https://img.shields.io/docker/pulls/g0lab/g0efilter-controller.svg?label=controller%20pulls)](https://hub.docker.com/r/g0lab/g0efilter-controller)
 [![CI (Go)](https://github.com/g0lab/g0efilter/actions/workflows/ci-go.yaml/badge.svg)](https://github.com/g0lab/g0efilter/actions/workflows/ci-go.yaml)
-[![CI (UI)](https://github.com/g0lab/g0efilter/actions/workflows/ci-ui.yaml/badge.svg)](https://github.com/g0lab/g0efilter/actions/workflows/ci-ui.yaml)
 [![Tests](https://github.com/g0lab/g0efilter/actions/workflows/test.yaml/badge.svg)](https://github.com/g0lab/g0efilter/actions/workflows/test.yaml)
 [![codecov](https://codecov.io/gh/g0lab/g0efilter/graph/badge.svg?token=owO27TfE79)](https://codecov.io/gh/g0lab/g0efilter)
 
@@ -23,8 +21,11 @@ workload and applies IP and domain rules without decrypting TLS traffic.
 - Start with either a default-deny allowlist or a default-allow denylist.
 - Test and build policies with audit and learning modes.
 - Reload policies without restarting the container.
-- Use the optional dashboard, remote unblock, and alerts to chat, push, email
-  or [webhook services](docs/configuration.md#notifications).
+- Send alerts to chat, push, email or
+  [webhook services](docs/configuration.md#notifications).
+- Export filter decisions as
+  [OpenTelemetry logs](docs/configuration.md#export-decisions-with-opentelemetry)
+  and serve Prometheus metrics.
 - Manage Kubernetes policies and inject sidecars with the optional controller.
 
 ## Quick start
@@ -76,8 +77,8 @@ docker compose up -d
 
 See the [examples](examples/) for complete Compose files and policies. See
 [the privilege model](docs/configuration.md#privileges) for how the container
-runs unprivileged with only `NET_ADMIN`. The agent image is built `FROM scratch`
-and programs nftables over netlink, so it has no shell or `nft` binary.
+runs unprivileged with only `NET_ADMIN`. The agent image is built on distroless
+`static` and programs nftables over netlink, so it has no shell or `nft` binary.
 
 ## Filter modes
 
@@ -159,14 +160,13 @@ Certificate Secret access is namespace-scoped and omitted when cert-manager owns
 the certificate. The controller chart can also restrict webhook ingress to explicit
 API-server CIDRs; see [webhook network isolation](docs/kubernetes.md#webhook-network-isolation).
 
-Three charts are published through a Helm repository at
+Two charts are published through a Helm repository at
 `https://g0lab.github.io/g0efilter` and as OCI artifacts under
 `oci://ghcr.io/g0lab/helm`:
 
 | Chart | Type | Use |
 | --- | --- | --- |
 | `g0efilter-controller` | application | the control plane: controller, webhook and CRDs |
-| `g0efilter-dashboard` | application | the dashboard the sidecars ship logs to |
 | `g0efilter` | library | sidecar templates for a chart you maintain |
 
 Render-time integrations mount a policy ConfigMap directly. The webhook uses a
@@ -204,48 +204,31 @@ allowed hosts.
 See [GitHub Actions](docs/github-actions.md) for inputs, built-in allow rules,
 the job report, and security limits.
 
-## Dashboard
-
-[View the live demo](https://g0efilter-demo.g0lab.workers.dev/)
-
-The optional dashboard shows live and stored traffic. Point g0efilter at it with
-`DASHBOARD_HOST` and `DASHBOARD_API_KEY`. The dashboard can also manage API keys,
-fleet policy, and remote unblock requests.
-
-Its Helm chart supports externally managed credentials. List the keys in
-`secrets.existingSecretKeys` so the chart can validate the setup and print the
-right recovery notes.
-
-See the [examples](examples/) for a complete setup. See
-[dashboard authentication](docs/configuration.md#dashboard-authentication),
-[persistent logs](docs/configuration.md#persistent-logs), and
-[remote unblock](docs/remote-unblock.md) for its security requirements.
-
 ## Documentation
 
 - [Filter modes](docs/modes.md)
 - [Policy](docs/policy.md)
 - [Kubernetes](docs/kubernetes.md)
 - [Configuration and environment variables](docs/configuration.md)
-- [Dashboard API endpoints](docs/endpoints.md)
 - [GitHub Actions](docs/github-actions.md)
-- [Remote unblock](docs/remote-unblock.md)
+- [Upgrading](docs/upgrading.md)
+- [Verifying releases](docs/verifying.md)
 - [Contributing](CONTRIBUTING.md)
 
-## Verify container signatures
+## Verify releases
 
-Images use [Cosign](https://github.com/sigstore/cosign) keyless signatures.
-Signatures are stored in `g0lab/signatures`:
+Images, binaries and Helm charts carry keyless signatures and signed SLSA
+provenance from the release workflow, and each image has an OpenVEX document for
+vulnerability scanners. To check an image's provenance:
 
 ```sh
-COSIGN_REPOSITORY=docker.io/g0lab/signatures \
-cosign verify g0lab/g0efilter:v0 \
-  --certificate-identity-regexp=https://github.com/g0lab/g0efilter \
-  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
-  -o text
+gh attestation verify oci://docker.io/g0lab/g0efilter:v0 \
+  --repo g0lab/g0efilter \
+  --signer-workflow g0lab/g0efilter/.github/workflows/release-build.yaml
 ```
 
-Use `g0lab/g0efilter-dashboard:v0` to verify the dashboard image.
+See [Verifying releases](docs/verifying.md) for Cosign signatures, checksums,
+SBOMs and VEX.
 
 ## License
 

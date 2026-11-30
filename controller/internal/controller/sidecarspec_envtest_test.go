@@ -58,18 +58,20 @@ func basicSidecarRejections() []sidecarRejection {
 func runtimeSidecarRejections() []sidecarRejection {
 	return []sidecarRejection{
 		{
-			name: "negative dashboard start delay",
+			name: "OTLP endpoint without a scheme",
 			mutate: func(s *v1alpha1.SidecarSpec) {
-				s.Dashboard.StartDelay = &metav1.Duration{Duration: -time.Second}
+				s.OTLP.Endpoint = "otel-collector:4318"
 			},
-			wantErr: "startDelay must not be negative",
+			wantErr: "spec.sidecar.otlp.endpoint",
 		},
 		{
-			name: "zero unblock poll interval",
+			name: "OTLP headers without an endpoint",
 			mutate: func(s *v1alpha1.SidecarSpec) {
-				s.Dashboard.UnblockPollInterval = &metav1.Duration{Duration: 0}
+				s.OTLP.HeadersSecretRef = &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{Name: "otlp"}, Key: "headers", Optional: nil,
+				}
 			},
-			wantErr: "unblockPollInterval must be positive",
+			wantErr: "headersSecretRef needs an endpoint",
 		},
 		{
 			name: "sub-millisecond connection lifetime",
@@ -168,7 +170,6 @@ func TestCRDAcceptsTheFullSidecarSpec(t *testing.T) {
 	policy.Namespace = "sidecar-accept"
 
 	maxDenials := int32(3)
-	queue := int32(2048)
 	hardening := false
 	httpPort := int32(15080)
 	httpsPort := int32(15443)
@@ -181,11 +182,7 @@ func TestCRDAcceptsTheFullSidecarSpec(t *testing.T) {
 		TenantID:         "tenant-a",
 		Events:           true,
 		EventsMaxDenials: &maxDenials,
-		Dashboard: v1alpha1.DashboardSpec{
-			Host:          "http://dashboard.g0efilter-system.svc:8081",
-			QueueSize:     &queue,
-			RemoteUnblock: true,
-		},
+		OTLP:             v1alpha1.OTLPSpec{Endpoint: "http://otel-collector.observability.svc:4318"},
 		Notifications: v1alpha1.NotificationsSpec{
 			IgnoreDomains: []string{"*.telemetry.example.com"},
 		},

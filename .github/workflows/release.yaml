@@ -10,189 +10,23 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+permissions: {}
+
 jobs:
-  release:
-    runs-on: ubuntu-latest
-    environment: dockerhub
-    timeout-minutes: 30
-    env:
-      GOWORK: 'off'
+  build:
+    name: Release build
+    uses: ./.github/workflows/release-build.yaml
+    # The union of what release-build.yaml's jobs ask for; each job takes only its own.
     permissions:
-      contents: write  # Publish the release.
-      id-token: write  # Sign artifacts with Cosign.
-      packages: write  # Publish images to GHCR.
-    steps:
-      - name: Filter egress
-        uses: g0lab/g0efilter@47d4d135c7aa2f32c61a16b0d2c93953c8418a62 # v0.10.4
-        with:
-          egress-policy: audit
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-          fetch-tags: true
-
-      - name: Tag points to main
-        run: |
-          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
-            echo "::error::release tags must point to a commit on main"
-            exit 1
-          fi
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version: '1.27.4'
-          cache: true
-          cache-dependency-path: |
-            agent/go.sum
-            controller/go.sum
-            dashboard/go.sum
-            shared/go.sum
-            tests/go.sum
-
-      - name: Version is consistent
-        run: |
-          declared="v$(tr -d '[:space:]' < VERSION)"
-          if [ "$declared" != "${GITHUB_REF_NAME}" ]; then
-            echo "::error::VERSION is $declared but the tag is ${GITHUB_REF_NAME};"\
-                 "run scripts/set-version.sh ${GITHUB_REF_NAME} and commit before tagging"
-            exit 1
-          fi
-
-      - name: Release invariants
-        run: go -C tests test -count=1 ./repo/...
-
-      # GoReleaser builds the dashboard UI in its before hook.
-      - name: Set up pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-        with:
-          package_json_file: dashboard/ui/package.json
-
-      - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '24'
-          cache: pnpm
-          cache-dependency-path: dashboard/ui/pnpm-lock.yaml
-
-      - name: Build dashboard UI
-        run: |
-          pnpm --dir dashboard/ui install --frozen-lockfile
-          pnpm --dir dashboard/ui build
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
-
-      - name: Login to Docker Hub
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Login to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install Cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-
-      - name: Release
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7
-        with:
-          distribution: goreleaser
-          version: '~> v2'
-          args: release --clean
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  release-chart:
-    name: Publish Helm charts
-    needs: release
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write  # Add charts to the product release and update GitHub Pages.
-      packages: write  # Publish the OCI chart to GHCR.
-    steps:
-      - name: Filter egress
-        uses: g0lab/g0efilter@47d4d135c7aa2f32c61a16b0d2c93953c8418a62 # v0.10.4
-        with:
-          egress-policy: audit
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-
-      - name: Set up Helm
-        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Package Helm charts
-        run: |
-          mkdir -p .cr-release-packages
-          for chart in deploy/helm/*/Chart.yaml; do
-            helm package "$(dirname "$chart")" --destination .cr-release-packages
-          done
-
-      - name: Add Helm charts to product release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$GITHUB_REF_NAME" .cr-release-packages/*.tgz --clobber
-
-      - name: Update GitHub Pages chart index
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          pages_dir="$RUNNER_TEMP/g0efilter-gh-pages"
-          if git ls-remote --exit-code --heads origin gh-pages >/dev/null; then
-            git fetch origin gh-pages:refs/remotes/origin/gh-pages
-            git worktree add "$pages_dir" origin/gh-pages
-          else
-            git worktree add --orphan -b gh-pages "$pages_dir"
-          fi
-
-          index_args=(
-            .cr-release-packages
-            --url "https://github.com/g0lab/g0efilter/releases/download/${GITHUB_REF_NAME}"
-          )
-          if [ -f "$pages_dir/index.yaml" ]; then
-            index_args+=(--merge "$pages_dir/index.yaml")
-          fi
-          helm repo index "${index_args[@]}"
-          cp .cr-release-packages/index.yaml "$pages_dir/index.yaml"
-
-          cd "$pages_dir"
-          git add index.yaml
-          if git diff --cached --quiet; then
-            exit 0
-          fi
-          "$GITHUB_WORKSPACE/.github/scripts/signed-commit.sh" gh-pages "Release ${GITHUB_REF_NAME} Helm charts"
-
-      - name: Publish OCI charts
-        env:
-          G0EFILTER_GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          printf '%s' "$G0EFILTER_GHCR_TOKEN" | helm registry login ghcr.io \
-            --username "$GITHUB_ACTOR" --password-stdin
-          for chart in deploy/helm/*/Chart.yaml; do
-            name="$(awk '/^name:/ { print $2; exit }' "$chart")"
-            version="$(awk '/^version:/ { print $2; exit }' "$chart")"
-            package=".cr-release-packages/${name}-${version}.tgz"
-            test -f "$package"
-            helm push "$package" oci://ghcr.io/g0lab/helm
-          done
+      attestations: write
+      contents: write
+      id-token: write
+      packages: write
+    secrets: inherit
 
   update-major-tag:
     name: Move major version tag
-    needs: [release, release-chart]
+    needs: build
     runs-on: ubuntu-latest
     environment: release
     # Do not move the rolling tag for prereleases.

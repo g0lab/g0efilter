@@ -156,23 +156,17 @@ func TestPhase10Audit(t *testing.T) {
 	s.AssertAllowed(t, "https://probe.g0lab.com")
 
 	mark := s.AgentLogMark(t)
+	exportMark := s.OTLPLogMark(t)
 
 	s.AssertReachable(t, "https://denied.g0lab.com")
 	s.AssertReachable(t, "https://1.0.0.1")
 
 	s.WaitForAgentEvent(t, mark, harness.EventMatcher{Action: "AUDIT"}, 20*time.Second)
 
-	t.Run("audit decisions reach the dashboard", func(t *testing.T) {
-		api := s.DashboardAPI(t)
-		entries := api.WaitForLog(t, "denied.g0lab.com", 20*time.Second)
-
-		for _, e := range entries {
-			if e.Action == "AUDIT" {
-				return
-			}
-		}
-
-		t.Errorf("no AUDIT entry for denied.g0lab.com in %d results", len(entries))
+	t.Run("audit decisions are exported over OTLP", func(t *testing.T) {
+		s.WaitForOTLPRecord(t, exportMark, func(r harness.OTLPRecord) bool {
+			return r.Attributes["g0efilter.action"] == "AUDIT" && r.Mentions("denied.g0lab.com")
+		}, 20*time.Second)
 	})
 }
 

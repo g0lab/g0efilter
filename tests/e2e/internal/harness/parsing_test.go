@@ -3,6 +3,7 @@ package harness
 import (
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +122,33 @@ func TestCurlTimeoutSecondsRoundsUp(t *testing.T) {
 	for timeout, want := range tests {
 		if got := curlTimeoutSeconds(timeout); got != want {
 			t.Errorf("curlTimeoutSeconds(%s) = %d, want %d", timeout, got, want)
+		}
+	}
+}
+
+func TestParseOTLPRequest(t *testing.T) {
+	t.Parallel()
+
+	const body = `{"resourceLogs":[{"resource":{"attributes":[]},"scopeLogs":[{"scope":{"name":"g0efilter"},` +
+		`"logRecords":[{"body":{"stringValue":"https.blocked"},"attributes":[` +
+		`{"key":"g0efilter.action","value":{"stringValue":"BLOCKED"}},` +
+		`{"key":"g0efilter.alert","value":{"boolValue":true}},` +
+		`{"key":"g0efilter.https","value":{"stringValue":"denied.g0lab.com"}}]}]}]}]}`
+
+	records, err := parseOTLPRequest("POST /v1/logs " + body)
+	if err != nil {
+		t.Fatalf("parseOTLPRequest: %v", err)
+	}
+
+	if len(records) != 1 || records[0].Body != "https.blocked" ||
+		records[0].Attributes["g0efilter.action"] != "BLOCKED" || !records[0].Mentions("denied.g0lab.com") {
+		t.Errorf("parseOTLPRequest = %+v", records)
+	}
+
+	for _, line := range []string{"GET /v1/logs " + body, "POST /v1/traces " + body, "POST /v1/logs {"} {
+		_, err := parseOTLPRequest(line)
+		if !errors.Is(err, errUnexpectedExport) {
+			t.Errorf("parseOTLPRequest(%.20q) error = %v, want errUnexpectedExport", line, err)
 		}
 	}
 }

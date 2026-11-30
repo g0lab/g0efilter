@@ -71,7 +71,7 @@ inputs:
 
   identity:
     description: >-
-      Names this runner in notifications and shipped logs. Defaults to
+      Names this runner in notifications and logs. Defaults to
       `<owner>/<repo>/<workflow>`, which is more useful than the ephemeral
       runner hostname.
     required: false

@@ -1,5 +1,5 @@
 // Separate module: controller-runtime and client-go pull in a large dependency
-// tree that the agent and dashboard binaries must not carry.
+// tree that the agent binary must not carry.
 module github.com/g0lab/g0efilter/controller
 
 go 1.27.0

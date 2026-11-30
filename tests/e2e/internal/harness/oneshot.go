@@ -2,9 +2,7 @@ package harness
 
 import (
 	"context"
-	"errors"
 	"io"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -17,7 +15,7 @@ import (
 const oneShotTimeout = 60 * time.Second
 
 // OneShot describes a container run directly from a production image, outside
-// the compose stack - the capability and CLI tests exercise the real image with
+// the compose stack - the capability tests exercise the real image with
 // capability sets that compose cannot express per-case.
 type OneShot struct {
 	Image string
@@ -25,7 +23,7 @@ type OneShot struct {
 	Env   map[string]string
 	// CapAdd lists capabilities to grant on top of a full drop.
 	CapAdd []string
-	// User overrides the image's user, e.g. "65534:65534".
+	// User overrides the image's user, e.g. "65532:65532".
 	User string
 	// Binds are host:container mounts.
 	Binds []string
@@ -115,52 +113,4 @@ func oneShotLogs(t *testing.T, c testcontainers.Container) string {
 	}
 
 	return StripANSI(stripDockerStreamHeaders(raw))
-}
-
-// RunOneShotStdin runs a one-shot container that reads stdin. Testcontainers has
-// no attach-stdin path, and `docker run -i` is the clearest way to deliver a
-// password to the CLI and then close the stream.
-func RunOneShotStdin(t *testing.T, spec OneShot, stdin string) OneShotResult {
-	t.Helper()
-
-	args := []string{"run", "--rm", "-i", "--cap-drop=ALL"}
-
-	for _, capability := range spec.CapAdd {
-		args = append(args, "--cap-add="+capability)
-	}
-
-	for key, value := range spec.Env {
-		args = append(args, "-e", key+"="+value)
-	}
-
-	for _, bind := range spec.Binds {
-		args = append(args, "-v", bind)
-	}
-
-	if spec.User != "" {
-		args = append(args, "--user", spec.User)
-	}
-
-	args = append(args, spec.Image)
-	args = append(args, spec.Cmd...)
-
-	ctx, cancel := context.WithTimeout(context.Background(), oneShotTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "docker", args...)
-	cmd.Stdin = strings.NewReader(stdin)
-
-	out, err := cmd.CombinedOutput()
-
-	code := 0
-
-	if err != nil {
-		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-			code = exitErr.ExitCode()
-		} else {
-			t.Fatalf("docker run %v: %v", args, err)
-		}
-	}
-
-	return OneShotResult{ExitCode: code, Output: StripANSI(string(out))}
 }

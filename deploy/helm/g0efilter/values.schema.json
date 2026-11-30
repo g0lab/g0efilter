@@ -148,15 +148,17 @@
         }
       }
     },
-    "dashboard": {
+    "otlp": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "host": {
-          "description": "The policy must allow this destination: the sidecar filters its own egress.",
-          "type": "string"
+        "endpoint": {
+          "description": "OTLP/HTTP base URL; records are posted to its /v1/logs path.",
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^(https?://.+)?$"
         },
-        "apiKeySecret": {
+        "headersSecret": {
           "type": "object",
           "additionalProperties": false,
           "properties": {
@@ -168,25 +170,6 @@
               "minLength": 1
             }
           }
-        },
-        "queueSize": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "minimum": 1
-        },
-        "startDelay": {
-          "description": "A Go duration such as 5s or 1m.",
-          "type": "string",
-          "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))*$"
-        },
-        "remoteUnblock": {
-          "type": "boolean"
-        },
-        "unblockPollInterval": {
-          "type": "string",
-          "pattern": "^([0-9]+(\\.[0-9]+)?(ns|us|ms|s|m|h))*$"
         }
       }
     },

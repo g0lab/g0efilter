@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/g0lab/g0efilter/shared/actions"
+	"github.com/g0lab/g0efilter/agent/actions"
 )
 
 // splitTables slices a generated ruleset into per-table bodies keyed by "family name".

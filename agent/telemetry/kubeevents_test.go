@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,9 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/g0lab/g0efilter/agent/actions"
 	"github.com/g0lab/g0efilter/agent/kubeevents"
 	"github.com/g0lab/g0efilter/agent/metrics"
-	"github.com/g0lab/g0efilter/shared/actions"
 )
 
 type recordedEvent struct {
@@ -93,7 +94,7 @@ func TestShipperRecordsKubernetesEventsForDenials(t *testing.T) {
 	sink := newEventSink(t)
 	shipper := newShipperWithSink(sink)
 
-	shipper.Handle(context.Background(), time.Now(), "https.blocked", map[string]any{
+	shipper.Handle(context.Background(), time.Now(), slog.LevelInfo, "https.blocked", map[string]any{
 		actions.KeyAlert:   true,
 		"action":           "BLOCKED",
 		keyComponent:       "https",
@@ -132,7 +133,7 @@ func TestShipperIgnoresNonDenials(t *testing.T) {
 	sink := newEventSink(t)
 	shipper := newShipperWithSink(sink)
 
-	shipper.Handle(context.Background(), time.Now(), "https.allowed", map[string]any{
+	shipper.Handle(context.Background(), time.Now(), slog.LevelInfo, "https.allowed", map[string]any{
 		"action":     "ALLOWED",
 		keyComponent: "https",
 		"https":      "example.com",
@@ -201,13 +202,13 @@ func TestShipperCountsVerdicts(t *testing.T) {
 
 	shipper := &Shipper{metrics: registry}
 
-	shipper.Handle(context.Background(), time.Now(), "https.allowed", map[string]any{
+	shipper.Handle(context.Background(), time.Now(), slog.LevelInfo, "https.allowed", map[string]any{
 		"action":     "ALLOWED",
 		keyComponent: "https",
 		"https":      "example.com",
 	})
 
-	shipper.Handle(context.Background(), time.Now(), "https.blocked", map[string]any{
+	shipper.Handle(context.Background(), time.Now(), slog.LevelInfo, "https.blocked", map[string]any{
 		actions.KeyAlert: true,
 		"action":         "BLOCKED",
 		keyComponent:     "https",
@@ -244,7 +245,7 @@ func TestShipperWithoutSinksIsSafe(t *testing.T) {
 
 	shipper := &Shipper{}
 
-	shipper.Handle(context.Background(), time.Now(), "https.blocked", map[string]any{
+	shipper.Handle(context.Background(), time.Now(), slog.LevelInfo, "https.blocked", map[string]any{
 		actions.KeyAlert: true,
 		"action":         "BLOCKED",
 		keyComponent:     "https",

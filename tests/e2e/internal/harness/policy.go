@@ -71,7 +71,7 @@ func (s *Stack) PolicyContents(t *testing.T) string {
 }
 
 // AssertPolicyContains requires an entry to be present in the policy file,
-// waiting because the agent writes it asynchronously (remote unblock, learning).
+// waiting because the agent writes it asynchronously (learning mode).
 // The file is decoded rather than substring-matched so a change of YAML quoting
 // style fails loudly instead of timing out.
 func (s *Stack) AssertPolicyContains(t *testing.T, entry string, timeout time.Duration) {

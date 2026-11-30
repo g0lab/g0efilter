@@ -63,27 +63,6 @@ jobs:
           go-version: '1.27.4'
           cache: false
 
-      - name: Set up pnpm
-        if: matrix.language == 'go'
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-        with:
-          package_json_file: dashboard/ui/package.json
-
-      - name: Set up Node
-        if: matrix.language == 'go'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '24'
-          cache: pnpm
-          cache-dependency-path: dashboard/ui/pnpm-lock.yaml
-
-      # The dashboard binary embeds dashboard/ui/dist, which is not committed.
-      - name: Build dashboard UI
-        if: matrix.language == 'go'
-        run: |
-          pnpm --dir dashboard/ui install --frozen-lockfile
-          pnpm --dir dashboard/ui build
-
       - name: Initialize CodeQL
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
@@ -96,7 +75,7 @@ jobs:
         if: matrix.build-mode == 'manual'
         run: |
           go clean -cache
-          for module in shared agent dashboard controller; do
+          for module in agent controller; do
             (cd "$module" && go build -v ./...)
           done
 

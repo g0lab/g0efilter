@@ -39,10 +39,14 @@ func newCounter(name, help string, keys ...string) *counter {
 }
 
 func (c *counter) add(values []string) {
+	c.addN(values, 1)
+}
+
+func (c *counter) addN(values []string, n uint64) {
 	key := strings.Join(values, "\x00")
 
 	if existing, ok := c.series[key]; ok {
-		existing.value++
+		existing.value += n
 
 		return
 	}
@@ -54,7 +58,7 @@ func (c *counter) add(values []string) {
 		key = strings.Join(values, "\x00")
 
 		if existing, ok := c.series[key]; ok {
-			existing.value++
+			existing.value += n
 
 			return
 		}
@@ -65,7 +69,7 @@ func (c *counter) add(values []string) {
 		labels[name] = values[i]
 	}
 
-	c.series[key] = &series{labels: labels, value: 1}
+	c.series[key] = &series{labels: labels, value: n}
 }
 
 func overflow(n int) []string {
@@ -132,6 +136,7 @@ type Metrics struct {
 	denials     *counter
 	reloads     *counter
 	panics      *counter
+	otlpDropped *counter
 }
 
 // New builds an empty registry.
@@ -145,6 +150,8 @@ func New() *Metrics {
 			"Policy reload attempts, by result.", "result"),
 		panics: newCounter("g0efilter_panics_total",
 			"Panics contained without terminating the process, by component.", "component"),
+		otlpDropped: newCounter("g0efilter_otlp_dropped_records_total",
+			"Decision records not delivered to the OTLP endpoint, by reason.", "reason"),
 	}
 }
 
@@ -196,6 +203,18 @@ func (m *Metrics) RecordPanic(component string) {
 	m.panics.add([]string{component})
 }
 
+// RecordOTLPDrop counts decision records lost on the way to the OTLP endpoint.
+func (m *Metrics) RecordOTLPDrop(reason string, count int) {
+	if m == nil || count <= 0 {
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.otlpDropped.addN([]string{reason}, uint64(count))
+}
+
 // Render writes every counter in the Prometheus text format.
 func (m *Metrics) Render(w io.Writer) error {
 	if m == nil {
@@ -205,7 +224,7 @@ func (m *Metrics) Render(w io.Writer) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	for _, c := range []*counter{m.connections, m.denials, m.reloads, m.panics} {
+	for _, c := range []*counter{m.connections, m.denials, m.reloads, m.panics, m.otlpDropped} {
 		err := c.writeTo(w)
 		if err != nil {
 			return err

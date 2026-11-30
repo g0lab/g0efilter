@@ -14,7 +14,7 @@ from a Cloudflare Worker:
 | --- | --- |
 | `probe.g0lab.com` | the allowed domain in the baseline policy |
 | `www.probe.g0lab.com`, `api.probe.g0lab.com` | subdomains for the wildcard and regex phases |
-| `denied.g0lab.com` | the blocked domain; some phases unblock and fetch it |
+| `denied.g0lab.com` | the blocked domain; some phases allow-list and fetch it |
 | `unlisted.g0lab.com` | a domain no policy names, for `default_action: allow` |
 
 IP phases use Cloudflare's resolvers (`1.1.1.1`, `1.0.0.1`, `one.one.one.one`).
@@ -28,19 +28,23 @@ E2E_FILTER_MODE=dns         go test -count=1 -v -p 1 -parallel=1 -timeout=35m ./
 E2E_FILTER_MODE=dns-strict  go test -count=1 -v -p 1 -parallel=1 -timeout=35m ./...
 ```
 
+To run from a container against the host's Docker, mount the socket, the
+repository and `$TMPDIR` at their host paths and use host networking: the harness
+hands Docker those paths as bind sources.
+
 Each run covers one filter mode; suites that do not apply to it skip. Full
 coverage means all three, which is how CI runs them:
 
 | Mode | Suites |
 | --- | --- |
-| `https` | shared phases, IPv6, learning, audit, resources, load, dashboard, images, production image, IP port constraints |
-| `dns` | shared phases, learning, resources, load, IP allowlist, production image |
-| `dns-strict` | dns-strict enforcement, IP allowlist, IP/domain port constraints, load, production image |
+| every mode | shared phases, learning, resources, load, notifications, resilience, clean shutdown, production image |
+| `https` | adds IPv6, audit, images, IP port constraints |
+| `dns` | adds IP allowlist |
+| `dns-strict` | adds dns-strict enforcement, IP allowlist, IP/domain port constraints |
 
-The suite builds `g0efilter:test`, `g0efilter:production` and
-`g0efilter-dashboard:test` from the repository source when they are missing, so a fresh clone needs no separate
-step. It will not rebuild an existing image, so rebuild explicitly after
-changing agent or dashboard code:
+The suite builds `g0efilter:test` and `g0efilter:production` from the repository
+source when they are missing, so a fresh clone needs no separate step. It will not
+rebuild an existing image, so rebuild explicitly after changing agent code:
 
 ```sh
 cd tests/e2e
@@ -55,13 +59,13 @@ Select individual suites with `-run`:
 
 ```sh
 E2E_FILTER_MODE=dns-strict go test -count=1 -v -run '^TestPhase09DNSStrict$' .
-E2E_FILTER_MODE=https      go test -count=1 -v -run '^TestPhase14Dashboard$' .
+E2E_FILTER_MODE=https      go test -count=1 -v -run '^TestSharedBehaviour/Phase05OTLPExport$' .
 ```
 
 ## Production image
 
 `g0efilter:test` adds a shell and `nft` so phases can inspect the agent and its
-ruleset. `g0efilter:production` is the shipped scratch image: phase 15 checks its
+ruleset. `g0efilter:production` is the shipped distroless image: phase 15 checks its
 file capabilities, and phase 23 runs it as the sidecar in every mode. Phase 23
 asserts only through traffic, agent logs, the notification sink and
 `/app/g0efilter healthcheck`, because harness helpers that exec `sh`, `cat` or
@@ -92,8 +96,7 @@ nightly, and manual runs. The workflow loads the agent image; the harness builds
 the controller image from the checked-out source.
 
 `internal/harness` contains stack lifecycle and assertions. `compose.test.yaml`
-uses unique names, an ephemeral host port, and per-stack policy directories for
-concurrent stacks.
+uses unique names and per-stack policy directories for concurrent stacks.
 
 ## How assertions work
 
@@ -105,6 +108,10 @@ Some paths record no verdict by design. Plain DNS mode accepts direct-IP traffic
 in the kernel without logging it. Use `AssertReachable` and `AssertUnreachable`
 for those paths, and pair them with `AssertIPVerdict` where an nflog decision
 exists.
+
+Every compose stack exports decisions over OTLP/HTTP to the `notify-sink`
+container, which no policy allow-lists. Its `testdata/notify-sink/otlp` CGI
+script records each request, so phases can assert what the agent exported.
 
 ## Stack reuse
 
@@ -122,12 +129,10 @@ Each suite sets the policy it needs rather than inheriting the previous one's.
 | `E2E_BUILD` | `auto` | `auto` builds missing images, `force` always rebuilds, `never` skips |
 | `E2E_LOG_TAIL` | `20` | Failure log tail; `0` dumps everything |
 | `E2E_TESTCONTAINERS_LOG` | `0` | `1` prints Testcontainers lifecycle logs |
-| `E2E_BROWSER` | `0` | `1` runs the Playwright smoke test |
 | `E2E_K8S` | `0` | `true` runs the Kubernetes phases against a k3s container |
 | `G0EFILTER_IMAGE` | `g0efilter:test` | Agent image under test, with inspection tools |
 | `G0EFILTER_PRODUCTION_IMAGE` | `g0efilter:production` | Agent built from the shipped Containerfile, for the image phases |
-| `G0EFILTER_DASHBOARD_IMAGE` | `g0efilter-dashboard:test` | Dashboard image under test |
-| `E2E_NOTIFY_SINK_IMAGE` | pinned `busybox:stable` | gotify and ntfy sink |
+| `E2E_NOTIFY_SINK_IMAGE` | pinned `busybox:stable` | gotify, ntfy and OTLP sink |
 | `E2E_MAX_MEMORY_MIB` | `256` | Memory ceiling |
 | `E2E_MAX_MEMORY_GROWTH_MIB` | `64` | Memory growth allowance |
 | `LOAD_TOTAL` | `500` | Blocked requests in the load phase |
@@ -142,16 +147,3 @@ Each suite sets the policy it needs rather than inheriting the previous one's.
 | `LOAD_BLOCKED_URL` | `https://denied.g0lab.com` | URL used for blocked HTTPS traffic |
 | `LOAD_BLOCKED_URL_HTTP` | `http://denied.g0lab.com` | URL used for blocked HTTP traffic |
 | `E2E_LOAD_MAX_MEMORY_MIB` | `384` | Memory ceiling after the load phase |
-
-For the browser smoke test:
-
-```sh
-cd dashboard/ui
-pnpm install --frozen-lockfile
-pnpm exec playwright install --with-deps chromium
-cd ../../tests/e2e
-E2E_FILTER_MODE=https E2E_BROWSER=1 go test -count=1 -v -run '^TestPhase14Dashboard$' .
-```
-
-CI runs it, with the demo dashboard spec, in its own `E2E (browser)` job. That job
-is advisory: a failure shows on the pull request but does not block the merge.
