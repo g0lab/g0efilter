@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Filter egress
-        uses: g0lab/g0efilter@47d4d135c7aa2f32c61a16b0d2c93953c8418a62 # v0.10.4
+        uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
         with:
           egress-policy: block
           allowed-domains: |
@@ -62,7 +62,7 @@ jobs:
           private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
 
       - name: Renovate
-        uses: renovatebot/github-action@1376d90bcd3a4d4e7393ae762eea56ac684aee38 # v48.0.0
+        uses: renovatebot/github-action@6ade2f452bcca36cb9f578a9ca21cb1f16894fa5 # v48.0.1
         with:
           token: ${{ steps.app-token.outputs.token }}
           configurationFile: .github/renovate.json
