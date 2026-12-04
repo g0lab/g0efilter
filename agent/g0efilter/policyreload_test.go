@@ -58,7 +58,7 @@ func TestApplyPolicyChangeKeepsThePreviousPolicy(t *testing.T) {
 		policyErrors: reporter,
 	}
 
-	got := applyPolicyChange(context.Background(), cfg, discardLogger(), "old-hash", nil)
+	got := applyPolicyChange(context.Background(), cfg, discardLogger(), watched{policy: "old-hash"}, nil).policy
 
 	if got != "old-hash" {
 		t.Errorf("returned %q; a rejected policy must keep the previous hash so the reload retries", got)
@@ -82,7 +82,7 @@ func TestApplyPolicyChangeWithoutAReporter(t *testing.T) {
 		metrics:    metrics.New(),
 	}
 
-	got := applyPolicyChange(context.Background(), cfg, discardLogger(), "old-hash", nil)
+	got := applyPolicyChange(context.Background(), cfg, discardLogger(), watched{policy: "old-hash"}, nil).policy
 	if got != "old-hash" {
 		t.Errorf("returned %q, want old-hash", got)
 	}
@@ -101,7 +101,7 @@ func TestForceReloadReportsAnUnreadablePolicy(t *testing.T) {
 		policyErrors: reporter,
 	}
 
-	got := forceReload(context.Background(), cfg, discardLogger(), "old-hash", nil)
+	got := forceReload(context.Background(), cfg, discardLogger(), watched{policy: "old-hash"}, nil).policy
 	if got != "old-hash" {
 		t.Errorf("returned %q, want old-hash", got)
 	}

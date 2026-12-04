@@ -2,7 +2,9 @@
 package g0efilter
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -370,7 +372,7 @@ func newTickHarness(t *testing.T) tickHarness {
 	reloadCh := make(chan policyUpdate, 1)
 
 	harness.tick = func() string {
-		return checkPolicyTick(context.Background(), cfg, discardLogger(), harness.hash, reloadCh)
+		return checkPolicyTick(context.Background(), cfg, discardLogger(), watched{policy: harness.hash}, reloadCh).policy
 	}
 
 	if got := harness.tick(); got != harness.hash {
@@ -453,5 +455,175 @@ func TestCheckPolicyTickRecoversWhenThePolicyReturns(t *testing.T) {
 
 	if got := harness.health.snapshot(started.Add(2 * reloadGrace)); !got.Ready {
 		t.Errorf("readiness stayed failed after the policy became readable again: %q", got.Reason)
+	}
+}
+
+// An approval relay reads this file rather than the abstract socket, which
+// anything in the network namespace could reach or claim first.
+func TestTheHealthSnapshotIsAlsoServedOnTheSocketFile(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	tracked := &group{}
+	cfg := portsConfig("41110", "41473", "41083")
+	cfg.healthSocketPath = filepath.Join(t.TempDir(), "health.sock")
+	cfg.health = &runtimeHealth{}
+	cfg.health.applyOK(cfg, "hash-1")
+	cfg.health.applyGrants("grants-1")
+
+	err := startHealthServer(ctx, tracked, cfg, discardLogger())
+	if err != nil {
+		t.Fatalf("start the health server: %v", err)
+	}
+
+	var dialer net.Dialer
+
+	snapshot, err := readHealth(ctx, &dialer, cfg.healthSocketPath)
+	if err != nil || snapshot.GrantsHash != "grants-1" {
+		t.Fatalf("snapshot on the socket file = %+v, %v; want grants-1", snapshot, err)
+	}
+
+	info, err := os.Stat(cfg.healthSocketPath)
+	if err != nil || info.Mode().Perm() != healthSocketMode {
+		t.Errorf("socket file mode = %v (%v), want %v", info.Mode().Perm(), err, os.FileMode(healthSocketMode))
+	}
+
+	cancel()
+	tracked.wait(5 * time.Second)
+}
+
+func TestAStaleHealthSocketIsReplacedButNothingElseIs(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	stale := filepath.Join(dir, "stale.sock")
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(t.Context(), "unix", stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unix, _ := ln.(*net.UnixListener)
+	unix.SetUnlinkOnClose(false)
+
+	_ = ln.Close()
+
+	replaced, err := listenHealthFile(t.Context(), stale)
+	if err != nil {
+		t.Fatalf("a socket left by an earlier run was not replaced: %v", err)
+	}
+
+	_ = replaced.Close()
+
+	regular := filepath.Join(dir, "policy.yaml")
+
+	err = os.WriteFile(regular, []byte("keep me\n"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = listenHealthFile(t.Context(), regular)
+	if !errors.Is(err, errHealthSocketTaken) {
+		t.Errorf("listening over a regular file = %v, want errHealthSocketTaken", err)
+	}
+
+	data, err := os.ReadFile(regular) //nolint:gosec // a file this test wrote
+	if err != nil || string(data) != "keep me\n" {
+		t.Error("the regular file at HEALTH_SOCKET_PATH was removed or changed")
+	}
+}
+
+func TestARelativeHealthSocketPathIsRefused(t *testing.T) {
+	t.Parallel()
+
+	cfg := config{policyPath: policyFile(t, baselinePolicy), healthSocketPath: "run/health.sock", defaultAction: "deny"}
+
+	_, err := normalizeConfig(cfg, discardLogger())
+	if !errors.Is(err, errHealthSocketPath) {
+		t.Errorf("normalizeConfig = %v, want errHealthSocketPath", err)
+	}
+}
+
+// A tool that writes the grants file itself confirms it applied by running
+// "g0efilter status" in the container, without sharing a socket.
+func TestStatusPrintsTheGrantsFileInForce(t *testing.T) {
+	t.Setenv("HTTP_PORT", "41120")
+	t.Setenv("HTTPS_PORT", "41483")
+	t.Setenv("DNS_PORT", "41093")
+
+	var out bytes.Buffer
+
+	handled, code := HandleStatus([]string{"g0efilter", "status"}, &out)
+	if !handled || code != 1 || !strings.Contains(out.String(), `"ready":false`) {
+		t.Fatalf("status with no agent = %v, %d, %q; want exit 1 and ready false", handled, code, out.String())
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	tracked := &group{}
+	cfg := portsConfig("41120", "41483", "41093")
+	cfg.health = &runtimeHealth{}
+	cfg.health.applyOK(cfg, "hash-1")
+	cfg.health.applyGrants("grants-1")
+
+	err := startHealthServer(ctx, tracked, cfg, discardLogger())
+	if err != nil {
+		t.Fatalf("start the health server: %v", err)
+	}
+
+	out.Reset()
+
+	_, code = HandleStatus([]string{"g0efilter", "status"}, &out)
+	if code != 0 || !strings.Contains(out.String(), `"grantsHash":"grants-1"`) {
+		t.Errorf("status = %d, %q; want exit 0 and grantsHash grants-1", code, out.String())
+	}
+
+	cancel()
+	tracked.wait(5 * time.Second)
+}
+
+// A relay tells its workload a grant works once g0efilter reports its file, so
+// that must wait until the proxies enforcing it answer.
+func TestTheGrantsFileIsReportedOnlyOnceTheProxiesListen(t *testing.T) {
+	t.Parallel()
+
+	h := &runtimeHealth{}
+	h.applyGrants("old")
+
+	stopped := make(chan struct{})
+	superseded, listening := make(chan struct{}), make(chan struct{})
+	h.applyGrantsOnceListening("superseded", superseded, stopped)
+	h.applyGrantsOnceListening("new", listening, stopped)
+
+	if got := h.snapshot(time.Now()).GrantsHash; got != "" {
+		t.Fatalf("grantsHash before the proxies listen = %q, want none", got)
+	}
+
+	close(listening)
+	waitForGrantsHash(t, h, "new")
+
+	close(superseded)
+	h.applyGrantsOnceListening("latest", listening, stopped)
+
+	if got := h.snapshot(time.Now()).GrantsHash; got != "latest" {
+		t.Errorf("grantsHash with the proxies already listening = %q, want latest at once", got)
+	}
+}
+
+func waitForGrantsHash(t *testing.T, h *runtimeHealth, want string) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for h.snapshot(time.Now()).GrantsHash != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("grantsHash = %q, want %q", h.snapshot(time.Now()).GrantsHash, want)
+		}
+
+		time.Sleep(time.Millisecond)
 	}
 }

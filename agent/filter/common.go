@@ -31,7 +31,8 @@ import (
 )
 
 const (
-	defaultTTL            = 60              // DNS response TTL in seconds
+	// DefaultBlockedTTL is the TTL, in seconds, of a sinkhole answer unless configured.
+	DefaultBlockedTTL     = 60
 	connectionReadTimeout = 5 * time.Second // Timeout for initial connection reads
 
 	acceptBackoffInitial = 5 * time.Millisecond
@@ -79,11 +80,21 @@ type Options struct {
 	// OnResolved receives the A/AAAA addresses from each allowed DNS answer
 	// (dns-strict mode) so they can be pushed into the kernel's resolved set
 	// before the response reaches the client. rules carries the protocol/port
-	// constraints that apply to the answer; empty means unconstrained.
-	OnResolved func(ips []string, ttl uint32, rules []policy.DomainRule)
+	// constraints that apply to the answer; empty means unconstrained. A non-zero
+	// until is when the grant that allowed the answer lapses, which the entries
+	// must not outlive. One answer may report several times, once per opening.
+	OnResolved func(ips []string, ttl uint32, rules []policy.DomainRule, until time.Time)
 
-	// DomainRules holds the protocol/port constraints stripped from Allowlist.
-	DomainRules []policy.DomainRule
+	// OnListening, if set, is called once the DNS proxy's UDP and TCP sockets
+	// are both listening.
+	OnListening func()
+
+	// BlockedTTL is the TTL, in seconds, of the sinkhole answer to a refused
+	// A/AAAA query. Zero keeps the default.
+	BlockedTTL uint32
+
+	// Mode labels decision records with the filter mode.
+	Mode string
 
 	// AuditMode is dry-run enforcement: traffic that would be blocked is logged
 	// with the AUDIT action and allowed through, so a policy's impact can be
@@ -276,9 +287,9 @@ func allowedHost(host string, allowlist []string) bool {
 	return newMatcher(allowlist).allows(host)
 }
 
-// constraintsFor returns host's protocol/port constraints, or none when an
-// unconstrained pattern also covers it: the broader entry wins, as in the kernel.
-func constraintsFor(host string, rules []policy.DomainRule) []policy.DomainRule {
+// constraintsFor returns host's protocol/port constraints and whether any rule covers
+// it. An unconstrained match returns none: the broader entry wins, as in the kernel.
+func constraintsFor(host string, rules []policy.DomainRule) ([]policy.DomainRule, bool) {
 	host = normalizeDomain(host)
 
 	var matched []policy.DomainRule
@@ -289,13 +300,13 @@ func constraintsFor(host string, rules []policy.DomainRule) []policy.DomainRule 
 		}
 
 		if !r.Constrained() {
-			return nil
+			return nil, true
 		}
 
 		matched = append(matched, r)
 	}
 
-	return matched
+	return matched, len(matched) > 0
 }
 
 // matchPattern matches a normalized host against one exact, wildcard, or /regex/ pattern.
@@ -694,7 +705,7 @@ func serveTCP(
 	listenAddr string,
 	logger *slog.Logger,
 	handler func(net.Conn, *hostMatcher, Options) error,
-	allowlist *hostMatcher,
+	rules *Rules,
 	opts Options,
 	protocol string,
 ) error {
@@ -738,7 +749,7 @@ func serveTCP(
 		sem = make(chan struct{}, opts.MaxConns)
 	}
 
-	acceptLoop(ctx, ln, logger, sem, handler, allowlist, opts, protocol)
+	acceptLoop(ctx, ln, logger, sem, handler, rules, opts, protocol)
 
 	close(stopped)
 	<-closed
@@ -754,7 +765,7 @@ func acceptLoop(
 	logger *slog.Logger,
 	sem chan struct{},
 	handler func(net.Conn, *hostMatcher, Options) error,
-	allowlist *hostMatcher,
+	rules *Rules,
 	opts Options,
 	protocol string,
 ) {
@@ -775,7 +786,7 @@ func acceptLoop(
 
 		backoff = 0
 
-		dispatchConn(ctx, sem, conn, handler, allowlist, opts, protocol)
+		dispatchConn(ctx, sem, conn, handler, rules, opts, protocol)
 	}
 }
 
@@ -842,7 +853,7 @@ func dispatchConn(
 	sem chan struct{},
 	conn net.Conn,
 	handler func(net.Conn, *hostMatcher, Options) error,
-	allowlist *hostMatcher,
+	rules *Rules,
 	opts Options,
 	protocol string,
 ) {
@@ -856,6 +867,8 @@ func dispatchConn(
 		}
 	}
 
+	allow := rules.load().allow
+
 	go func() {
 		defer recovery.Guard(opts.Logger, protocol)
 
@@ -865,34 +878,33 @@ func dispatchConn(
 
 		defer func() { _ = conn.Close() }()
 
-		_ = handler(conn, allowlist, opts)
+		_ = handler(conn, allow, opts)
 	}()
 }
 
 // baseLogFields builds the shared decision-log fields for a component.
-func baseLogFields(component, action, identifier, sourceIP string, sourcePort int) []any {
-	var identifierKey string
-
-	switch component {
-	case componentHTTPS:
-		identifierKey = componentHTTPS
-	case componentHTTP:
-		identifierKey = "host"
-	default:
-		identifierKey = "identifier"
-	}
-
+func baseLogFields(opts Options, component, action, host, sourceIP string, sourcePort int) []any {
 	const fieldCap = 24 // room for dest/flow/proc fields appended by callers
 
 	fields := make([]any, 0, fieldCap)
-
-	return append(fields,
+	fields = append(fields,
 		"component", component,
 		"action", action,
-		identifierKey, identifier,
+		"host", host,
 		"source_ip", sourceIP,
 		"source_port", sourcePort,
 	)
+
+	// COMPAT: https records named the SNI "https" before "host" was common to all.
+	if component == componentHTTPS {
+		fields = append(fields, componentHTTPS, host)
+	}
+
+	if opts.Mode != "" {
+		fields = append(fields, "mode", opts.Mode)
+	}
+
+	return fields
 }
 
 // logAllowedConnection logs when a connection is allowed through the filter.
@@ -905,8 +917,9 @@ func logAllowedConnection(opts Options, component, target, identifier string, co
 	destIP, destPort := parseHostPort(target)
 	flowID := flow.ID(sourceIP, sourcePort, destIP, destPort, "tcp")
 
-	fields := baseLogFields(component, actions.ActionAllowed, identifier, sourceIP, sourcePort)
+	fields := baseLogFields(opts, component, actions.ActionAllowed, identifier, sourceIP, sourcePort)
 	fields = append(fields,
+		"protocol", "tcp",
 		"destination_ip", destIP,
 		"destination_port", destPort,
 		"dst", net.JoinHostPort(destIP, strconv.Itoa(destPort)),
@@ -938,7 +951,7 @@ func logPolicyViolation(
 
 	sourceIP, sourcePort := sourceAddr(conn)
 
-	fields := baseLogFields(component, action, identifier, sourceIP, sourcePort)
+	fields := baseLogFields(opts, component, action, identifier, sourceIP, sourcePort)
 	fields = append(fields, "reason", reason)
 
 	if action == actions.ActionBlocked {
@@ -948,6 +961,7 @@ func logPolicyViolation(
 	if destIP != "" {
 		flowID := flow.ID(sourceIP, sourcePort, destIP, destPort, "tcp")
 		fields = append(fields,
+			"protocol", "tcp",
 			"destination_ip", destIP,
 			"destination_port", destPort,
 			"dst", net.JoinHostPort(destIP, strconv.Itoa(destPort)),

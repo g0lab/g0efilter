@@ -15,6 +15,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/g0lab/g0efilter/agent/actions"
@@ -73,15 +74,16 @@ func Run(version, date, commit string) error {
 	lg := logging.New(cfg.logLevel, os.Stdout, logging.WithHook(hook))
 	slog.SetDefault(lg)
 
-	cfg = normalizeMode(cfg, lg)
-	cfg.bootstrap = datapathOf(cfg)
-	cfg = resolvePolicyPath(cfg, fallbackPolicyPath, lg)
+	cfg, err := normalizeConfig(cfg, lg)
+	if err != nil {
+		return err
+	}
 
 	logStartupInfo(lg, cfg, version, date, commit)
 	logExportInfo(lg, export, exportErr)
 	logNotificationInfo(lg, cfg)
 
-	err := preflight(cfg, lg)
+	err = preflight(cfg, lg)
 	if err != nil {
 		return err
 	}
@@ -107,6 +109,7 @@ func Run(version, date, commit string) error {
 	}
 
 	svc := startServiceGroup(ctx, cfg, pol, lg)
+	cfg.health.applyGrantsOnceListening(pol.GrantsHash, svc.listening, svc.stopped)
 
 	defer func() { svc.stop(lg) }()
 
@@ -114,14 +117,28 @@ func Run(version, date, commit string) error {
 	startMetricsServer(ctx, registry, lg)
 
 	reloadCh := make(chan policyUpdate, 1)
-	startPolicyWatcher(ctx, tracked, cfg, lg, initialHash, reloadCh, hupCh)
+	startPolicyWatcher(ctx, tracked, cfg, lg, pol, reloadCh, hupCh)
 
-	lg.Info("startup.ready", "mode", cfg.mode, "filter_count", len(pol.AllowDomains))
+	lg.Info("startup.ready", "mode", cfg.mode, "filter_count", len(pol.AllowDomains), "grant_count", len(svc.grants))
 
 	supervise(ctx, cancel, sigCh, reloadCh, cfg, lg, &svc)
 	shutdownGracefully(lg, tracked, svc)
 
 	return nil
+}
+
+// normalizeConfig settles the environment's settings and file locations.
+func normalizeConfig(cfg config, lg *slog.Logger) (config, error) {
+	cfg = normalizeMode(cfg, lg)
+	cfg = normalizeBlockedTTL(cfg, lg)
+	cfg.bootstrap = datapathOf(cfg)
+	cfg = resolvePolicyPath(cfg, fallbackPolicyPath, lg)
+
+	if cfg.healthSocketPath != "" && !filepath.IsAbs(cfg.healthSocketPath) {
+		return cfg, fmt.Errorf("%w: %q", errHealthSocketPath, cfg.healthSocketPath)
+	}
+
+	return resolveGrantsPath(cfg, lg)
 }
 
 // HandleVersionFlag prints version info and returns true if the process should exit.
@@ -140,6 +157,8 @@ func HandleVersionFlag(args []string, version, date, commit string) bool {
 
 type config struct {
 	policyPath           string
+	grantsPath           string
+	healthSocketPath     string
 	httpPort             string
 	httpsPort            string
 	dnsPort              string
@@ -157,6 +176,7 @@ type config struct {
 	dnsHardening         bool
 	dnsRateQPS           int
 	dnsRateBurst         int
+	dnsBlockedTTL        int
 	bootstrap            datapath // the environment's datapath settings, restored when a policy drops its runtime block
 	maxConns             int
 	connMaxLifetime      int
@@ -201,6 +221,8 @@ type policyErrorReporter interface {
 func loadConfig() config {
 	return config{
 		policyPath:           getenvDefault("POLICY_PATH", "/app/policy.yaml"),
+		grantsPath:           strings.TrimSpace(getenvDefault("GRANTS_PATH", "")),
+		healthSocketPath:     strings.TrimSpace(getenvDefault("HEALTH_SOCKET_PATH", "")),
 		httpPort:             getenvDefault("HTTP_PORT", "65080"),
 		httpsPort:            getenvDefault("HTTPS_PORT", "65443"),
 		dnsPort:              getenvDefault("DNS_PORT", "65053"),
@@ -215,6 +237,7 @@ func loadConfig() config {
 		allowClusterResolver: strings.EqualFold(getenvDefault("ALLOW_CLUSTER_RESOLVER", "true"), "true"),
 		dnsRateQPS:           parseIntDefault(getenvDefault("DNS_RATE_QPS", ""), 0),
 		dnsRateBurst:         parseIntDefault(getenvDefault("DNS_RATE_BURST", ""), 0),
+		dnsBlockedTTL:        parseIntDefault(getenvDefault("DNS_BLOCKED_TTL", strconv.Itoa(filter.DefaultBlockedTTL)), 0),
 		maxConns:             parseIntDefault(getenvDefault("MAX_CONNECTIONS", ""), defaultMaxConns),
 		connMaxLifetime:      parseIntDefault(getenvDefault("CONN_MAX_LIFETIME_MS", ""), defaultIdleTimeout),
 		notificationURLs:     strings.TrimSpace(getenvDefault("NOTIFICATION_URLS", "")),
@@ -346,6 +369,8 @@ func supervise(
 	lg *slog.Logger,
 	svc **services,
 ) {
+	logGrantChanges(lg, cfg.mode, nil, (*svc).grants, time.Now())
+
 	for {
 		select {
 		case sig := <-sigCh:
@@ -362,7 +387,12 @@ func supervise(
 				return
 			}
 
+			before := (*svc).grants
 			cfg = applyReload(ctx, cfg, upd, lg, svc)
+			logGrantChanges(lg, cfg.mode, before, (*svc).grants, time.Now())
+
+		case <-grantCheck((*svc).grants, time.Now()):
+			expireGrants(lg, cfg.mode, *svc, time.Now())
 
 		case <-ctx.Done():
 			(*svc).stop(lg)
@@ -389,16 +419,29 @@ func applyReload(
 		"deny_ip_count", len(upd.pol.DenyIPs),
 	)
 
+	inPlace := false
+
 	next, err := checkedConfig(cfg, upd.pol, lg)
 	if err == nil {
-		cfg, err = swapServices(ctx, cfg, next, upd, lg, svc)
+		now := time.Now()
+
+		inPlace = appliesInPlace(cfg, next, *svc, upd.pol, now)
+		if inPlace {
+			(*svc).applyPolicy(upd.pol, now)
+			next.health.applyOK(next, upd.hash)
+			cfg = next
+		} else {
+			cfg, err = swapServices(ctx, cfg, next, upd, lg, svc)
+		}
 	}
 
 	if err != nil {
 		reportReloadError(ctx, cfg, lg, err)
 	} else {
 		cfg.metrics.RecordReload("success")
-		lg.Info("policy.applied", "mode", cfg.mode, "hash", upd.hash, "filter_count", len(upd.pol.AllowDomains))
+		cfg.health.applyGrantsOnceListening(upd.pol.GrantsHash, (*svc).listening, (*svc).stopped)
+		lg.Info("policy.applied", "mode", cfg.mode, "hash", upd.hash,
+			"filter_count", len(upd.pol.AllowDomains), "in_place", inPlace)
 	}
 
 	if upd.done != nil {
@@ -453,18 +496,39 @@ func swapServices(
 }
 
 type services struct {
-	cancel  context.CancelFunc
-	tracked *group
-	pol     *policy.Policy
+	cancel    context.CancelFunc
+	tracked   *group
+	pol       *policy.Policy
+	rules     *filter.Rules
+	grants    []policy.Grant  // the grants of pol in force
+	listening <-chan struct{} // closed once the proxies are listening
+	stopped   <-chan struct{}
 }
 
 func startServiceGroup(ctx context.Context, cfg config, pol *policy.Policy, lg *slog.Logger) *services {
 	svcCtx, cancel := context.WithCancel(ctx)
 	tracked := &group{}
+	grants, _ := activeGrants(pol.Grants, time.Now())
+	rules := filter.NewRules(pol.AllowDomainRules, grants)
 
-	startServices(svcCtx, tracked, cfg, pol, lg)
+	listening := make(chan struct{})
 
-	return &services{cancel: cancel, tracked: tracked, pol: pol}
+	var once sync.Once
+
+	startServices(svcCtx, tracked, cfg, pol, rules, lg, func() { once.Do(func() { close(listening) }) })
+
+	return &services{
+		cancel: cancel, tracked: tracked, pol: pol, rules: rules, grants: grants,
+		listening: listening, stopped: svcCtx.Done(),
+	}
+}
+
+// applyPolicy gives the running proxies pol's domain rules and the grants in force
+// at now, without restarting them.
+func (s *services) applyPolicy(pol *policy.Policy, now time.Time) {
+	grants, _ := activeGrants(pol.Grants, now)
+	s.rules.Set(pol.AllowDomainRules, grants)
+	s.pol, s.grants = pol, grants
 }
 
 func (s *services) stop(lg *slog.Logger) {
@@ -570,6 +634,10 @@ func logStartupInfo(lg *slog.Logger, cfg config, version, date, commit string) {
 		kv = append(kv, "log_file", cfg.logFile)
 	}
 
+	if isDNSMode(cfg.mode) {
+		kv = append(kv, "dns_blocked_ttl", cfg.dnsBlockedTTL)
+	}
+
 	lg.Info("startup.info", kv...)
 
 	if cfg.mode == actions.ModeHTTPS {
@@ -647,6 +715,19 @@ func normalizeMode(cfg config, lg *slog.Logger) config {
 	}
 }
 
+// maxBlockedTTL keeps a sinkhole answer from being cached longer than a day.
+const maxBlockedTTL = 86400
+
+func normalizeBlockedTTL(cfg config, lg *slog.Logger) config {
+	if cfg.dnsBlockedTTL < 1 || cfg.dnsBlockedTTL > maxBlockedTTL {
+		lg.Warn("dns_blocked_ttl.invalid",
+			"value", os.Getenv("DNS_BLOCKED_TTL"), "range", "1-86400", "defaulting_to", filter.DefaultBlockedTTL)
+		cfg.dnsBlockedTTL = filter.DefaultBlockedTTL
+	}
+
+	return cfg
+}
+
 // isDNSMode reports whether the mode runs the DNS proxy (plain or strict).
 func isDNSMode(mode string) bool {
 	return mode == actions.ModeDNS || mode == actions.ModeDNSStrict
@@ -699,6 +780,12 @@ func checkDomainConstraints(pol *policy.Policy, cfg config, defaultAllow bool) e
 		}
 	}
 
+	for _, grant := range pol.Grants {
+		if grant.Rule.Constrained() {
+			constrained = append(constrained, grant.Entry)
+		}
+	}
+
 	if len(constrained) == 0 {
 		return nil
 	}
@@ -717,7 +804,7 @@ func checkDomainConstraints(pol *policy.Policy, cfg config, defaultAllow bool) e
 }
 
 func loadAndApplyPolicy(ctx context.Context, cfg config, lg *slog.Logger) (*policy.Policy, error) {
-	pol, err := policy.Read(cfg.policyPath)
+	pol, err := readPolicy(cfg, lg)
 	if err != nil {
 		lg.Error("policy.read_error", "path", cfg.policyPath, "err", err)
 
@@ -924,7 +1011,12 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func startServices(ctx context.Context, tracked *group, cfg config, pol *policy.Policy, lg *slog.Logger) {
+// startServices calls listening once the DNS proxy listens, and at once in other
+// modes: grants files, which wait on it, apply only in dns-strict.
+func startServices(
+	ctx context.Context, tracked *group, cfg config, pol *policy.Policy, rules *filter.Rules, lg *slog.Logger,
+	listening func(),
+) {
 	opts := filter.Options{
 		DNSUpstreams: cfg.dnsUpstreams,
 		DialTimeout:  defaultDialTimeout,
@@ -942,20 +1034,23 @@ func startServices(ctx context.Context, tracked *group, cfg config, pol *policy.
 		DNSHardening: cfg.dnsHardening,
 		DNSRateQPS:   cfg.dnsRateQPS,
 		DNSRateBurst: cfg.dnsRateBurst,
+		BlockedTTL:   uint32(cfg.dnsBlockedTTL), //nolint:gosec // normalizeBlockedTTL bounds it
+		Mode:         cfg.mode,
 	}
 
 	if cfg.mode == actions.ModeDNSStrict {
-		opts.DomainRules = pol.AllowDomainRules
 		opts.OnResolved = strictResolvedHook(ctx, opts, lg)
 	}
 
 	if isDNSMode(cfg.mode) {
-		startDNSService(ctx, tracked, cfg.dnsPort, pol.AllowDomains, opts, lg)
+		opts.OnListening = listening
+		startDNSService(ctx, tracked, cfg.dnsPort, rules, opts, lg)
 
 		return
 	}
 
-	startHTTPSServices(ctx, tracked, cfg, pol.AllowDomains, opts, lg)
+	listening()
+	startHTTPSServices(ctx, tracked, cfg, rules, opts, lg)
 }
 
 // strictResolvedHook returns the dns-strict callback that pushes resolved IPs into
@@ -965,7 +1060,7 @@ func strictResolvedHook(
 	ctx context.Context,
 	opts filter.Options,
 	lg *slog.Logger,
-) func(ips []string, ttl uint32, rules []policy.DomainRule) {
+) func(ips []string, ttl uint32, rules []policy.DomainRule, until time.Time) {
 	if opts.DefaultAllow || opts.LearningMode {
 		lg.Warn("dns_strict.degraded",
 			"reason", "default_action=allow or learning mode active; connection-time enforcement disabled",
@@ -975,8 +1070,8 @@ func strictResolvedHook(
 		return nil
 	}
 
-	return func(ips []string, ttl uint32, rules []policy.DomainRule) {
-		err := nftables.AddResolvedIPs(ctx, ips, time.Duration(ttl)*time.Second, rules)
+	return func(ips []string, ttl uint32, rules []policy.DomainRule, until time.Time) {
+		err := nftables.AddResolvedIPs(ctx, ips, time.Duration(ttl)*time.Second, rules, until)
 		if err != nil {
 			lg.Warn("dns_strict.set_update_failed", "ips", ips, "err", err)
 		}
@@ -987,7 +1082,7 @@ func startDNSService(
 	ctx context.Context,
 	tracked *group,
 	dnsPort string,
-	domains []string,
+	rules *filter.Rules,
 	opts filter.Options,
 	lg *slog.Logger,
 ) {
@@ -997,7 +1092,7 @@ func startDNSService(
 	dnsOpts.ListenAddr = ":" + dnsPort
 
 	runServiceWithRetry(ctx, tracked, "dns", lg, filterRetry, func() error {
-		return filter.Serve53(ctx, domains, dnsOpts)
+		return filter.Serve53(ctx, rules, dnsOpts)
 	})
 }
 
@@ -1005,7 +1100,7 @@ func startHTTPSServices(
 	ctx context.Context,
 	tracked *group,
 	cfg config,
-	domains []string,
+	rules *filter.Rules,
 	opts filter.Options,
 	lg *slog.Logger,
 ) {
@@ -1015,7 +1110,7 @@ func startHTTPSServices(
 	httpsOpts.ListenAddr = ":" + cfg.httpsPort
 
 	runServiceWithRetry(ctx, tracked, "https", lg, filterRetry, func() error {
-		return filter.Serve443(ctx, domains, httpsOpts)
+		return filter.Serve443(ctx, rules, httpsOpts)
 	})
 
 	lg.Debug("http.starting", "addr", ":"+cfg.httpPort)
@@ -1024,7 +1119,7 @@ func startHTTPSServices(
 	httpOpts.ListenAddr = ":" + cfg.httpPort
 
 	runServiceWithRetry(ctx, tracked, "http", lg, filterRetry, func() error {
-		return filter.Serve80(ctx, domains, httpOpts)
+		return filter.Serve80(ctx, rules, httpOpts)
 	})
 }
 
@@ -1057,7 +1152,7 @@ func startPolicyWatcher(
 	tracked *group,
 	cfg config,
 	lg *slog.Logger,
-	initialHash string,
+	initial *policy.Policy,
 	reloadCh chan policyUpdate,
 	hupCh <-chan os.Signal,
 ) {
@@ -1084,23 +1179,34 @@ func startPolicyWatcher(
 	lg.Info("policy.watcher_started", "path", cfg.policyPath, "interval", policyPollInterval.String())
 
 	tracked.run(lg, "policy_watcher", func() {
-		pollPolicyChanges(ctx, cfg, lg, initialHash, policyPollInterval, reloadCh, hupCh)
+		pollPolicyChanges(ctx, cfg, lg, initial, policyPollInterval, reloadCh, hupCh)
 	})
 }
 
+// pollPolicyChanges starts from what was applied, not what is on disk now, so a
+// change made while the agent was starting is still picked up.
 func pollPolicyChanges(
 	ctx context.Context,
 	cfg config,
 	lg *slog.Logger,
-	initialHash string,
+	initial *policy.Policy,
 	interval time.Duration,
 	reloadCh chan policyUpdate,
 	hupCh <-chan os.Signal,
 ) {
-	lastHash := initialHash
+	seen := watched{policy: initial.Hash, grants: initial.GrantsRead}
 
 	t := time.NewTicker(interval)
 	defer t.Stop()
+
+	var grantsTick <-chan time.Time
+
+	if cfg.grantsPath != "" {
+		gt := time.NewTicker(grantsPollInterval)
+		defer gt.Stop()
+
+		grantsTick = gt.C
+	}
 
 	for {
 		select {
@@ -1109,7 +1215,12 @@ func pollPolicyChanges(
 
 		case <-t.C:
 			recovery.Call(lg, "policy_watcher", func() {
-				lastHash = checkPolicyTick(ctx, cfg, lg, lastHash, reloadCh)
+				seen = checkPolicyTick(ctx, cfg, lg, seen, reloadCh)
+			})
+
+		case <-grantsTick:
+			recovery.Call(lg, "policy_watcher", func() {
+				seen = checkGrantsTick(ctx, cfg, lg, seen, reloadCh)
 			})
 
 		// SIGHUP reloads now rather than waiting out the poll. In Kubernetes the
@@ -1119,7 +1230,7 @@ func pollPolicyChanges(
 			lg.Info("policy.reload_requested", "signal", "SIGHUP")
 
 			recovery.Call(lg, "policy_watcher", func() {
-				lastHash = forceReload(ctx, cfg, lg, lastHash, reloadCh)
+				seen = forceReload(ctx, cfg, lg, seen, reloadCh)
 			})
 		}
 	}
@@ -1127,21 +1238,20 @@ func pollPolicyChanges(
 
 // checkPolicyTick runs one poll iteration: hashes the policy file, warns on a
 // stale bind-mount inode, and triggers a reload when the content has changed.
-// It returns the updated lastHash value.
 func checkPolicyTick(
 	ctx context.Context,
 	cfg config,
 	lg *slog.Logger,
-	lastHash string,
+	seen watched,
 	reloadCh chan policyUpdate,
-) string {
+) watched {
 	newHash, err := fileSHA256Hex(cfg.policyPath)
 	if err != nil {
 		lg.Warn("policy.hash_read_failed", "path", cfg.policyPath, "err", err)
 		cfg.metrics.RecordReload("failure")
 		cfg.health.readFailed(time.Now())
 
-		return lastHash
+		return seen
 	}
 
 	// Atomic-save editors leave a single-file bind-mount on an unlinked inode, so the
@@ -1156,13 +1266,13 @@ func checkPolicyTick(
 
 	cfg.health.observe(newHash, time.Now())
 
-	if newHash == lastHash {
-		return lastHash
+	if newHash == seen.policy {
+		return seen
 	}
 
-	lg.Info("policy.change_detected", "old_hash", lastHash, "new_hash", newHash)
+	lg.Info("policy.change_detected", "old_hash", seen.policy, "new_hash", newHash)
 
-	return applyPolicyChange(ctx, cfg, lg, lastHash, reloadCh)
+	return applyPolicyChange(ctx, cfg, lg, seen, reloadCh)
 }
 
 // forceReload applies the policy on disk whatever its hash, for SIGHUP.
@@ -1170,10 +1280,10 @@ func forceReload(
 	ctx context.Context,
 	cfg config,
 	lg *slog.Logger,
-	lastHash string,
+	seen watched,
 	reloadCh chan policyUpdate,
-) string {
-	return applyPolicyChange(ctx, cfg, lg, lastHash, reloadCh)
+) watched {
+	return applyPolicyChange(ctx, cfg, lg, seen, reloadCh)
 }
 
 // applyPolicyChange loads and applies the policy, keeping the previous one when the
@@ -1182,34 +1292,43 @@ func applyPolicyChange(
 	ctx context.Context,
 	cfg config,
 	lg *slog.Logger,
-	lastHash string,
+	seen watched,
 	reloadCh chan policyUpdate,
-) string {
-	pol, err := policy.Read(cfg.policyPath)
+) watched {
+	pol, applied := reloadPolicy(ctx, cfg, lg, reloadCh)
+	if !applied {
+		return seen
+	}
+
+	return watched{policy: pol.Hash, grants: pol.GrantsRead}
+}
+
+// reloadPolicy returns the policy read, nil if none could be, and whether it was
+// applied. Its hashes are of exactly the bytes parsed, even across a file swap.
+func reloadPolicy(
+	ctx context.Context, cfg config, lg *slog.Logger, reloadCh chan policyUpdate,
+) (*policy.Policy, bool) {
+	pol, err := readPolicy(cfg, lg)
 	if err != nil {
 		reportReloadError(ctx, cfg, lg, err)
 
-		return lastHash
+		return nil, false
 	}
 
-	// Hash exactly the bytes parsed, including across a projected-volume swap.
 	done := make(chan bool, 1)
 
 	select {
 	case reloadCh <- policyUpdate{hash: pol.Hash, pol: pol, done: done}:
 	case <-ctx.Done():
-		return lastHash
+		return pol, false
 	}
 
 	select {
 	case applied := <-done:
-		if applied {
-			return pol.Hash
-		}
+		return pol, applied
 	case <-ctx.Done():
+		return pol, false
 	}
-
-	return lastHash
 }
 
 func reportReloadError(ctx context.Context, cfg config, lg *slog.Logger, err error) {

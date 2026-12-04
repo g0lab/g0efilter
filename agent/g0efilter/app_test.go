@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/g0lab/g0efilter/agent/filter"
 	"github.com/g0lab/g0efilter/agent/metrics"
 )
 
@@ -78,6 +79,7 @@ func TestLoadConfigDefaults(t *testing.T) {
 		maxConns:             defaultMaxConns,
 		connMaxLifetime:      defaultIdleTimeout,
 		notificationURLs:     "",
+		dnsBlockedTTL:        filter.DefaultBlockedTTL,
 	}
 
 	got := loadConfig()
@@ -101,6 +103,7 @@ func TestLoadConfigCustomValues(t *testing.T) {
 	t.Setenv("NOTIFICATION_URLS", "ntfy://ntfy.example.com/topic")
 	t.Setenv("MAX_CONNECTIONS", "2000")
 	t.Setenv("CONN_MAX_LIFETIME_MS", "120000")
+	t.Setenv("DNS_BLOCKED_TTL", "2")
 
 	want := config{
 		policyPath:           "/custom/policy.yaml",
@@ -119,6 +122,7 @@ func TestLoadConfigCustomValues(t *testing.T) {
 		maxConns:             2000,
 		connMaxLifetime:      120000,
 		notificationURLs:     "ntfy://ntfy.example.com/topic",
+		dnsBlockedTTL:        2,
 	}
 
 	got := loadConfig()

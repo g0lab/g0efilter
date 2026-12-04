@@ -31,7 +31,7 @@ func TestServe80(t *testing.T) {
 	defer cancel()
 
 	// Test that Serve80 can start (will likely timeout in test environment)
-	err := Serve80(ctx, allowedHosts, options)
+	err := Serve80(ctx, patternRules(allowedHosts), options)
 	// In test environment, we expect this to timeout or fail to bind
 	// We're mainly testing that the function doesn't panic
 	if err != nil {

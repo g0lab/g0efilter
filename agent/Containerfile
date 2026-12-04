@@ -1,4 +1,4 @@
-# Releases copy a prebuilt binary; BINARY=source builds it from the repository root.
+# Releases copy prebuilt binaries; BINARY=source builds them from the repository root.
 ARG BINARY=prebuilt
 
 FROM scratch AS prebuilt
@@ -6,6 +6,7 @@ FROM scratch AS prebuilt
 ARG TARGETPLATFORM
 
 COPY ${TARGETPLATFORM}/g0efilter /g0efilter
+COPY ${TARGETPLATFORM}/g0efilter-grants /g0efilter-grants
 
 FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS source
 
@@ -13,18 +14,28 @@ ARG TARGETOS TARGETARCH VERSION=dev COMMIT=unknown DATE=unknown
 
 WORKDIR /build
 
+# The grants module shares the agent's grant rules through a local replace.
 COPY agent/go.mod agent/go.sum ./agent/
+COPY grants/go.mod grants/go.sum ./grants/
 RUN GOWORK=off go -C agent mod download
+RUN GOWORK=off go -C grants mod download
 
 COPY agent ./agent
+COPY grants ./grants
 
 RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOWORK=off go -C agent build -trimpath \
     -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
     -o /g0efilter .
 
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH GOWORK=off go -C grants build -trimpath \
+    -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
+    -o /g0efilter-grants .
+
 FROM ${BINARY} AS binary
 
-FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS caps
+# The build platform's alpine: a file capability is an xattr, the same for every
+# architecture, so arm64 images need no emulator.
+FROM --platform=$BUILDPLATFORM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS caps
 
 COPY --from=binary /g0efilter /g0efilter
 
@@ -38,10 +49,16 @@ FROM gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb3
 
 COPY --from=caps /g0efilter /app/g0efilter
 
+# SECURITY: straight from the build, never through caps. A file capability would
+# stop it starting in the capability-less containers the approver and relay run in.
+COPY --from=binary /g0efilter-grants /app/g0efilter-grants
+
 WORKDIR /app
 
 USER 65532:65532
 
+# Grant containers run /app/g0efilter-grants as their entrypoint, with their own
+# healthcheck: this one execs the agent, which needs NET_ADMIN.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["/app/g0efilter", "healthcheck"]
 

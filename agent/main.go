@@ -8,7 +8,7 @@ import (
 	"github.com/g0lab/g0efilter/agent/g0efilter"
 )
 
-// Set by GoReleaser via ldflags (wired in init()).
+// Set by scripts/release.sh via ldflags (wired in init()).
 var (
 	version = ""
 	commit  = "" //nolint:gochecknoglobals
@@ -36,6 +36,10 @@ func main() {
 	}
 
 	if handled, code := g0efilter.HandleHealthcheck(os.Args); handled {
+		os.Exit(code)
+	}
+
+	if handled, code := g0efilter.HandleStatus(os.Args, os.Stdout); handled {
 		os.Exit(code)
 	}
 

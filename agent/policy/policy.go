@@ -267,11 +267,10 @@ func validateDomainLabels(ascii, orig string) error {
 			return fmt.Errorf("%w (hyphen position): %s", errInvalidDomain, orig)
 		}
 
-		// Final TLD must not be all digits
-		if idx == len(labels)-1 {
-			if isAllDigits(lower) {
-				return fmt.Errorf("%w (numeric TLD): %s", errInvalidDomain, orig)
-			}
+		// A numeric final label makes URL parsers and inet_aton read the name as an
+		// IPv4 address, in decimal or in hex (1.2.3.0x4).
+		if idx == len(labels)-1 && (isAllDigits(lower) || isHexNumber(lower)) {
+			return fmt.Errorf("%w (numeric TLD): %s", errInvalidDomain, orig)
 		}
 	}
 
@@ -293,6 +292,12 @@ func validateLabelChars(label, orig string) error {
 	}
 
 	return nil
+}
+
+func isHexNumber(s string) bool {
+	digits, ok := strings.CutPrefix(s, "0x")
+
+	return ok && strings.Trim(digits, "0123456789abcdef") == ""
 }
 
 func isAllDigits(s string) bool {
@@ -317,6 +322,9 @@ type Config struct {
 	DefaultAction string    `yaml:"default_action,omitempty"` //nolint:tagliatelle // policy file uses snake_case
 	AllowList     AllowList `yaml:"allowlist"`
 	DenyList      AllowList `yaml:"denylist,omitempty"`
+	// Grants is a top-level list so allowlist.domains stays plain strings, and an
+	// agent that predates it ignores it rather than allowing more.
+	Grants []GrantEntry `yaml:"grants,omitempty"`
 }
 
 // Policy is the validated, normalized policy.
@@ -331,6 +339,12 @@ type Policy struct {
 	DenyDomains   []string
 	// AllowDomainRules preserves the constraints stripped from AllowDomains.
 	AllowDomainRules []DomainRule
+	// Grants includes lapsed entries; the agent applies those in force.
+	Grants []Grant
+	// GrantsHash is the SHA-256 of the grants file merged into Grants; empty when none was.
+	GrantsHash string
+	// GrantsRead is the SHA-256 of the grants file bytes read, merged or rejected.
+	GrantsRead string
 }
 
 // Runtime holds reloadable proxy settings; a present block replaces the environment as a unit.
@@ -458,6 +472,11 @@ func ReadFile(file string) (*Policy, error) {
 
 	pol.DenyDomains = domainPatterns(denyRules)
 
+	pol.Grants, err = validateGrants(lg, file, cfg.Grants)
+	if err != nil {
+		return nil, err
+	}
+
 	lg.Debug("policy.read_ok",
 		"component", "policy",
 		"source", "file",
@@ -467,6 +486,7 @@ func ReadFile(file string) (*Policy, error) {
 		"domain_count", len(pol.AllowDomains),
 		"deny_ip_count", len(pol.DenyIPs),
 		"deny_domain_count", len(pol.DenyDomains),
+		"grant_count", len(pol.Grants),
 	)
 
 	return pol, nil

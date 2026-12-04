@@ -146,6 +146,9 @@ func FuzzReadPolicy(f *testing.F) {
 		"default_action: deny\nallowlist:\n  domains:\n    - 'a.example.com'\n",
 		"denylist:\n  domains:\n    - 'bad.example.com'\n",
 		"", "{", "allowlist: 3\n", "allowlist:\n  domains: 'notalist'\n",
+		"grants:\n  - entry: 'tcp/api.example.com:443'\n    expires: '2026-12-01T06:00:00Z'\n",
+		"grants:\n  - entry: '*.example.com'\n    expires: '2026-12-01T06:00:00+11:00'\n",
+		"grants: 'notalist'\n", "grants:\n  - entry: 'a.example'\n",
 	} {
 		f.Add(seed)
 	}
@@ -181,6 +184,59 @@ func FuzzReadPolicy(f *testing.F) {
 			if ruleErr != nil {
 				t.Fatalf("loaded ip %q does not parse as a rule: %v", ip, ruleErr)
 			}
+		}
+
+		for _, g := range loaded.Grants {
+			requireExactGrant(t, g)
+		}
+	})
+}
+
+// A grant that loads must name one ASCII host and lapse at a real time.
+func requireExactGrant(t *testing.T, g policy.Grant) {
+	t.Helper()
+
+	name := strings.ToLower(g.Rule.Pattern)
+	if g.Expires.IsZero() || name == "" || strings.ContainsAny(name, "*/") || strings.Contains(name, "xn--") {
+		t.Fatalf("loaded grant %+v is not one exact host with an expiry", g)
+	}
+
+	for _, r := range name {
+		if r > 0x7f {
+			t.Fatalf("loaded grant %+v names a non-ASCII host", g)
+		}
+	}
+}
+
+// A grants file has a less trusted writer than the policy: whatever it holds, a
+// grant that loads must be exact, and nothing but grants may load from it.
+func FuzzReadGrants(f *testing.F) {
+	for _, seed := range []string{
+		"grants:\n  - entry: 'tcp/api.example.com:443'\n    expires: '2026-12-01T06:00:00Z'\n",
+		"grants: []\n", "", "grants: [\n", "allowlist:\n  domains: ['x.example']\n",
+		"grants:\n  - entry: '*.example.com'\n    expires: '2026-12-01T06:00:00Z'\n",
+		"grants: []\n---\nallowlist:\n  domains: ['x.example']\n",
+	} {
+		f.Add(seed)
+	}
+
+	dir := f.TempDir()
+
+	f.Fuzz(func(t *testing.T, document string) {
+		file := filepath.Join(dir, "grants.yaml")
+
+		err := os.WriteFile(file, []byte(document), 0o600)
+		if err != nil {
+			t.Fatalf("write grants: %v", err)
+		}
+
+		grants, _, err := policy.ReadGrants(file)
+		if err != nil {
+			return
+		}
+
+		for _, g := range grants {
+			requireExactGrant(t, g)
 		}
 	})
 }

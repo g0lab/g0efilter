@@ -12,6 +12,9 @@ const (
 	// ActionAudit marks traffic that would have been blocked but was allowed
 	// because audit (dry-run) enforcement is active.
 	ActionAudit = "AUDIT"
+	// ActionPolicy marks a change to what the running policy allows, such as a
+	// grant taking effect or lapsing, rather than a verdict on traffic.
+	ActionPolicy = "POLICY"
 
 	ModeHTTPS = "https"
 	ModeDNS   = "dns"
@@ -36,7 +39,7 @@ func Of(attrs map[string]any) string {
 // IsDecision reports whether action records an enforcement decision, the
 // records the decision log and OTLP export carry.
 func IsDecision(action string) bool {
-	return action == ActionAllowed || action == ActionBlocked || action == ActionAudit
+	return action == ActionAllowed || action == ActionBlocked || action == ActionAudit || action == ActionPolicy
 }
 
 // IsAllowlistedIP reports whether a record is a connection to an allowlisted
