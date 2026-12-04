@@ -1,0 +1,32 @@
+{{define "content"}}
+<h1>Pending requests</h1>
+{{if .Pending}}
+<table>
+<thead><tr><th>Workload</th><th>Destination</th><th>Minutes</th><th>Reason</th><th>Asked</th><th></th></tr></thead>
+<tbody>
+{{range .Pending}}<tr><td>{{.Workload}}</td><td><code>{{.Destination}}</code></td><td>{{.Minutes}}</td><td>{{.Reason}}</td><td>{{.Age}} ago</td><td><a href="/requests/{{.ID}}">Review</a></td></tr>
+{{end}}</tbody>
+</table>
+{{else}}<p>Nothing is waiting.</p>{{end}}
+
+<h1>Grants in force</h1>
+{{if .Active}}
+<table>
+<thead><tr><th>Workload</th><th>Destination</th><th>Lapses</th><th>Approved by</th><th></th></tr></thead>
+<tbody>
+{{range .Active}}<tr><td>{{.Workload}}</td><td><code>{{.Destination}}</code></td><td>in {{.Left}}</td><td>{{.Approver}}</td>
+<td><form method="post" action="/grants/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Revoke</button></form></td></tr>
+{{end}}</tbody>
+</table>
+{{else}}<p>No grants are in force.</p>{{end}}
+
+<h1>Recent decisions</h1>
+{{if .Recent}}
+<table>
+<thead><tr><th>Workload</th><th>Destination</th><th>Outcome</th><th>By</th><th>Asked</th></tr></thead>
+<tbody>
+{{range .Recent}}<tr><td>{{.Workload}}</td><td><code>{{.Destination}}</code></td><td>{{.Status}}</td><td>{{.DecidedBy}}</td><td>{{.Age}} ago</td></tr>
+{{end}}</tbody>
+</table>
+{{else}}<p>None in the last day.</p>{{end}}
+{{end}}

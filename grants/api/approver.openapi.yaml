@@ -1,0 +1,151 @@
+openapi: 3.1.0
+info:
+  title: g0efilter grants approval service
+  version: v1
+  description: >
+    The API relays call. Every operation needs the bearer token configured for
+    the workload it names. Approvers use the service's web pages, and local
+    administrators its admin socket; neither is part of this API.
+  license:
+    name: MIT
+    identifier: MIT
+components:
+  securitySchemes:
+    workloadToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: >
+        An OIDC token from one of the service's trusted issuers (a Kubernetes
+        projected service account token, a GitHub Actions token) or one the
+        service's token key signed. Its subject must be the workload's.
+  schemas:
+    Request:
+      type: object
+      additionalProperties: false
+      required: [workload, host, reason]
+      properties:
+        workload: {type: string, description: The workload asking.}
+        host: {type: string, description: One exact ASCII host name; no wildcard, pattern or IP address.}
+        port: {type: integer, minimum: 1, maximum: 65535, default: 443}
+        protocol: {type: string, enum: [tcp, udp], default: tcp}
+        minutes: {type: integer, minimum: 1, description: Minutes wanted; capped at the workload's maximum.}
+        reason: {type: string, maxLength: 500, description: Shown to approvers as untrusted text.}
+    RequestStatus:
+      type: object
+      required: [id, workload, host, port, protocol, minutes, status, created]
+      properties:
+        id: {type: string}
+        workload: {type: string}
+        host: {type: string}
+        port: {type: integer}
+        protocol: {type: string}
+        minutes: {type: integer}
+        reason: {type: string}
+        status: {type: string, enum: [pending, approved, denied, expired, revoked]}
+        created: {type: string, format: date-time}
+        grantId: {type: string}
+        expires: {type: string, format: date-time, description: When an approved grant lapses.}
+        message: {type: string, description: The approver's note on a denial or revocation.}
+        inForce: {type: boolean, description: Set by the relay only.}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+  parameters:
+    wait:
+      name: wait
+      in: query
+      description: Seconds to wait for a change, at most 60.
+      schema: {type: integer, minimum: 0, maximum: 60}
+  responses:
+    Error:
+      description: The request was refused.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+security:
+  - workloadToken: []
+paths:
+  /v1/requests:
+    post:
+      operationId: createRequest
+      summary: Ask for a destination
+      description: >
+        Returns the pending request, or the grant already covering the same
+        destination, if there is one.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Request'}
+      responses:
+        '201':
+          description: A new request awaits a decision.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RequestStatus'}
+        '200':
+          description: An existing request or grant covers the destination.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RequestStatus'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503':
+          $ref: '#/components/responses/Error'
+          description: The service could not save the request; nothing was recorded.
+  /v1/requests/{id}:
+    get:
+      operationId: getRequest
+      summary: Report a request, waiting for its decision
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {$ref: '#/components/parameters/wait'}
+      responses:
+        '200':
+          description: The request's status.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RequestStatus'}
+        '404':
+          description: No such request for this workload's token.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+  /v1/workloads/{name}/grantset:
+    get:
+      operationId: getGrantSet
+      summary: The workload's signed grants in force
+      description: >
+        A compact JWS (EdDSA, typ g0efilter-grantset+jwt) whose payload lists
+        the grants in force and echoes nonce, so a recorded set cannot be
+        replayed. With after, waits until the set's version passes it. The set
+        expires five minutes after it is signed.
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}
+        - name: nonce
+          in: query
+          required: true
+          description: A fresh random value per fetch, echoed in the signed payload.
+          schema: {type: string, pattern: '^[A-Za-z0-9_-]{16,128}$'}
+        - {name: after, in: query, schema: {type: integer, minimum: 0}}
+        - {$ref: '#/components/parameters/wait'}
+      responses:
+        '200':
+          description: The signed grant set.
+          content:
+            application/jose:
+              schema: {type: string}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+  /healthz:
+    get:
+      operationId: health
+      summary: Liveness
+      security: []
+      responses:
+        '200':
+          description: The service is serving.

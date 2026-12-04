@@ -1,0 +1,144 @@
+# The approval service, a workload's relay, g0efilter and a test workload.
+# See README.md for the one-time key set-up and a walk-through.
+x-hardened: &hardened
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges
+  read_only: true
+
+# The grants services run g0efilter's image with its grants binary as the
+# entrypoint: that binary holds no file capability, so it starts with none.
+x-grants: &grants
+  <<: *hardened
+  image: ${G0EFILTER_IMAGE:-docker.io/g0lab/g0efilter:v0}
+  entrypoint: ['/app/g0efilter-grants']
+
+services:
+  # Hands the volumes to uid 65532, which every g0efilter image runs as.
+  init:
+    <<: *hardened
+    image: docker.io/library/busybox:stable@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    command: ['chown', '65532:65532', '/grants', '/health', '/public', '/keys', '/relay', '/offline', '/state', '/admin']
+    cap_add:
+      - CHOWN
+    volumes:
+      - grants:/grants
+      - health:/health
+      - public:/public
+      - approver-keys:/keys
+      - relay-secrets:/relay
+      - offline:/offline
+      - approver-state:/state
+      - approver-admin:/admin
+
+  # One-time key set-up only: `docker compose run --rm setup ...` (README.md).
+  setup:
+    <<: *grants
+    profiles: ['setup']
+    # The image's own healthcheck runs g0efilter, which needs NET_ADMIN.
+    healthcheck:
+      disable: true
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - public:/public
+      - approver-keys:/keys
+      - relay-secrets:/relay
+      # The token-signing key: only this service mounts it. Keep it offline.
+      - offline:/offline
+
+  approver:
+    <<: *grants
+    command: ['approver', '-config', '/etc/g0efilter-grants/approver.yaml']
+    healthcheck:
+      test: ['CMD', '/app/g0efilter-grants', 'healthcheck', '127.0.0.1:8443']
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - ./approver.yaml:/etc/g0efilter-grants/approver.yaml:ro
+      - public:/etc/g0efilter-grants/public:ro
+      - approver-keys:/etc/g0efilter-grants/keys:ro
+      - approver-state:/var/lib/g0efilter-grants
+      # The admin socket. Anyone who can open it approves; never mount it into a workload.
+      - approver-admin:/run/g0efilter-grants
+    # Policy entries need a dotted name, so the service gets one beside its own.
+    networks:
+      default:
+        aliases:
+          - approver.grants.internal
+    restart: unless-stopped
+
+  g0efilter:
+    <<: *hardened
+    image: ${G0EFILTER_IMAGE:-docker.io/g0lab/g0efilter:v0}
+    cap_add:
+      - NET_ADMIN
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      FILTER_MODE: dns-strict
+      POLICY_PATH: /app/policy/policy.yaml
+      GRANTS_PATH: /app/grants/grants.yaml
+      HEALTH_SOCKET_PATH: /run/g0efilter/health.sock
+    volumes:
+      - ./policy/:/app/policy/:ro
+      # The directory, not the file, so the relay's atomic replace reaches the agent.
+      - grants:/app/grants/:ro
+      # Where the relay confirms grants applied; only g0efilter and the relay mount it.
+      - health:/run/g0efilter/
+    restart: unless-stopped
+    # Checked every second until healthy, which g0efilter reports once its
+    # rules are in place; the image's own interval applies after that.
+    healthcheck:
+      start_period: 30s
+      start_interval: 1s
+
+  # Shares g0efilter's network namespace, as a pod's containers do: the workload
+  # reaches it on 127.0.0.1:65200. It reads g0efilter's health socket file.
+  relay:
+    <<: *grants
+    command: ['relay']
+    healthcheck:
+      test: ['CMD', '/app/g0efilter-grants', 'healthcheck', '127.0.0.1:65200']
+    network_mode: 'service:g0efilter'
+    # Shares g0efilter's network, so it must not run before the rules do.
+    depends_on:
+      g0efilter:
+        condition: service_healthy
+    environment:
+      RELAY_APPROVER_URL: https://approver.grants.internal:8443
+      RELAY_CA_FILE: /etc/relay/public/tls.pem
+      RELAY_WORKLOAD: demo-agent
+      RELAY_TOKEN_FILE: /etc/relay/secrets/token
+      RELAY_PUBLIC_KEY_FILE: /etc/relay/public/signing.pub
+      GRANTS_PATH: /app/grants/grants.yaml
+    volumes:
+      - public:/etc/relay/public:ro
+      - relay-secrets:/etc/relay/secrets:ro
+      - grants:/app/grants/
+      - health:/run/g0efilter/:ro
+    restart: unless-stopped
+
+  agent:
+    <<: *hardened
+    image: docker.io/alpine/curl:latest
+    command: 'sh -c "sleep infinity"'
+    network_mode: 'service:g0efilter'
+    # Shares g0efilter's network, so it must not run before the rules do.
+    depends_on:
+      g0efilter:
+        condition: service_healthy
+
+volumes:
+  grants:
+  health:
+  public:
+  approver-keys:
+  relay-secrets:
+  offline:
+  approver-state:
+  approver-admin:
