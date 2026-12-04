@@ -9,8 +9,8 @@ set -euo pipefail
 GOLANGCI_LINT_VERSION=v2.15.0
 GOLANGCI_LINT_CHECKSUMS_SHA256=364f56cb7ef4555e42bb1754b432b0f40bd914477d962c5888c8a8b5378ce8b6
 # renovate: datasource=github-release-attachments depName=sigstore/cosign
-COSIGN_VERSION=v3.1.5
-COSIGN_CHECKSUMS_SHA256=7f7a577e2c458185810c469936e75c9da48921f5a48d573ba15dba3a0d83788b
+COSIGN_VERSION=v3.1.6
+COSIGN_CHECKSUMS_SHA256=b49a1a585b46c225a951e4138da2a233cdd2396867b5aeaa13f6405e7968281d
 # Built from source: Helm's binaries live off GitHub, where Renovate cannot repin a
 # digest, and Go's checksum database verifies every module go install fetches.
 # renovate: datasource=go depName=helm.sh/helm/v4
