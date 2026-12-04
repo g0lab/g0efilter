@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 
 	"github.com/g0lab/g0efilter/agent/actions"
@@ -35,6 +36,17 @@ func datapathOf(cfg config) datapath {
 		dnsRateQPS:   cfg.dnsRateQPS,
 		dnsRateBurst: cfg.dnsRateBurst,
 	}
+}
+
+// sameDatapath keeps the nil/empty upstream distinction cloneUpstreams preserves.
+func sameDatapath(a, b datapath) bool {
+	return a.mode == b.mode &&
+		(a.dnsUpstreams == nil) == (b.dnsUpstreams == nil) &&
+		slices.Equal(a.dnsUpstreams, b.dnsUpstreams) &&
+		a.auditMode == b.auditMode &&
+		a.dnsHardening == b.dnsHardening &&
+		a.dnsRateQPS == b.dnsRateQPS &&
+		a.dnsRateBurst == b.dnsRateBurst
 }
 
 func withDatapath(cfg config, next datapath) config {

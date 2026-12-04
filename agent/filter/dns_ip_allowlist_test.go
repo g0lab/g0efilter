@@ -3,46 +3,13 @@ package filter
 
 import (
 	"bytes"
-	"context"
 	"log/slog"
 	"net"
 	"strings"
 	"testing"
 
-	"github.com/miekg/dns"
+	"golang.org/x/net/dns/dnsmessage"
 )
-
-// startTestUpstream runs a UDP DNS server answering from records keyed by
-// "<qname>/<qtype>" (e.g. "host.example./AAAA"). It returns the listen address
-// for handler.upstreams.
-func startTestUpstream(t *testing.T, records map[string][]dns.RR) string {
-	t.Helper()
-
-	var lc net.ListenConfig
-
-	pc, err := lc.ListenPacket(context.Background(), "udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen upstream: %v", err)
-	}
-
-	srv := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
-		reply := new(dns.Msg)
-		reply.SetReply(r)
-
-		if len(r.Question) > 0 {
-			q := r.Question[0]
-			reply.Answer = records[q.Name+"/"+typeString(q.Qtype)]
-		}
-
-		_ = w.WriteMsg(reply)
-	})}
-
-	go func() { _ = srv.ActivateAndServe() }()
-
-	t.Cleanup(func() { _ = srv.Shutdown() })
-
-	return pc.LocalAddr().String()
-}
 
 func TestIPAllowlistContains(t *testing.T) {
 	t.Parallel()
@@ -123,41 +90,27 @@ func TestFilterToAllowlistedIPs(t *testing.T) {
 
 	handler := &dnsHandler{ipAllow: newIPAllowlist([]string{"40.89.244.232", "2001:db8::/32"})}
 
-	hdr := func(t uint16) dns.RR_Header {
-		return dns.RR_Header{Name: "x.", Rrtype: t, Class: dns.ClassINET, Ttl: 60}
-	}
-
-	resp := new(dns.Msg)
-	resp.Answer = []dns.RR{
-		&dns.CNAME{Hdr: hdr(dns.TypeCNAME), Target: "y."},
-		&dns.A{Hdr: hdr(dns.TypeA), A: net.ParseIP("40.89.244.232")},        // keep
-		&dns.A{Hdr: hdr(dns.TypeA), A: net.ParseIP("1.2.3.4")},              // drop
-		&dns.AAAA{Hdr: hdr(dns.TypeAAAA), AAAA: net.ParseIP("2001:db8::1")}, // keep
-		&dns.AAAA{Hdr: hdr(dns.TypeAAAA), AAAA: net.ParseIP("2606::1")},     // drop
-	}
+	resp := parsedReply(t, newQuery(t, "x.", typeA),
+		resourceCNAME(t, "x.", "y.", 60),
+		resourceA(t, "x.", "40.89.244.232", 60),  // keep
+		resourceA(t, "x.", "1.2.3.4", 60),        // drop
+		resourceAAAA(t, "x.", "2001:db8::1", 60), // keep
+		resourceAAAA(t, "x.", "2606::1", 60),     // drop
+	)
 
 	kept := handler.filterToAllowlistedIPs(resp)
 	if len(kept) != 3 {
 		t.Fatalf("kept %d records, want 3", len(kept))
 	}
 
-	if _, ok := kept[0].(*dns.CNAME); !ok {
-		t.Fatalf("first kept record = %T, want CNAME", kept[0])
+	if kept[0].rtype != typeCNAME {
+		t.Fatalf("first kept record is type %d, want CNAME", kept[0].rtype)
 	}
 
-	for _, rr := range kept {
-		switch rec := rr.(type) {
-		case *dns.A:
-			if !rec.A.Equal(net.ParseIP("40.89.244.232")) {
-				t.Errorf("unexpected A record kept: %v", rec.A)
-			}
-		case *dns.AAAA:
-			if !rec.AAAA.Equal(net.ParseIP("2001:db8::1")) {
-				t.Errorf("unexpected AAAA record kept: %v", rec.AAAA)
-			}
-		case *dns.CNAME:
-		default:
-			t.Errorf("unexpected record leaked into reply: %T", rr)
+	for _, rr := range kept[1:] {
+		ip := net.IP(rr.rdata)
+		if !ip.Equal(net.ParseIP("40.89.244.232")) && !ip.Equal(net.ParseIP("2001:db8::1")) {
+			t.Errorf("unexpected address kept: %v", ip)
 		}
 	}
 }
@@ -168,14 +121,13 @@ func TestFilterToAllowlistedIPs(t *testing.T) {
 func TestResolveViaIPAllowlistNoIPsSkips(t *testing.T) {
 	t.Parallel()
 
-	handler := createDNSHandler(nil, Options{})
+	handler := createDNSHandler(patternRules(nil), Options{})
 
-	msg := new(dns.Msg)
-	msg.SetQuestion("blocked.example.com.", dns.TypeA)
+	msg := newQuery(t, "blocked.example.com.", typeA)
 
-	writer := &mockDNSResponseWriter{responses: make([]*dns.Msg, 0)}
+	writer := &mockDNSResponseWriter{}
 
-	if handler.resolveViaIPAllowlist(nil, writer, msg, "blocked.example.com", dns.TypeA, "1.1.1.1", 1234, "flow") {
+	if handler.resolveViaIPAllowlist(nil, writer, msg, "blocked.example.com", typeA, "1.1.1.1", 1234, "flow") {
 		t.Error("resolveViaIPAllowlist returned true with an empty IP allowlist")
 	}
 
@@ -190,24 +142,24 @@ func TestSiblingResolvesToAllowlistedIP(t *testing.T) {
 	t.Parallel()
 
 	name := "dualstack.example."
-	up := startTestUpstream(t, map[string][]dns.RR{
-		name + "/A":    {answerA(name, "40.89.244.232", 60)},
-		name + "/AAAA": {answerAAAA(name, "2606:4700::1", 60)},
+	up := startTestUpstream(t, map[string][]dnsmessage.Resource{
+		name + "/A":    {resourceA(t, name, "40.89.244.232", 60)},
+		name + "/AAAA": {resourceAAAA(t, name, "2606:4700::1", 60)},
 	})
 
-	handler := createDNSHandler(nil, Options{})
+	handler := createDNSHandler(patternRules(nil), Options{})
 	handler.ipAllow = newIPAllowlist([]string{"40.89.244.232"})
 	handler.upstreams = []string{up}
 
-	if !handler.siblingResolvesToAllowlistedIP("dualstack.example", dns.TypeAAAA) {
+	if !handler.siblingResolvesToAllowlistedIP("dualstack.example", typeAAAA) {
 		t.Error("AAAA query: expected sibling A to be allowlisted")
 	}
 
-	if handler.siblingResolvesToAllowlistedIP("dualstack.example", dns.TypeA) {
+	if handler.siblingResolvesToAllowlistedIP("dualstack.example", typeA) {
 		t.Error("A query: sibling AAAA is not allowlisted, want false")
 	}
 
-	if handler.siblingResolvesToAllowlistedIP("dualstack.example", dns.TypeMX) {
+	if handler.siblingResolvesToAllowlistedIP("dualstack.example", typeMX) {
 		t.Error("non-address qtype has no sibling, want false")
 	}
 }
@@ -220,20 +172,19 @@ func TestResolveViaIPAllowlistSiblingSinkhole(t *testing.T) {
 	t.Parallel()
 
 	name := "dualstack.example."
-	up := startTestUpstream(t, map[string][]dns.RR{
-		name + "/A":    {answerA(name, "40.89.244.232", 60)},
-		name + "/AAAA": {answerAAAA(name, "2606:4700::1", 60)},
+	up := startTestUpstream(t, map[string][]dnsmessage.Resource{
+		name + "/A":    {resourceA(t, name, "40.89.244.232", 60)},
+		name + "/AAAA": {resourceAAAA(t, name, "2606:4700::1", 60)},
 	})
 
-	handler := createDNSHandler(nil, Options{})
+	handler := createDNSHandler(patternRules(nil), Options{})
 	handler.ipAllow = newIPAllowlist([]string{"40.89.244.232"})
 	handler.upstreams = []string{up}
 
-	writer := &mockDNSResponseWriter{responses: make([]*dns.Msg, 0)}
-	msg := new(dns.Msg)
-	msg.SetQuestion(name, dns.TypeAAAA)
+	writer := &mockDNSResponseWriter{}
+	msg := newQuery(t, name, typeAAAA)
 
-	if !handler.resolveViaIPAllowlist(nil, writer, msg, "dualstack.example", dns.TypeAAAA, "1.1.1.1", 1234, "flow") {
+	if !handler.resolveViaIPAllowlist(nil, writer, msg, "dualstack.example", typeAAAA, "1.1.1.1", 1234, "flow") {
 		t.Fatal("expected AAAA to be handled via sibling IP allowlist")
 	}
 
@@ -241,18 +192,18 @@ func TestResolveViaIPAllowlistSiblingSinkhole(t *testing.T) {
 		t.Fatalf("expected 1 response, got %d", len(writer.responses))
 	}
 
-	resp := writer.responses[0]
-	if resp.Rcode != dns.RcodeSuccess {
-		t.Errorf("rcode = %d, want NOERROR", resp.Rcode)
+	resp := writer.firstReply(t)
+	if resp.RCode != dnsmessage.RCodeSuccess {
+		t.Errorf("rcode = %v, want NOERROR", resp.RCode)
 	}
 
-	if len(resp.Answer) != 1 {
-		t.Fatalf("expected 1 sinkhole answer, got %d", len(resp.Answer))
+	if len(resp.Answers) != 1 {
+		t.Fatalf("expected 1 sinkhole answer, got %d", len(resp.Answers))
 	}
 
-	aaaa, ok := resp.Answer[0].(*dns.AAAA)
-	if !ok || !aaaa.AAAA.Equal(net.IPv6zero) {
-		t.Errorf("expected :: sinkhole answer, got %v", resp.Answer[0])
+	aaaa, ok := resp.Answers[0].Body.(*dnsmessage.AAAAResource)
+	if !ok || aaaa.AAAA != [16]byte{} {
+		t.Errorf("expected :: sinkhole answer, got %v", resp.Answers[0])
 	}
 }
 
@@ -263,20 +214,18 @@ func TestHandleAAAASiblingLogsAllowedNotBlocked(t *testing.T) {
 	t.Parallel()
 
 	name := "dualstack.example."
-	up := startTestUpstream(t, map[string][]dns.RR{
-		name + "/A":    {answerA(name, "40.89.244.232", 60)},
-		name + "/AAAA": {answerAAAA(name, "2606:4700::1", 60)},
+	up := startTestUpstream(t, map[string][]dnsmessage.Resource{
+		name + "/A":    {resourceA(t, name, "40.89.244.232", 60)},
+		name + "/AAAA": {resourceAAAA(t, name, "2606:4700::1", 60)},
 	})
 
 	var buf bytes.Buffer
 
-	handler := createDNSHandler(nil, Options{Logger: slog.New(slog.NewJSONHandler(&buf, nil))})
+	handler := createDNSHandler(patternRules(nil), Options{Logger: slog.New(slog.NewJSONHandler(&buf, nil))})
 	handler.ipAllow = newIPAllowlist([]string{"40.89.244.232"})
 	handler.upstreams = []string{up}
 
-	msg := new(dns.Msg)
-	msg.SetQuestion(name, dns.TypeAAAA)
-	handler.handle(&mockDNSResponseWriter{responses: make([]*dns.Msg, 0)}, msg)
+	handler.handle(&mockDNSResponseWriter{}, newQuery(t, name, typeAAAA))
 
 	logged := buf.String()
 	if strings.Contains(logged, "dns.blocked") || strings.Contains(logged, `"action":"BLOCKED"`) {
@@ -298,20 +247,18 @@ func TestHandleAAAANeitherFamilyBlocks(t *testing.T) {
 	t.Parallel()
 
 	name := "evil.example."
-	up := startTestUpstream(t, map[string][]dns.RR{
-		name + "/A":    {answerA(name, "203.0.113.7", 60)},
-		name + "/AAAA": {answerAAAA(name, "2606:4700::1", 60)},
+	up := startTestUpstream(t, map[string][]dnsmessage.Resource{
+		name + "/A":    {resourceA(t, name, "203.0.113.7", 60)},
+		name + "/AAAA": {resourceAAAA(t, name, "2606:4700::1", 60)},
 	})
 
 	var buf bytes.Buffer
 
-	handler := createDNSHandler(nil, Options{Logger: slog.New(slog.NewJSONHandler(&buf, nil))})
+	handler := createDNSHandler(patternRules(nil), Options{Logger: slog.New(slog.NewJSONHandler(&buf, nil))})
 	handler.ipAllow = newIPAllowlist([]string{"40.89.244.232"})
 	handler.upstreams = []string{up}
 
-	msg := new(dns.Msg)
-	msg.SetQuestion(name, dns.TypeAAAA)
-	handler.handle(&mockDNSResponseWriter{responses: make([]*dns.Msg, 0)}, msg)
+	handler.handle(&mockDNSResponseWriter{}, newQuery(t, name, typeAAAA))
 
 	logged := buf.String()
 	if !strings.Contains(logged, "dns.blocked") {

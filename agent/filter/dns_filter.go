@@ -2,8 +2,8 @@ package filter
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -13,10 +13,8 @@ import (
 	"time"
 
 	"github.com/g0lab/g0efilter/agent/actions"
-	"github.com/g0lab/g0efilter/agent/netutil"
 	"github.com/g0lab/g0efilter/agent/policy"
 	"github.com/g0lab/g0efilter/agent/recovery"
-	"github.com/miekg/dns"
 )
 
 const (
@@ -27,18 +25,18 @@ const (
 var errDNSServerExited = errors.New("dns server exited unexpectedly")
 
 // Serve53 starts a DNS proxy server that filters requests based on an allowlist of domains.
-func Serve53(ctx context.Context, allowlist []string, opts Options) error {
+func Serve53(ctx context.Context, rules *Rules, opts Options) error {
 	if opts.ListenAddr == "" {
 		opts.ListenAddr = ":65053"
 	}
 
-	handler := createDNSHandler(NormalizePatterns(allowlist), opts)
+	handler := createDNSHandler(rules, opts)
 	udpSrv, tcpSrv := setupDNSServers(opts.ListenAddr, handler)
 
 	return runDNSServers(ctx, udpSrv, tcpSrv, handler.upstreams, opts)
 }
 
-func createDNSHandler(allowlist []string, opts Options) *dnsHandler {
+func createDNSHandler(rules *Rules, opts Options) *dnsHandler {
 	clusterUpstreams, suffixes := clusterResolvers()
 	upstreams := selectedUpstreams(opts)
 
@@ -53,7 +51,8 @@ func createDNSHandler(allowlist []string, opts Options) *dnsHandler {
 	return &dnsHandler{
 		clusterUpstreams: clusterUpstreams,
 		clusterSuffixes:  suffixes,
-		allowlist:        newMatcher(allowlist),
+		search:           clusterSearch(),
+		rules:            rules,
 		ipAllow:          newIPAllowlist(opts.AllowIPs),
 		opts:             opts,
 		upstreams:        upstreams,
@@ -62,19 +61,13 @@ func createDNSHandler(allowlist []string, opts Options) *dnsHandler {
 	}
 }
 
-func setupDNSServers(listenAddr string, handler *dnsHandler) (*dns.Server, *dns.Server) {
-	mux := dns.NewServeMux()
-	mux.HandleFunc(".", handler.handle)
-
-	udpSrv := &dns.Server{Addr: listenAddr, Net: "udp", Handler: mux}
-	tcpSrv := &dns.Server{Addr: listenAddr, Net: "tcp", Handler: mux}
-
-	return udpSrv, tcpSrv
+func setupDNSServers(listenAddr string, handler *dnsHandler) (*dnsServer, *dnsServer) {
+	return newDNSServer("udp", listenAddr, handler), newDNSServer("tcp", listenAddr, handler)
 }
 
 func runDNSServers(
 	ctx context.Context,
-	udpSrv, tcpSrv *dns.Server,
+	udpSrv, tcpSrv *dnsServer,
 	upstreams []string,
 	opts Options,
 ) error {
@@ -86,11 +79,15 @@ func runDNSServers(
 		)
 	}
 
-	servers := []*dnsServer{newDNSServer(udpSrv, "udp"), newDNSServer(tcpSrv, "tcp")}
+	servers := []*dnsServer{udpSrv, tcpSrv}
 
 	errCh := make(chan error, len(servers))
 	for _, srv := range servers {
 		srv.serve(errCh, opts)
+	}
+
+	if opts.OnListening != nil {
+		go reportListening(ctx, servers, opts.OnListening)
 	}
 
 	select {
@@ -105,58 +102,20 @@ func runDNSServers(
 	}
 }
 
-type dnsServer struct {
-	srv     *dns.Server
-	proto   string
-	started chan struct{}
-	done    chan struct{}
-}
-
-func newDNSServer(srv *dns.Server, proto string) *dnsServer {
-	server := &dnsServer{
-		srv:     srv,
-		proto:   proto,
-		started: make(chan struct{}),
-		done:    make(chan struct{}),
-	}
-
-	srv.NotifyStartedFunc = func() { close(server.started) }
-
-	return server
-}
-
-func (s *dnsServer) serve(errCh chan<- error, opts Options) {
-	go func() {
-		defer close(s.done)
-
-		err := recovery.Recovered(s.srv.ListenAndServe)
-		if err == nil {
-			err = fmt.Errorf("%w: %s", errDNSServerExited, s.proto)
-		} else if opts.Logger != nil {
-			opts.Logger.Error("dns.listen_"+s.proto+"_error", "addr", opts.ListenAddr, "err", err.Error())
+// reportListening calls listening once every server holds its socket, and not
+// at all if one exits or ctx ends first.
+func reportListening(ctx context.Context, servers []*dnsServer, listening func()) {
+	for _, srv := range servers {
+		select {
+		case <-srv.started:
+		case <-srv.done:
+			return
+		case <-ctx.Done():
+			return
 		}
-
-		errCh <- err
-	}()
-}
-
-func (s *dnsServer) stop(ctx context.Context) {
-	select {
-	case <-s.done:
-		return
-	case <-s.started:
-	case <-time.After(dnsStartWait):
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dnsShutdownTimeout)
-	defer cancel()
-
-	_ = s.srv.ShutdownContext(shutdownCtx)
-
-	select {
-	case <-s.done:
-	case <-shutdownCtx.Done():
-	}
+	listening()
 }
 
 func stopDNSServers(ctx context.Context, servers []*dnsServer) {
@@ -172,7 +131,8 @@ func stopDNSServers(ctx context.Context, servers []*dnsServer) {
 type dnsHandler struct {
 	clusterUpstreams []string
 	clusterSuffixes  []string
-	allowlist        *hostMatcher
+	search           []string // the pod's search list, outside Kubernetes empty
+	rules            *Rules
 	ipAllow          *ipAllowlist
 	opts             Options
 	upstreams        []string
@@ -220,7 +180,7 @@ func (m *ipAllowlist) len() int {
 }
 
 func (m *ipAllowlist) contains(ip net.IP) bool {
-	if ip == nil {
+	if m == nil || ip == nil {
 		return false
 	}
 
@@ -281,7 +241,7 @@ func (handler *dnsHandler) sanitizeAndLogQname(
 }
 
 // handle processes incoming DNS requests and enforces the allowlist policy.
-func (handler *dnsHandler) handle(writer dns.ResponseWriter, request *dns.Msg) {
+func (handler *dnsHandler) handle(writer dnsWriter, request *dnsQuery) {
 	defer recovery.Guard(handler.opts.Logger, "dns")
 
 	lg := handler.opts.Logger
@@ -294,20 +254,20 @@ func (handler *dnsHandler) handle(writer dns.ResponseWriter, request *dns.Msg) {
 
 	flowID := handler.emitSyntheticEvent(lg, writer, remoteAddr, remotePort)
 
-	if len(request.Question) == 0 {
-		handler.respondWithError(writer, request, dns.RcodeFormatError)
+	if request.question == nil {
+		handler.respondWithError(writer, request, rcodeRefused)
 
 		return
 	}
 
-	question := request.Question[0]
-	qname, qnameOK := handler.sanitizeAndLogQname(lg, question.Name, question.Qtype, remoteAddr, remotePort)
-	qtype := question.Qtype
+	question := request.question
+	qname, qnameOK := handler.sanitizeAndLogQname(lg, question.name, question.qtype, remoteAddr, remotePort)
+	qtype := question.qtype
 
 	// Refused in every policy mode: an invalid name passed through as "" would
 	// bypass the denylist and hardening checks under default-allow.
 	if !qnameOK {
-		handler.respondWithError(writer, request, dns.RcodeRefused)
+		handler.respondWithError(writer, request, rcodeRefused)
 
 		return
 	}
@@ -316,8 +276,9 @@ func (handler *dnsHandler) handle(writer dns.ResponseWriter, request *dns.Msg) {
 		return
 	}
 
-	enforce := (qtype == dns.TypeA || qtype == dns.TypeAAAA)
-	permitted := hostPermittedBy(qname, handler.allowlist, handler.opts)
+	enforce := (qtype == typeA || qtype == typeAAAA)
+	rules := handler.rules.load()
+	permitted := hostPermittedBy(qname, rules.allow, handler.opts)
 
 	if lg != nil {
 		lg.Debug("dns.allowlist_check", "qname", qname, "qtype", typeString(qtype), "allowed", permitted, "enforce", enforce)
@@ -328,18 +289,22 @@ func (handler *dnsHandler) handle(writer dns.ResponseWriter, request *dns.Msg) {
 	if wasAudited {
 		handler.logAuditedQuery(lg, qname, qtype, remoteAddr, remotePort, flowID)
 	} else if !permitted {
-		handler.handleNotPermitted(lg, writer, request, qname, qtype, remoteAddr, remotePort, flowID)
+		handler.handleNotPermitted(lg, writer, request, qname, qtype, remoteAddr, remotePort, flowID, rules.allow)
 
 		return
 	}
 
-	maybeLearnHostBy(qname, handler.allowlist, handler.opts)
+	maybeLearnHostBy(qname, rules.allow, handler.opts)
 
-	handler.handleAllowedRequest(lg, writer, request, qname, qtype, remoteAddr, remotePort, flowID, !wasAudited)
+	if wasAudited {
+		rules = nil
+	}
+
+	handler.handleAllowedRequest(lg, writer, request, qname, qtype, remoteAddr, remotePort, flowID, rules)
 }
 
 // parseRemoteAddr extracts the IP address and port from the remote client.
-func (handler *dnsHandler) parseRemoteAddr(writer dns.ResponseWriter) (string, int) {
+func (handler *dnsHandler) parseRemoteAddr(writer dnsWriter) (string, int) {
 	remoteAddr := ""
 	remotePort := 0
 
@@ -365,7 +330,7 @@ func (handler *dnsHandler) parseRemoteAddr(writer dns.ResponseWriter) (string, i
 // emitSyntheticEvent emits a synthetic nflog event for this DNS request and returns the flow ID.
 func (handler *dnsHandler) emitSyntheticEvent(
 	lg *slog.Logger,
-	writer dns.ResponseWriter,
+	writer dnsWriter,
 	remoteAddr string,
 	remotePort int,
 ) string {
@@ -390,11 +355,8 @@ func (handler *dnsHandler) emitSyntheticEvent(
 }
 
 // respondWithError sends a DNS error response with the specified error code.
-func (handler *dnsHandler) respondWithError(writer dns.ResponseWriter, request *dns.Msg, rcode int) {
-	message := new(dns.Msg)
-	message.SetReply(request)
-	message.Rcode = rcode
-	_ = writer.WriteMsg(message)
+func (handler *dnsHandler) respondWithError(writer dnsWriter, request *dnsQuery, rcode int) {
+	_ = writer.Reply(request.reply(rcode))
 }
 
 // rateLimited enforces the per-source query cap before any other work. It protects
@@ -402,8 +364,8 @@ func (handler *dnsHandler) respondWithError(writer dns.ResponseWriter, request *
 // the request was refused.
 func (handler *dnsHandler) rateLimited(
 	lg *slog.Logger,
-	writer dns.ResponseWriter,
-	request *dns.Msg,
+	writer dnsWriter,
+	request *dnsQuery,
 	remoteAddr string,
 	remotePort int,
 ) bool {
@@ -415,7 +377,7 @@ func (handler *dnsHandler) rateLimited(
 		lg.Warn("dns.rate_limited", "component", "dns", "source_ip", remoteAddr, "source_port", remotePort)
 	}
 
-	handler.respondWithError(writer, request, dns.RcodeRefused)
+	handler.respondWithError(writer, request, rcodeRefused)
 
 	return true
 }
@@ -425,8 +387,8 @@ func (handler *dnsHandler) rateLimited(
 // logged but the query proceeds.
 func (handler *dnsHandler) blockExfilQuery(
 	lg *slog.Logger,
-	writer dns.ResponseWriter,
-	request *dns.Msg,
+	writer dnsWriter,
+	request *dnsQuery,
 	qname string,
 	qtype uint16,
 	remoteAddr string,
@@ -459,7 +421,7 @@ func (handler *dnsHandler) blockExfilQuery(
 		return false
 	}
 
-	handler.respondWithError(writer, request, dns.RcodeRefused)
+	handler.respondWithError(writer, request, rcodeRefused)
 
 	return true
 }
@@ -468,9 +430,9 @@ func (handler *dnsHandler) blockExfilQuery(
 // response was replaced with SERVFAIL.
 func (handler *dnsHandler) blockExfilResponse(
 	lg *slog.Logger,
-	writer dns.ResponseWriter,
-	request *dns.Msg,
-	resp *dns.Msg,
+	writer dnsWriter,
+	request *dnsQuery,
+	resp *dnsReply,
 	qname string,
 	qtype uint16,
 	remoteAddr string,
@@ -503,7 +465,7 @@ func (handler *dnsHandler) blockExfilResponse(
 		return false
 	}
 
-	handler.respondWithError(writer, request, dns.RcodeServerFailure)
+	handler.respondWithError(writer, request, rcodeServerFailure)
 
 	return true
 }
@@ -523,12 +485,17 @@ func (handler *dnsHandler) dnsLogFields(
 	fields = append(fields,
 		"component", "dns",
 		"action", action,
+		"host", qname,
 		"qname", qname,
 		"qtype", typeString(qtype),
 		"source_ip", remoteAddr,
 		"source_port", remotePort,
 		"flow_id", flowID,
 	)
+
+	if handler.opts.Mode != "" {
+		fields = append(fields, "mode", handler.opts.Mode)
+	}
 
 	if action == actions.ActionBlocked {
 		fields = append(fields, actions.KeyAlert, true)
@@ -560,15 +527,22 @@ func (handler *dnsHandler) logAuditedQuery(
 // that does not apply it sinkholes. Other query types get NXDOMAIN.
 func (handler *dnsHandler) handleNotPermitted(
 	lg *slog.Logger,
-	writer dns.ResponseWriter,
-	request *dns.Msg,
+	writer dnsWriter,
+	request *dnsQuery,
 	qname string,
 	qtype uint16,
 	remoteAddr string,
 	remotePort int,
 	flowID string,
+	allow *hostMatcher,
 ) {
-	enforce := (qtype == dns.TypeA || qtype == dns.TypeAAAA)
+	if handler.expandsAnAllowedName(qname, allow) {
+		handler.respondWithError(writer, request, rcodeNameError)
+
+		return
+	}
+
+	enforce := (qtype == typeA || qtype == typeAAAA)
 	if !enforce {
 		handler.handleBlockedNonEnforcedType(lg, writer, request, qname, qtype, remoteAddr, remotePort, flowID)
 
@@ -587,8 +561,8 @@ func (handler *dnsHandler) handleNotPermitted(
 // handleBlockedEnforcedType handles blocked A/AAAA queries by responding with a sinkhole address.
 func (handler *dnsHandler) handleBlockedEnforcedType(
 	lg *slog.Logger,
-	writer dns.ResponseWriter,
-	request *dns.Msg,
+	writer dnsWriter,
+	request *dnsQuery,
 	qname string,
 	qtype uint16,
 	remoteAddr string,
@@ -601,27 +575,28 @@ func (handler *dnsHandler) handleBlockedEnforcedType(
 		lg.Warn("dns.blocked", fields...)
 	}
 
-	message := new(dns.Msg)
-	message.SetReply(request)
-	message.Answer = sinkholeAnswer(request.Question[0].Name, qtype)
+	message := request.reply(rcodeSuccess)
+	message.answers = sinkholeAnswer(request.question.wire, qtype, handler.blockedTTL())
 
-	_ = writer.WriteMsg(message)
+	_ = writer.Reply(message)
+}
+
+func (handler *dnsHandler) blockedTTL() uint32 {
+	if handler.opts.BlockedTTL == 0 {
+		return DefaultBlockedTTL
+	}
+
+	return handler.opts.BlockedTTL
 }
 
 // sinkholeAnswer builds the zero-address record (0.0.0.0 / ::) used to sinkhole
 // an A/AAAA query without leaking a real IP.
-func sinkholeAnswer(name string, qtype uint16) []dns.RR {
+func sinkholeAnswer(name []byte, qtype uint16, ttl uint32) []dnsRR {
 	switch qtype {
-	case dns.TypeA:
-		return []dns.RR{&dns.A{
-			Hdr: dns.RR_Header{Name: name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: defaultTTL},
-			A:   net.IPv4(0, 0, 0, 0),
-		}}
-	case dns.TypeAAAA:
-		return []dns.RR{&dns.AAAA{
-			Hdr:  dns.RR_Header{Name: name, Rrtype: dns.TypeAAAA, Class: dns.ClassINET, Ttl: defaultTTL},
-			AAAA: net.IPv6zero,
-		}}
+	case typeA:
+		return []dnsRR{{name: name, rdata: make([]byte, net.IPv4len), ttl: ttl, rtype: typeA, class: classINET}}
+	case typeAAAA:
+		return []dnsRR{{name: name, rdata: make([]byte, net.IPv6len), ttl: ttl, rtype: typeAAAA, class: classINET}}
 	default:
 		return nil
 	}
@@ -630,8 +605,8 @@ func sinkholeAnswer(name string, qtype uint16) []dns.RR {
 // handleBlockedNonEnforcedType handles blocked non-A/AAAA queries by responding with NXDOMAIN.
 func (handler *dnsHandler) handleBlockedNonEnforcedType(
 	lg *slog.Logger,
-	writer dns.ResponseWriter,
-	request *dns.Msg,
+	writer dnsWriter,
+	request *dnsQuery,
 	qname string,
 	qtype uint16,
 	remoteAddr string,
@@ -644,23 +619,24 @@ func (handler *dnsHandler) handleBlockedNonEnforcedType(
 		lg.Warn("dns.blocked", fields...)
 	}
 
-	handler.respondWithError(writer, request, dns.RcodeNameError)
+	handler.respondWithError(writer, request, rcodeNameError)
 }
 
-// handleAllowedRequest forwards allowed DNS queries to upstream servers and returns
-// the response. fullyPermitted is false for audited (would-be-blocked) queries: those
-// already logged their AUDIT verdict and must not enter the dns-strict resolved set.
+// handleAllowedRequest forwards an allowed query. rules is nil for an audited one,
+// which already logged AUDIT and must not enter the dns-strict resolved set.
 func (handler *dnsHandler) handleAllowedRequest(
 	lg *slog.Logger,
-	writer dns.ResponseWriter,
-	request *dns.Msg,
+	writer dnsWriter,
+	request *dnsQuery,
 	qname string,
 	qtype uint16,
 	remoteAddr string,
 	remotePort int,
 	flowID string,
-	fullyPermitted bool,
+	rules *ruleSet,
 ) {
+	fullyPermitted := rules != nil
+
 	resp, err := handler.forward(request)
 	if err != nil {
 		if lg != nil {
@@ -675,7 +651,7 @@ func (handler *dnsHandler) handleAllowedRequest(
 			)
 		}
 
-		handler.respondWithError(writer, request, dns.RcodeServerFailure)
+		handler.respondWithError(writer, request, rcodeServerFailure)
 
 		return
 	}
@@ -686,25 +662,40 @@ func (handler *dnsHandler) handleAllowedRequest(
 
 	// dns-strict: push the resolved IPs into the kernel set BEFORE the client sees
 	// the answer, so its immediate connect doesn't race the set update.
-	if fullyPermitted {
-		handler.reportResolvedIPs(lg, resp, qname)
+	if fullyPermitted && handler.opts.OnResolved != nil {
+		openings := rules.openings(qname)
+		handler.reportResolvedIPs(lg, request, resp, qname, openings)
+
+		if limit, ok := grantedTTL(openings, time.Now()); ok {
+			resp = resp.withAnswerTTLsCapped(limit)
+		}
 	}
 
 	if lg != nil && fullyPermitted {
 		fields := handler.dnsLogFields("ALLOWED", qname, qtype, remoteAddr, remotePort, flowID)
-		fields = append(fields, "rcode", rcodeString(resp.Rcode))
+		fields = append(fields, "rcode", rcodeString(resp.rcode))
 		lg.Info("dns.allowed", fields...)
 	}
 
-	_ = writer.WriteMsg(resp)
+	_ = writer.Reply(relayReply(request, resp))
+}
+
+// relayReply passes an upstream reply on whole, under the client's ID.
+func relayReply(request *dnsQuery, resp *dnsReply) *dnsResponse {
+	msg := append([]byte(nil), resp.msg...)
+	binary.BigEndian.PutUint16(msg, request.id)
+
+	return &dnsResponse{
+		question: request.question, answers: nil, relayed: msg, opt: resp.opt, id: request.id, flags: resp.flags,
+	}
 }
 
 // resolveViaIPAllowlist answers a non-allowlisted domain with only its allowlisted
 // answer IPs, or false to sinkhole. It never widens the dns-strict resolved set.
 func (handler *dnsHandler) resolveViaIPAllowlist(
 	lg *slog.Logger,
-	writer dns.ResponseWriter,
-	request *dns.Msg,
+	writer dnsWriter,
+	request *dnsQuery,
 	qname string,
 	qtype uint16,
 	remoteAddr string,
@@ -737,9 +728,8 @@ func (handler *dnsHandler) resolveViaIPAllowlist(
 		return false
 	}
 
-	reply := new(dns.Msg)
-	reply.SetReply(request)
-	reply.Answer = kept
+	reply := request.reply(rcodeSuccess)
+	reply.answers = kept
 
 	if lg != nil {
 		fields := handler.dnsLogFields("ALLOWED", qname, qtype, remoteAddr, remotePort, flowID)
@@ -747,7 +737,7 @@ func (handler *dnsHandler) resolveViaIPAllowlist(
 		lg.Info("dns.allowed", fields...)
 	}
 
-	_ = writer.WriteMsg(reply)
+	_ = writer.Reply(reply)
 
 	return true
 }
@@ -760,8 +750,12 @@ func (handler *dnsHandler) siblingResolvesToAllowlistedIP(qname string, qtype ui
 		return false
 	}
 
-	req := new(dns.Msg)
-	req.SetQuestion(dns.Fqdn(qname), sibling)
+	req := &dnsQuery{
+		question: &dnsQuestion{name: qname + ".", wire: nameWire(qname), qtype: sibling, class: classINET},
+		opt:      nil,
+		id:       0,
+		flags:    flagRD,
+	}
 
 	resp, err := handler.forward(req)
 	if err != nil || resp == nil {
@@ -773,10 +767,10 @@ func (handler *dnsHandler) siblingResolvesToAllowlistedIP(qname string, qtype ui
 
 func siblingQtype(qtype uint16) uint16 {
 	switch qtype {
-	case dns.TypeA:
-		return dns.TypeAAAA
-	case dns.TypeAAAA:
-		return dns.TypeA
+	case typeA:
+		return typeAAAA
+	case typeAAAA:
+		return typeA
 	default:
 		return 0
 	}
@@ -786,8 +780,8 @@ func siblingQtype(qtype uint16) uint16 {
 // a positive answer stops the resolver walking its search list and alerting spuriously.
 func (handler *dnsHandler) answerSinkholeSibling(
 	lg *slog.Logger,
-	writer dns.ResponseWriter,
-	request *dns.Msg,
+	writer dnsWriter,
+	request *dnsQuery,
 	qname string,
 	qtype uint16,
 	remoteAddr string,
@@ -800,30 +794,23 @@ func (handler *dnsHandler) answerSinkholeSibling(
 		lg.Info("dns.allowed", fields...)
 	}
 
-	message := new(dns.Msg)
-	message.SetReply(request)
-	message.Answer = sinkholeAnswer(request.Question[0].Name, qtype)
+	message := request.reply(rcodeSuccess)
+	message.answers = sinkholeAnswer(request.question.wire, qtype, handler.blockedTTL())
 
-	_ = writer.WriteMsg(message)
+	_ = writer.Reply(message)
 }
 
 // filterToAllowlistedIPs keeps only allowlisted A/AAAA records, preserving the CNAME
 // chain resolvers need. Returns nil when none are, so the caller sinkholes.
-func (handler *dnsHandler) filterToAllowlistedIPs(resp *dns.Msg) []dns.RR {
-	var addrs, cnames []dns.RR
+func (handler *dnsHandler) filterToAllowlistedIPs(resp *dnsReply) []dnsRR {
+	var addrs, cnames []dnsRR
 
-	for _, rr := range resp.Answer {
-		switch rec := rr.(type) {
-		case *dns.A:
-			if handler.ipAllow.contains(rec.A) {
-				addrs = append(addrs, rr)
-			}
-		case *dns.AAAA:
-			if handler.ipAllow.contains(rec.AAAA) {
-				addrs = append(addrs, rr)
-			}
-		case *dns.CNAME:
-			cnames = append(cnames, rr)
+	for _, record := range resp.records {
+		switch {
+		case record.ip == nil:
+			cnames = append(cnames, record.rr)
+		case handler.ipAllow.contains(record.ip):
+			addrs = append(addrs, record.rr)
 		}
 	}
 
@@ -834,13 +821,23 @@ func (handler *dnsHandler) filterToAllowlistedIPs(resp *dns.Msg) []dns.RR {
 	return append(cnames, addrs...)
 }
 
-// reportResolvedIPs hands the answer's A/AAAA addresses to the OnResolved hook.
-func (handler *dnsHandler) reportResolvedIPs(lg *slog.Logger, resp *dns.Msg, qname string) {
+// reportResolvedIPs hands the addresses dns-strict may open to the OnResolved hook,
+// once for each opening the rules that allowed qname give it.
+func (handler *dnsHandler) reportResolvedIPs(
+	lg *slog.Logger, request *dnsQuery, resp *dnsReply, qname string, openings []opening,
+) {
 	if handler.opts.OnResolved == nil || resp == nil {
 		return
 	}
 
-	ips, ttl := extractAnswerIPs(resp)
+	ips, ttl, refused := strictAnswerIPs(request, resp, handler.ipAllow)
+
+	if lg != nil {
+		for _, r := range refused {
+			lg.Warn("dns.resolved_ip_refused", "component", "dns", "qname", qname, "ip", r.ip, "reason", r.reason)
+		}
+	}
+
 	if len(ips) == 0 {
 		return
 	}
@@ -849,93 +846,9 @@ func (handler *dnsHandler) reportResolvedIPs(lg *slog.Logger, resp *dns.Msg, qna
 		lg.Debug("dns.resolved_ips", "qname", qname, "ips", ips, "ttl", ttl)
 	}
 
-	handler.opts.OnResolved(ips, ttl, constraintsFor(qname, handler.opts.DomainRules))
-}
-
-// extractAnswerIPs collects the A/AAAA addresses in a DNS answer (CNAME-chased
-// records included, since they appear in the same answer section) and the minimum
-// TTL across them.
-func extractAnswerIPs(resp *dns.Msg) ([]string, uint32) {
-	var (
-		ips     []string
-		minTTL  uint32
-		haveTTL bool
-	)
-
-	for _, rr := range resp.Answer {
-		var ip net.IP
-
-		switch record := rr.(type) {
-		case *dns.A:
-			ip = record.A
-		case *dns.AAAA:
-			ip = record.AAAA
-		default:
-			continue
-		}
-
-		if ip == nil {
-			continue
-		}
-
-		ips = append(ips, ip.String())
-
-		ttl := rr.Header().Ttl
-		if !haveTTL || ttl < minTTL {
-			minTTL = ttl
-			haveTTL = true
-		}
+	for _, o := range openings {
+		handler.opts.OnResolved(ips, ttl, o.rules, o.until)
 	}
-
-	return ips, minTTL
-}
-
-// forward sends a DNS request to upstream servers, trying UDP first then TCP if truncated.
-func (handler *dnsHandler) forward(request *dns.Msg) (*dns.Msg, error) {
-	udpClient := &dns.Client{
-		Net:     "udp",
-		Timeout: handler.timeout,
-		Dialer:  netutil.MarkedDNSDialer(handler.timeout), // SO_MARK bypasses nft REDIRECT
-	}
-	tcpClient := &dns.Client{
-		Net:     "tcp",
-		Timeout: handler.timeout,
-		Dialer:  handler.markedDialer(),
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), handler.timeout)
-	defer cancel()
-
-	for _, up := range handler.upstreamsFor(request) {
-		// UDP attempt
-		in, _, err := udpClient.ExchangeContext(ctx, request, up)
-		if err != nil || in == nil {
-			// Retry once on a fresh source port: a concurrent forward may hold the rotated one.
-			udpClient.Dialer = netutil.MarkedDNSDialer(handler.timeout)
-
-			in, _, err = udpClient.ExchangeContext(ctx, request, up)
-			if err != nil || in == nil {
-				continue // try next upstream
-			}
-		}
-
-		if !in.Truncated {
-			return in, nil
-		}
-
-		// Response truncated, retry via TCP
-		if handler.opts.Logger != nil {
-			handler.opts.Logger.Debug("dns.upstream_truncated", "upstream", up, "retrying_tcp", true)
-		}
-
-		inTCP, _, err2 := tcpClient.ExchangeContext(ctx, request, up)
-		if err2 == nil && inTCP != nil {
-			return inTCP, nil
-		}
-		// try next upstream on TCP fail
-	}
-
-	return nil, os.ErrDeadlineExceeded
 }
 
 // markedDialer bypasses the local redirect rules for upstream DNS traffic.
@@ -976,46 +889,4 @@ func defaultUpstreamsFromEnv() []string {
 	}
 
 	return discoveredUpstreams()
-}
-
-// typeString returns a human-readable string for a DNS query type.
-func typeString(dnsType uint16) string {
-	switch dnsType {
-	case dns.TypeA:
-		return "A"
-	case dns.TypeAAAA:
-		return "AAAA"
-	case dns.TypeCNAME:
-		return "CNAME"
-	case dns.TypeMX:
-		return "MX"
-	case dns.TypeTXT:
-		return "TXT"
-	case dns.TypeNS:
-		return "NS"
-	case dns.TypeSRV:
-		return "SRV"
-	default:
-		return "TYPE" + dns.TypeToString[dnsType]
-	}
-}
-
-// rcodeString returns a human-readable string for a DNS response code.
-func rcodeString(rc int) string {
-	switch rc {
-	case dns.RcodeSuccess:
-		return "NOERROR"
-	case dns.RcodeFormatError:
-		return "FORMERR"
-	case dns.RcodeServerFailure:
-		return "SERVFAIL"
-	case dns.RcodeNameError:
-		return "NXDOMAIN"
-	case dns.RcodeNotImplemented:
-		return "NOTIMP"
-	case dns.RcodeRefused:
-		return "REFUSED"
-	default:
-		return "RCODE" + dns.RcodeToString[rc]
-	}
 }

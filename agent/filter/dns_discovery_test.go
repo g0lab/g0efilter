@@ -2,11 +2,11 @@
 package filter
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
-
-	"github.com/miekg/dns"
 )
 
 // A host stub resolver would forward DNS into the pod's own empty namespace, breaking every lookup.
@@ -40,7 +40,7 @@ func TestLoopbackNameserversAreNotUsedAsUpstreams(t *testing.T) {
 func TestResolverAddressesKeepOnlyRoutableServersAndCarryThePort(t *testing.T) {
 	t.Parallel()
 
-	cfg := &dns.ClientConfig{Servers: []string{"127.0.0.53", "10.96.0.10", "fd00::10"}, Port: "53"}
+	cfg := &resolvConf{Servers: []string{"127.0.0.53", "10.96.0.10", "fd00::10"}, Search: nil, Port: "53"}
 
 	got := resolverAddresses(cfg)
 	want := []string{"10.96.0.10:53", "[fd00::10]:53"}
@@ -53,7 +53,7 @@ func TestResolverAddressesKeepOnlyRoutableServersAndCarryThePort(t *testing.T) {
 func TestResolverAddressesAreEmptyWhenEveryNameserverIsLoopback(t *testing.T) {
 	t.Parallel()
 
-	cfg := &dns.ClientConfig{Servers: []string{"127.0.0.53"}, Port: "53"}
+	cfg := &resolvConf{Servers: []string{"127.0.0.53"}, Search: nil, Port: "53"}
 
 	if got := resolverAddresses(cfg); len(got) != 0 {
 		t.Errorf("resolverAddresses() = %v, want empty so the caller can fall back", got)
@@ -125,9 +125,7 @@ func TestClusterNamesResolveThroughTheClusterResolver(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			request := new(dns.Msg).SetQuestion(tc.qname, dns.TypeA)
-
-			got := discoveryHandler().upstreamsFor(request)
+			got := discoveryHandler().upstreamsFor(newQuery(t, tc.qname, typeA))
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("upstreamsFor(%q) = %v, want %v", tc.qname, got, tc.want)
 			}
@@ -141,26 +139,61 @@ func TestUpstreamsForFallsBackWhenThereIsNoClusterResolver(t *testing.T) {
 	handler := discoveryHandler()
 	handler.clusterUpstreams = nil
 
-	request := new(dns.Msg).SetQuestion("api.tenant-a.svc.cluster.local.", dns.TypeA)
-
-	got := handler.upstreamsFor(request)
+	got := handler.upstreamsFor(newQuery(t, "api.tenant-a.svc.cluster.local.", typeA))
 	if !reflect.DeepEqual(got, []string{"1.1.1.1:53"}) {
 		t.Errorf("upstreamsFor() = %v, want the configured upstreams", got)
 	}
 }
 
-// Splitting on the question only makes sense for a single-question message.
-func TestUpstreamsForIgnoresMultiQuestionMessages(t *testing.T) {
+// Splitting on the question only makes sense for a query that has one.
+func TestUpstreamsForIgnoresAQueryWithNoQuestion(t *testing.T) {
 	t.Parallel()
 
-	request := new(dns.Msg).SetQuestion("api.tenant-a.svc.cluster.local.", dns.TypeA)
-	request.Question = append(request.Question, dns.Question{
-		Name: "other.cluster.local.", Qtype: dns.TypeA, Qclass: dns.ClassINET,
-	})
-
-	got := discoveryHandler().upstreamsFor(request)
+	got := discoveryHandler().upstreamsFor(&dnsQuery{question: nil, opt: nil, id: 1, flags: 0})
 	if !reflect.DeepEqual(got, []string{"1.1.1.1:53"}) {
 		t.Errorf("upstreamsFor() = %v, want the configured upstreams", got)
+	}
+}
+
+// resolv.conf reads as miekg/dns read it: nameservers in order, and the last
+// domain or search line wins.
+func TestResolvConfReadsNameserversAndTheLastSearchLine(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "resolv.conf")
+
+	err := os.WriteFile(path, []byte(`# made-up pod resolver
+nameserver 10.96.0.10
+nameserver
+search tenant-a.svc.cluster.local svc.cluster.local cluster.local
+options ndots:5
+nameserver fd00::10 # trailing comment
+domain example.internal
+`), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cfg, err := readResolvConf(path)
+	if err != nil {
+		t.Fatalf("readResolvConf: %v", err)
+	}
+
+	if want := []string{"10.96.0.10", "fd00::10"}; !reflect.DeepEqual(cfg.Servers, want) {
+		t.Errorf("servers = %v, want %v", cfg.Servers, want)
+	}
+
+	if want := []string{"example.internal"}; !reflect.DeepEqual(cfg.Search, want) {
+		t.Errorf("search = %v, want %v", cfg.Search, want)
+	}
+
+	if cfg.Port != "53" {
+		t.Errorf("port = %q, want 53", cfg.Port)
+	}
+
+	_, err = readResolvConf(filepath.Join(t.TempDir(), "missing"))
+	if err == nil {
+		t.Error("a missing resolv.conf must be an error, so discovery falls back")
 	}
 }
 
@@ -173,5 +206,31 @@ func TestDiscoveryIsSkippedOutsideKubernetes(t *testing.T) {
 
 	if got := discoveredUpstreams(); !reflect.DeepEqual(got, []string{dockerEmbeddedResolver}) {
 		t.Errorf("discoveredUpstreams() = %v, want the Docker embedded resolver", got)
+	}
+}
+
+// A pod tries a short name under each search domain first; only an expansion of a
+// name the policy allows, as it is or under another search domain, gets NXDOMAIN.
+func TestOnlyASearchExpansionOfAnAllowedNameIsAnsweredNXDOMAIN(t *testing.T) {
+	t.Parallel()
+
+	handler := &dnsHandler{search: []string{"web.svc.cluster.local", "svc.cluster.local", "cluster.local"}}
+	allow := patternRules([]string{"probe.example.com", "api.other.svc.cluster.local"}).load().allow
+
+	for qname, want := range map[string]bool{
+		"probe.example.com.web.svc.cluster.local":  true,
+		"PROBE.example.com.cluster.local":          true,
+		"api.other.web.svc.cluster.local":          true,
+		"denied.example.com.web.svc.cluster.local": false,
+		"probe.example.com":                        false,
+		"web.svc.cluster.local":                    false,
+	} {
+		if got := handler.expandsAnAllowedName(qname, allow); got != want {
+			t.Errorf("expandsAnAllowedName(%q) = %t, want %t", qname, got, want)
+		}
+	}
+
+	if (&dnsHandler{}).expandsAnAllowedName("probe.example.com.cluster.local", allow) {
+		t.Error("with no search list nothing is an expansion")
 	}
 }
