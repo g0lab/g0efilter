@@ -20,7 +20,11 @@ workload and applies IP and domain rules without decrypting TLS traffic.
 - Choose HTTPS inspection, DNS filtering, or strict DNS filtering.
 - Start with either a default-deny allowlist or a default-allow denylist.
 - Test and build policies with audit and learning modes.
-- Reload policies without restarting the container.
+- Reload policies without restarting the container; allowlist changes apply
+  without restarting the filter.
+- Allow a host for a set time with [grants](docs/policy.md#grants) that lapse on
+  their own, and let agents ask for them: an [approval service](docs/grants.md)
+  notifies a person, who approves one host for a few minutes.
 - Send alerts to chat, push, email or
   [webhook services](docs/configuration.md#notifications).
 - Export filter decisions as
@@ -62,11 +66,24 @@ services:
     security_opt:
       - no-new-privileges
     read_only: true
+    # Checked every second until healthy, which g0efilter reports once its
+    # rules are in place.
+    healthcheck:
+      start_period: 30s
+      start_interval: 1s
 
   example-container:
     image: docker.io/alpine/curl:latest
     command: sh -c "sleep infinity"
     network_mode: "service:g0efilter"
+    # Must not run before the rules do.
+    depends_on:
+      g0efilter:
+        condition: service_healthy
+    # Shares g0efilter's network, so it must not keep NET_RAW or NET_ADMIN,
+    # which could bypass the filter.
+    cap_drop:
+      - ALL
 ```
 
 Start the services:
@@ -149,7 +166,9 @@ kubectl label namespace <namespace> g0efilter.g0lab.com/inject=enabled
 
 Pods also need to match an `EgressPolicy`; the namespace label alone does not
 trigger injection. See the [policy example](docs/kubernetes.md#writing-a-policy),
-and start with `enforcement: audit` to see what it would deny.
+and start with `enforcement: audit` to see what it would deny. Pod authors can
+opt out unless the namespace has
+[mandatory filtering](docs/kubernetes.md#mandatory-filtering).
 
 Admission waits for the controller to render the current policy. Where a
 `ClusterEgressPolicy` selects the namespace it also waits for the rendered
@@ -208,12 +227,13 @@ the job report, and security limits.
 
 - [Filter modes](docs/modes.md)
 - [Policy](docs/policy.md)
+- [Egress grant requests](docs/grants.md)
 - [Kubernetes](docs/kubernetes.md)
 - [Configuration and environment variables](docs/configuration.md)
 - [GitHub Actions](docs/github-actions.md)
 - [Upgrading](docs/upgrading.md)
 - [Verifying releases](docs/verifying.md)
-- [Contributing](CONTRIBUTING.md)
+- [Contributing](CONTRIBUTING.md), including [how to release](CONTRIBUTING.md#releasing)
 
 ## Verify releases
 

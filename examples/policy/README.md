@@ -21,5 +21,13 @@ domains:
 `*` can cross dots. Use a regular expression when a match must stay within one
 domain label.
 
-See the main [policy guide](../../docs/policy.md) for denylist, learning, and
-audit modes.
+A grant allows one exact host until a set time, then lapses on its own:
+
+```yaml
+grants:
+  - entry: 'api.example.com'
+    expires: '2026-12-01T06:00:00Z'
+```
+
+See the main [policy guide](../../docs/policy.md) for grants, denylist, learning,
+and audit modes.

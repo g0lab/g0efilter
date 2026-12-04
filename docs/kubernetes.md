@@ -12,14 +12,22 @@ injection adds a controller and webhook. Filtering still runs inside each pod.
 - g0efilter v0.8.0 or later. Earlier images start as root and drop privileges, so
   they need `SETUID`, `SETGID` and `CHOWN`, and they fail against the
   `runAsNonRoot: true` the packaging here sets.
-- Kubernetes 1.29 or later. Native sidecars use `restartPolicy: Always` and are
-  stable in Kubernetes 1.33 and later.
+- Kubernetes 1.29 or later, and 1.30 for [mandatory filtering](#mandatory-filtering).
+  Native sidecars use `restartPolicy: Always` and are stable in Kubernetes 1.33
+  and later.
 - Linux 5.6 or later on the nodes, for the nftables sets every ruleset declares.
 - A namespace that permits `NET_ADMIN`, which means Pod Security `privileged`.
   See [privileges](configuration.md#privileges) for why, and why the sidecar is
   still unprivileged in every other respect.
 - A policy ConfigMap in each workload namespace for render-time integrations.
   The controller creates policy ConfigMaps for admission injection.
+- No `NET_RAW` or `NET_ADMIN` in the pod's other containers. They share the
+  sidecar's network namespace: `NET_RAW` lets a container forge the DNS replies
+  `dns-strict` trusts and set the socket mark the agent's own traffic uses to pass
+  the filter, and `NET_ADMIN` rewrites the rules. Container runtimes grant
+  `NET_RAW` by default. The webhook removes both (see
+  [injection rules](#injection-rules)); with the render-time integrations, give
+  every container `capabilities.drop: ['ALL']`, as the examples do.
 
 ## Choose an integration
 
@@ -194,11 +202,19 @@ A working example is in [examples/helm/demo](../examples/helm/demo).
 
 ### Helm post-renderer
 
-For a chart you do not control, inject at render time instead of editing it:
+For a chart you do not control, inject at render time instead of editing it. Helm 3
+takes the script as a post-renderer:
 
 ```sh
 helm install app oci://example.com/app \
   --post-renderer deploy/helm/post-renderer.sh
+```
+
+Helm 4's `--post-renderer` takes only the name of a post-renderer plugin, so with
+Helm 4 render the chart and pipe it through the script instead:
+
+```sh
+helm template app oci://example.com/app | deploy/helm/post-renderer.sh | kubectl apply -f -
 ```
 
 Outside this repository, point the script at a pinned component:
@@ -236,6 +252,7 @@ For Kustomize, apply CRDs before the webhook overlay:
 ```sh
 kubectl apply --server-side -f deploy/crds/
 kubectl apply -k deploy/webhook            # or deploy/webhook-cert-manager
+kubectl apply -k deploy/mandatory          # optional: mandatory filtering
 ```
 
 Key chart values:
@@ -248,6 +265,8 @@ Key chart values:
 | `webhook.certificate.source` | `self-signed` | `cert-manager` hands issuing and rotation to cert-manager instead. Needs cainjector. |
 | `networkPolicy.enabled` | `false` | Restrict webhook ingress to `networkPolicy.apiServerCIDRs`. Requires cluster-specific API-server source CIDRs. |
 | `sidecar.image` | the release default | The image the webhook injects. |
+| `mandatory.enabled` | `false` | Install the [mandatory filtering](#mandatory-filtering) admission policy. Needs Kubernetes 1.30 or later. |
+| `mandatory.allowedImages` | the released repositories | Repositories the sidecar image may come from in mandatory namespaces. |
 | `replicaCount` | `2` | Leader election keeps one replica reconciling; both serve admission. |
 | `metrics.service.enabled` | `false` | Also `metrics.serviceMonitor.enabled` for Prometheus Operator. |
 
@@ -380,7 +399,7 @@ denied verdict is blocked or only logged.
 | `ports.http`, `ports.https`, `ports.dns` | `HTTP_PORT`, `HTTPS_PORT`, `DNS_PORT` | For a workload that already binds 65080, 65443 or 65053. |
 | `connections.max` | `MAX_CONNECTIONS` | `0` is unlimited. |
 | `connections.maxLifetime` | `CONN_MAX_LIFETIME_MS` | A duration. One absolute deadline, not an idle timeout. |
-| `nflog.bufSize`, `nflog.qthresh` | `NFLOG_BUFSIZE`, `NFLOG_QTHRESH` | Raise only if the logs report dropped netfilter messages. |
+| `nflog.bufSize`, `nflog.qthresh` | `NFLOG_BUFSIZE`, `NFLOG_QTHRESH` | Raise only if the logs report `nflog.dropped`. |
 | `runAsUser`, `runAsGroup` | - | Default 65532. Must not be 0. |
 | `resources` | - | Requests and limits. |
 | `extraEnv` | - | For agent options this API does not model yet. |
@@ -505,15 +524,83 @@ equivalent cluster-specific policy when using that installation path.
 - Set the pod annotation or label `g0efilter.g0lab.com/inject: "false"` to opt
   out. The webhook also skips host-network pods and pods that already contain a
   `g0efilter` container.
+- These skips are for trusted pod authors. Where every pod must be filtered, use
+  [mandatory filtering](#mandatory-filtering), which refuses them instead.
 - Admission rejects a pod selected by two policies because each policy has its
   own ConfigMap. Set the pod annotation
   `g0efilter.g0lab.com/policy: <name>` to choose one.
+- The webhook adds `NET_RAW` and `NET_ADMIN` to `capabilities.drop` of every
+  container and init container it filters, unless the container already drops
+  `ALL`. It refuses a pod whose containers are privileged or add `NET_RAW`,
+  `NET_ADMIN` or `ALL`: no drop contains those, so the filter could be bypassed.
+- In a pod that shares one process namespace (`shareProcessNamespace: true`) or
+  the host's (`hostPID: true`), it also refuses a container that adds
+  `SYS_PTRACE`: it could trace the agent and act with its `NET_ADMIN`.
+- `kubectl debug` on a filtered pod gets the same treatment: the debug container
+  loses both capabilities, and the `netadmin` and `sysadmin` profiles and
+  `--target=g0efilter` are refused, as is the `general` profile in a pod that
+  shares its processes. Debug the sidecar through its logs and
+  `/app/g0efilter caps` instead.
 
 > [!WARNING]
-> The default `failurePolicy: Fail` stops pod creation in opted-in namespaces
-> when the controller is unreachable. It does not admit an unfiltered pod.
+> The default `failurePolicy: Fail` stops pod creation and `kubectl debug` in
+> opted-in namespaces when the controller is unreachable. It does not admit an
+> unfiltered pod.
 > The chart excludes its release namespace and `kube-system`. Use `Ignore` only
 > if pod availability matters more than fail-closed admission.
+
+#### Mandatory filtering
+
+By default the webhook trusts pod authors: they can opt out, bring their own
+`g0efilter` container or go unselected. Where every pod must be filtered, label
+the namespace `g0efilter.g0lab.com/mandatory=true` and install the admission
+policy (Kubernetes 1.30 or later):
+
+```sh
+helm upgrade g0efilter oci://ghcr.io/g0lab/helm/g0efilter-controller \
+  --namespace g0efilter-system --reuse-values --set mandatory.enabled=true
+# or, with the Kustomize overlays:
+kubectl apply -k deploy/mandatory
+
+kubectl label namespace <ns> g0efilter.g0lab.com/inject=enabled g0efilter.g0lab.com/mandatory=true
+```
+
+In such a namespace:
+
+- The webhook refuses a pod it would otherwise skip: opted out, already holding a
+  `g0efilter` container, on the host network, or selected by no `EgressPolicy`.
+  Render-time sidecars are refused too: only the injected one is trusted.
+- A `ValidatingAdmissionPolicy` checks the final pod, after every mutating
+  webhook. It refuses a pod unless:
+  - its first init container is the `g0efilter` sidecar, from
+    `mandatory.allowedImages`, in `block` enforcement and adding only
+    `NET_ADMIN`, and its policy volume comes from a ConfigMap the controller names;
+  - every other container, init and debug containers included, drops `NET_RAW`
+    and `NET_ADMIN` (or `ALL`), is not privileged and adds only capabilities the
+    Pod Security `baseline` profile allows, so never `SYS_PTRACE`;
+  - it uses neither the host's network, process or IPC namespace nor a
+    `hostPath` volume, carries no opt-out, and its namespace also has the
+    webhook's label;
+  - no debug container targets the sidecar.
+- On a running pod it refuses a sidecar image outside the list, and debug
+  containers as above: use `kubectl debug --profile=baseline` or
+  `--profile=restricted`, since `general` adds `SYS_PTRACE`.
+- The chart refuses `mandatory.enabled` without the webhook or with
+  `webhook.failurePolicy: Ignore`: an unreachable webhook would then admit a
+  pod's own sidecar. Keep `failurePolicy: Fail` in the Kustomize overlay too.
+
+It relies on whoever can:
+
+- label namespaces, edit the webhook configuration or the policy, or run
+  another mutating webhook (cluster administrators);
+- write an `EgressPolicy` in the namespace, which decides what the sidecar
+  allows. `mandatory.allowedImages` bounds the image a policy can set, which
+  gets `NET_ADMIN`;
+- push to an allowed image repository.
+
+It does not apply Pod Security `baseline` in full: seccomp, AppArmor, SELinux,
+`procMount` and sysctls are left to your own policy. Pods admitted before the
+label stay as they are; restart them to have them checked.
 
 ### Denial visibility
 
@@ -765,8 +852,10 @@ Check a pod's privileges directly:
 kubectl -n <ns> exec <pod> -c g0efilter -- /app/g0efilter caps
 ```
 
-It checks capabilities and nftables netlink access. The image has no shell; use
-`kubectl debug` with a tools image to inspect the pod's ruleset.
+It checks capabilities and nftables netlink access. The image has no shell, and
+reading the ruleset needs `NET_ADMIN`, which the webhook refuses to debug
+containers in a filtered pod. Inspect it from the node instead, for example with
+`nsenter` into the pod's network namespace.
 
 ### A pod is running but unfiltered
 
@@ -785,3 +874,8 @@ kubectl -n <ns> get pod <pod> -o jsonpath='{.spec.initContainers[*].name}'
   namespace rather than relaxing a shared one.
 - The Kustomize, Helm and post-renderer integrations only cover rendered pod
   templates. Use the webhook for pods created dynamically by operators or users.
+- They also cannot change the workload's own containers, so they cannot remove
+  `NET_RAW` and `NET_ADMIN` from them. Drop them in your manifests, or use the
+  webhook, which does it for you.
+- A namespace with [mandatory filtering](#mandatory-filtering) admits only the
+  webhook's sidecar, so the render-time integrations cannot be used there.

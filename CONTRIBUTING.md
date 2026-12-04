@@ -28,9 +28,14 @@ fix(scope): short description
 Explain what changed, why, and which checks you ran. Note any skipped or failed
 checks.
 
+CI runs the Go suite on every pull request and every push to `main`. The costly
+E2E and Action suites run on a pull request only when it touches their paths
+(`.github/scripts/suite-relevant.sh`), and never again on the push to `main`;
+the release pull request runs them all.
+
 ## Validation
 
-The agent, controller, and test suites have separate Go modules. The committed
+The agent, controller, grants service, and test suites have separate Go modules. The committed
 `go.work` joins them for local development, while the canonical scripts test each
 module independently.
 
@@ -43,8 +48,9 @@ scripts/test-action.sh   # GitHub Action scripts and tests
 
 `scripts/test-go.sh` runs the controller's envtest suite and installs its test
 assets with the module's pinned `setup-envtest` tool. It requires
-`golangci-lint`; workflow and chart linting also use `actionlint` and `ct` when
-installed and report a skip otherwise. To run only the controller suite:
+`golangci-lint` and `jq`; workflow and chart linting also use `actionlint` and `helm` when
+installed and report a skip otherwise. `scripts/install-tools.sh` installs the pinned
+golangci-lint, cosign and Helm the workflows use. To run only the controller suite:
 
 ```sh
 KUBEBUILDER_ASSETS="$(GOWORK=off go -C controller tool setup-envtest use -p path)" \
@@ -101,6 +107,29 @@ unnecessary one-line comments.
 
 After changing `controller/api/`, run `scripts/gen-controller.sh` and commit the
 generated deepcopy methods, CRDs, controller RBAC, and Helm CRD templates.
+
+## Releasing
+
+1. Run the **Prepare Release** workflow (blank for the next patch). It opens a pull
+   request that runs `scripts/set-version.sh`. That changes `VERSION`, so the
+   pull request runs every suite, not only those its paths touch. Merge it once
+   they pass; if GitHub says the branch is out of date, update it first.
+2. Run **Tag Release** with that version. It tags the latest `main` as `vX.Y.Z`
+   only if that is exactly the tree the release pull request's checks passed on.
+   If something merged in between, it refuses: run **CI (Go)**, **Tests** and
+   **Action Tests** on `main` by hand, then rerun Tag Release once they pass.
+3. The tag starts **Release** (`release.yaml`). `release-build.yaml` builds, signs
+   and attests everything into a draft release, with the images pushed only under
+   `vX.Y.Z`. Once
+   `scripts/release.sh verify` passes, it publishes the draft, moves the images'
+   `vMAJOR` and `latest` tags, updates the Helm index on `gh-pages`, and moves the
+   `vMAJOR` git tag.
+
+If a job fails, nothing users follow has moved: the release is still a draft and
+the images exist only under `vX.Y.Z`. Fix the cause and re-run the failed jobs; the
+draft step refreshes the existing draft rather than adding another. To abandon the
+release, delete the draft (`gh release delete vX.Y.Z`) and cut the next patch.
+Never move or reuse a `vX.Y.Z` tag.
 
 ## Security
 

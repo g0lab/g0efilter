@@ -18,11 +18,20 @@ services:
     restart: always
     env_file:
       - .env
+    # Checked every second until healthy, which g0efilter reports once its
+    # rules are in place; the image's own interval applies after that.
+    healthcheck:
+      start_period: 30s
+      start_interval: 1s
 
   example-container:
     image: docker.io/alpine/curl:latest
     command: 'sh -c "sleep infinity"'
     network_mode: 'service:g0efilter'
+    # Shares g0efilter's network, so it must not run before the rules do.
+    depends_on:
+      g0efilter:
+        condition: service_healthy
     cap_drop:
       - ALL
     security_opt:
