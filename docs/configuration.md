@@ -6,6 +6,8 @@
 | --- | --- | --- |
 | `FILTER_MODE` | `https`, `dns`, or `dns-strict` | `https` |
 | `POLICY_PATH` | Policy file. If unset, also checks `/app/policy/policy.yaml`. Never auto-created | `/app/policy.yaml` |
+| `GRANTS_PATH` | Optional [grants file](policy.md#grants-file), written by an approval relay and read every second. Must differ from `POLICY_PATH` | unset |
+| `HEALTH_SOCKET_PATH` | Optional absolute path where g0efilter also serves its health snapshot as a Unix socket, for an [approval relay](grants.md#relay). Put it in a directory only g0efilter and the relay mount. The probes keep using the abstract socket | unset |
 | `DEFAULT_ACTION` | `deny` (allowlist) or `allow` (denylist). Policy file `default_action` wins when set | `deny` |
 | `ENFORCE` | `block` or `audit` (dry-run: log would-be blocks, allow traffic) | `block` |
 | `LEARNING_MODE` | `true` to observe without blocking and auto-append seen domains/IPs to the policy | `false` |
@@ -21,9 +23,10 @@
 | `DNS_HARDENING` | Anti-exfil checks in the DNS proxy: qname/label length caps, NULL and bulky-TXT answer rejection, per-source rate limiting | `true` |
 | `DNS_RATE_QPS` | Sustained queries/sec. Redirected workloads share one budget | `50` |
 | `DNS_RATE_BURST` | Hardening rate limiter: burst allowance per source | `100` |
+| `DNS_BLOCKED_TTL` | TTL in seconds (1-86400) of the sinkhole answer to a refused lookup. Lower it so a client retries soon after a domain is allowed | `60` |
 | `LOG_LEVEL` | TRACE, DEBUG, INFO, WARN, ERROR | `INFO` |
 | `LOG_FILE` | Optional path for a persistent log file, written instead of stdout. Rotates at 100 MB, keeping three backups (`.1` newest) | unset |
-| `DECISION_LOG_FILE` | Optional JSON Lines file containing `ALLOWED`, `BLOCKED`, and `AUDIT` decisions. Rotates like `LOG_FILE` | unset |
+| `DECISION_LOG_FILE` | Optional JSON Lines file containing `ALLOWED`, `BLOCKED`, `AUDIT` and `POLICY` [decision records](policy.md#decision-records). Rotates like `LOG_FILE` | unset |
 | `BRIDGE_INTERFACES` | Comma-separated bridge names or patterns whose forwarded egress is filtered, for example `docker0,br-*`. Traffic that stays on a listed bridge is not filtered | unset |
 | `HOSTNAME` | Identifies this instance in logs, alerts and exported decisions | unset |
 | `TENANT_ID` | Optional tenant identifier added to netfilter log events | unset |
@@ -56,14 +59,24 @@ the allowlist/denylist variables, `DEFAULT_ACTION`, and `LEARNING_MODE`.
 
 ### Notifications
 
-`NOTIFICATION_URLS` takes whitespace-separated
-[shoutrrr](https://shoutrrr.nickfedor.com/) service URLs. Every service receives
+`NOTIFICATION_URLS` takes whitespace-separated service URLs in
+[shoutrrr's format](https://shoutrrr.nickfedor.com/). Every service receives
 each alert. A failure in one service does not stop the others.
 
-To keep the image small, only these shoutrrr services are built in:
-`discord`, `generic` (webhooks), `gotify`, `ntfy`, `pushover`, `slack`, `smtp`,
-`teams` and `telegram`. Use `generic` to reach anything else that accepts a
-webhook.
+These services are built in: `discord`, `generic` (webhooks), `gotify`, `ntfy`,
+`pushover`, `slack`, `smtp`, `teams` and `telegram`. Use `generic` to reach
+anything else that accepts a webhook. Each takes shoutrrr's options, except:
+
+- `skiptlsverify`, under any spelling: the URLs carry tokens, so certificates are
+  always verified.
+- OAuth2 token refresh for `smtp` (`clientid`, `clientsecret`, `refreshtoken`,
+  `tokenurl`, `scopes`). `auth=OAuth2` with a current access token as the
+  password still works.
+- Named templates for `generic`; `template=json` works.
+
+A `teams` URL without its `host`, a `gotify` priority outside -2 to 10, or a
+`discord` color above `0xFFFFFF` is refused at start rather than failing each
+send.
 
 A bad notification URL never stops the agent. Each URL with another scheme, or
 one that fails to parse, is logged as `notification.target_invalid` and skipped;
@@ -83,7 +96,10 @@ These URLs embed a token, so keep them in a secret store rather than in a
 manifest.
 
 Notification traffic, including `smtp`, and its hostname lookup bypass the
-filter, so the policy does not need to allow it.
+filter, so the policy does not need to allow it. For the same reason, a service
+that answers with a redirect is not followed: the send fails. Alerts go out from
+a bounded queue; in a burst, those past it are dropped and logged as
+`notification.dropped`.
 
 `NOTIFICATION_IGNORE_DOMAINS` is a comma-separated list of blocks that should
 not alert. The block is still enforced and logged.

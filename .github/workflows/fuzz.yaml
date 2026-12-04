@@ -21,6 +21,7 @@ on:
       - 'agent/filter/**'
       - 'agent/policy/**'
       - 'controller/internal/render/**'
+      - 'grants/**'
       - 'scripts/test-fuzz.sh'
       - '.github/workflows/fuzz.yaml'
 
@@ -57,6 +58,7 @@ jobs:
           cache-dependency-path: |
             agent/go.sum
             controller/go.sum
+            grants/go.sum
 
       # The corpus Go grows during a run lives in the build cache, so restoring it
       # carries progress between nightly runs instead of restarting from the seeds.

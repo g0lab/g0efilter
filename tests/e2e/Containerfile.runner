@@ -1,0 +1,5 @@
+# The suite's toolchain for scripts/test-e2e.sh: Go as Containerfile.agent pins it, and
+# the CLIs the harness runs, from the base's signed Alpine packages.
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280
+
+RUN apk add --no-cache docker-cli docker-cli-compose docker-cli-buildx kubectl helm

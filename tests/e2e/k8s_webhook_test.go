@@ -2,8 +2,10 @@ package e2e_test
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/g0lab/g0efilter/tests/e2e/internal/harness"
 )
@@ -165,6 +167,108 @@ spec:
 	if strings.TrimSpace(names) != "" {
 		t.Errorf("an opted-out pod was injected with %q", names)
 	}
+}
+
+// bypassCapabilities are CAP_NET_ADMIN (12) and CAP_NET_RAW (13) as bits of the
+// /proc/self/status capability masks.
+const bypassCapabilities = 1<<12 | 1<<13
+
+// assertNoBypassCapabilities reads the container's own effective and bounding sets:
+// the kernel's view, whatever the runtime made of the pod spec.
+func assertNoBypassCapabilities(t *testing.T, cluster *harness.K3sCluster, pod, container string) {
+	t.Helper()
+
+	status, ok := cluster.Exec(t, webhookNamespace, pod, container, "cat", "/proc/self/status")
+	if !ok {
+		t.Fatalf("read %s's capabilities: %s", container, status)
+	}
+
+	for _, field := range []string{"CapEff", "CapBnd"} {
+		mask, found := capabilityMask(status, field)
+		if !found {
+			t.Fatalf("%s has no %s line:\n%s", container, field, status)
+		}
+
+		if mask&bypassCapabilities != 0 {
+			t.Errorf("%s's %s is %#x, which keeps NET_ADMIN or NET_RAW", container, field, mask)
+		}
+	}
+}
+
+func capabilityMask(status, field string) (uint64, bool) {
+	for line := range strings.SplitSeq(status, "\n") {
+		value, found := strings.CutPrefix(line, field+":")
+		if !found {
+			continue
+		}
+
+		mask, err := strconv.ParseUint(strings.TrimSpace(value), 16, 64)
+
+		return mask, err == nil
+	}
+
+	return 0, false
+}
+
+// The application container shares the sidecar's network namespace, so with
+// NET_RAW it could forge DNS replies or set the bypass mark.
+func webhookStripsBypassCapabilities(t *testing.T, cluster *harness.K3sCluster, pod string) {
+	t.Helper()
+
+	assertNoBypassCapabilities(t, cluster, pod, "app")
+}
+
+func webhookRefusesAContainerThatAddsNetRaw(t *testing.T, cluster *harness.K3sCluster) {
+	t.Helper()
+
+	out, err := cluster.TryApplyManifest(t, fmt.Sprintf(`
+apiVersion: v1
+kind: Pod
+metadata:
+  name: raw-sockets
+  namespace: %s
+  labels:
+    app: web
+spec:
+  containers:
+    - name: app
+      image: docker.io/alpine/curl:latest
+      command: ['sleep', '120']
+      securityContext:
+        capabilities:
+          add: ['NET_RAW']
+`, webhookNamespace))
+	if err == nil {
+		t.Fatalf("a pod adding NET_RAW was admitted: %s", out)
+	}
+
+	if !strings.Contains(out, "cannot filter this pod") {
+		t.Errorf("the refusal does not say why: %s", out)
+	}
+}
+
+// kubectl debug joins the pod's network namespace, so its container is hardened
+// like the rest, and the netadmin profile, which hands the capabilities back, is refused.
+func webhookHardensDebugContainers(t *testing.T, cluster *harness.K3sCluster, pod string) {
+	t.Helper()
+
+	out, err := cluster.TryKubectl("debug", "-n", webhookNamespace, pod, "--profile=netadmin",
+		"--image=docker.io/alpine/curl:latest", "-c", "netadmin", "--", "sleep", "300")
+	if err == nil {
+		t.Errorf("a netadmin debug container was admitted: %s", out)
+	}
+
+	cluster.Kubectl(t, "debug", "-n", webhookNamespace, pod, "--profile=general",
+		"--image=docker.io/alpine/curl:latest", "-c", "debugger", "--", "sleep", "300")
+
+	harness.Eventually(t, 2*time.Minute, time.Second, func() (bool, string) {
+		started := cluster.Get(t, webhookNamespace, "pod", pod,
+			`{.status.ephemeralContainerStatuses[?(@.name=="debugger")].state.running.startedAt}`)
+
+		return strings.TrimSpace(started) != "", "the debug container is not running yet"
+	})
+
+	assertNoBypassCapabilities(t, cluster, pod, "debugger")
 }
 
 // The controller issues its own certificate and publishes the CA; without both, the

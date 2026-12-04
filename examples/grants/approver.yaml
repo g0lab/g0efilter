@@ -1,0 +1,18 @@
+# The approval service for compose.yaml. See docs/grants.md for every setting.
+publicUrl: https://approver.grants.internal:8443
+tls:
+  certFile: /etc/g0efilter-grants/public/tls.pem
+  keyFile: /etc/g0efilter-grants/keys/tls.key
+signingKeyFile: /etc/g0efilter-grants/keys/signing.pem
+tokenPublicKeyFile: /etc/g0efilter-grants/keys/token.pub
+stateFile: /var/lib/g0efilter-grants/state.json
+adminSocket: /run/g0efilter-grants/admin.sock
+defaults:
+  maxMinutes: 15
+  choices: [1, 5, 15]
+  ports: ['tcp/443']
+never: [pastebin.com]
+workloads:
+  - name: demo-agent
+    issuer: self
+    subject: demo-agent

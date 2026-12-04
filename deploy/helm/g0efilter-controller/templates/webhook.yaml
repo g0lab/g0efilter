@@ -70,6 +70,12 @@ webhooks:
         apiVersions: ['v1']
         resources: ['pods']
         scope: Namespaced
+      # kubectl debug adds containers to a running pod, inside its network namespace.
+      - operations: ['UPDATE']
+        apiGroups: ['']
+        apiVersions: ['v1']
+        resources: ['pods/ephemeralcontainers']
+        scope: Namespaced
     failurePolicy: {{ .Values.webhook.failurePolicy }}
     timeoutSeconds: {{ .Values.webhook.timeoutSeconds }}
     namespaceSelector:

@@ -47,6 +47,15 @@ Check what a policy would have blocked, then switch enforcement to block:
   kubectl -n <namespace> logs <pod> -c g0efilter | grep audit
 {{- end }}
 
+{{ if .Values.mandatory.enabled -}}
+Mandatory filtering is installed. In a namespace that must filter every pod, add:
+
+  kubectl label namespace <namespace> {{ .Values.webhook.namespaceLabel }}={{ .Values.webhook.namespaceLabelValue }} g0efilter.g0lab.com/mandatory=true
+
+Pods there are refused unless the webhook injected the sidecar, in block
+enforcement, and no other container can bypass it.
+{{- end }}
+
 {{ if and .Values.webhook.enabled (eq .Values.webhook.certificate.source "cert-manager") -}}
 cert-manager issues the serving certificate. Confirm it was issued:
 

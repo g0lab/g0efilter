@@ -59,6 +59,10 @@ linters:
               desc: 'Use math/rand/v2 instead'
     goconst:
       ignore-tests: true
+    gomoddirectives:
+      # grants/ reaches the agent's grant rules through a local replace, so the two
+      # modules never disagree on what a grant may name.
+      replace-local: true
     gomodguard_v2:
       local-replace-directives: true
     govet:
@@ -85,8 +89,6 @@ linters:
         - error
         - empty
         - stdlib
-        - github.com/google/gopacket.Packet
-        - github.com/nicholas-fedor/shoutrrr/pkg/types.Service
     misspell:
       locale: US
     perfsprint:

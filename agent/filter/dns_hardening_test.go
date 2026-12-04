@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/miekg/dns"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func TestCheckExfilQuery(t *testing.T) {
@@ -19,20 +19,20 @@ func TestCheckExfilQuery(t *testing.T) {
 		qtype uint16
 		want  string
 	}{
-		{"normal name passes", "github.com", dns.TypeA, ""},
-		{"long-ish legit name passes", "gitea-pull-through-cache.abc123.r2.cloudflarestorage.com", dns.TypeA, ""},
-		{"dkim-style name passes", "selector1._domainkey.example.com", dns.TypeTXT, ""},
-		{"null query refused", "example.com", dns.TypeNULL, "null-query"},
+		{"normal name passes", "github.com", typeA, ""},
+		{"long-ish legit name passes", "gitea-pull-through-cache.abc123.r2.cloudflarestorage.com", typeA, ""},
+		{"dkim-style name passes", "selector1._domainkey.example.com", typeTXT, ""},
+		{"null query refused", "example.com", typeNULL, "null-query"},
 		{
 			"exfil-length label refused",
 			strings.Repeat("a", 60) + ".tunnel.example.com",
-			dns.TypeA,
+			typeA,
 			"label-too-long",
 		},
 		{
 			"very long qname refused",
 			strings.Repeat("abcd456789.", 21) + "example.com", // 242 chars total
-			dns.TypeA,
+			typeA,
 			"qname-too-long",
 		},
 	}
@@ -55,45 +55,46 @@ func TestCheckExfilResponse(t *testing.T) {
 		t.Errorf("nil response = %q, want empty", got)
 	}
 
-	// Normal answer passes
-	normal := new(dns.Msg)
-	normal.Answer = []dns.RR{answerA("github.com.", "140.82.112.3", 60)}
+	query := newQuery(t, "t.example.com.", typeTXT)
 
+	normal := parsedReply(t, query, resourceA(t, "github.com.", "140.82.112.3", 60))
 	if got := checkExfilResponse(normal); got != "" {
 		t.Errorf("normal answer = %q, want empty", got)
 	}
 
-	// NULL record rejected
-	withNull := new(dns.Msg)
-	withNull.Answer = []dns.RR{&dns.NULL{
-		Hdr:  dns.RR_Header{Name: "x.example.com.", Rrtype: dns.TypeNULL, Class: dns.ClassINET, Ttl: 60, Rdlength: 0},
-		Data: "payload",
-	}}
-
+	withNull := parsedReply(t, query, resourceNULL(t, "x.example.com.", []byte("payload")))
 	if got := checkExfilResponse(withNull); got != "null-record" {
 		t.Errorf("NULL answer = %q, want null-record", got)
 	}
 
-	// Bulky TXT payload rejected; small TXT passes
-	smallTXT := new(dns.Msg)
-	smallTXT.Answer = []dns.RR{txtRecord("v=spf1 include:_spf.example.com ~all")}
-
+	smallTXT := parsedReply(t, query, resourceTXT(t, "t.example.com.", 60, "v=spf1 include:_spf.example.com ~all"))
 	if got := checkExfilResponse(smallTXT); got != "" {
 		t.Errorf("small TXT = %q, want empty", got)
 	}
 
-	bigTXT := new(dns.Msg)
-	bigTXT.Answer = []dns.RR{txtRecord(strings.Repeat("x", 600)), txtRecord(strings.Repeat("y", 600))}
+	x, y := strings.Repeat("x", 200), strings.Repeat("y", 200)
 
+	bigTXT := parsedReply(t, query,
+		resourceTXT(t, "t.example.com.", 60, x, x, x), resourceTXT(t, "t.example.com.", 60, y, y, y))
 	if got := checkExfilResponse(bigTXT); got != "txt-payload-too-large" {
-		t.Errorf("bulky TXT = %q, want txt-payload-too-large", got)
+		t.Errorf("1200 printable TXT octets = %q, want txt-payload-too-large", got)
 	}
-}
 
-func txtRecord(payload string) *dns.TXT {
-	return &dns.TXT{
-		Hdr: dns.RR_Header{Name: "t.example.com.", Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60, Rdlength: 0},
-		Txt: []string{payload},
+	// Unprintable octets count as miekg/dns's \DDD escapes did, four apiece.
+	zeros, ones := strings.Repeat("\x00", 200), strings.Repeat("\x01", 200)
+
+	binaryTXT := parsedReply(t, query, resourceTXT(t, "t.example.com.", 60, zeros, ones))
+	if got := checkExfilResponse(binaryTXT); got != "txt-payload-too-large" {
+		t.Errorf("400 binary TXT octets = %q, want txt-payload-too-large", got)
+	}
+
+	answers := make([]dnsmessage.Resource, 0, 300)
+	for i := range 300 {
+		answers = append(answers, resourceA(t, "a"+strconv.Itoa(i)+".example.com.", "192.0.2.1", 60))
+	}
+
+	if got := checkExfilResponse(parsedReply(t, query, answers...)); got != "response-too-large" {
+		t.Errorf("300 A records = %q, want response-too-large", got)
 	}
 }
 
@@ -188,39 +189,27 @@ func TestBlockExfilQueryModes(t *testing.T) {
 
 	// Enforcing: violation answered with REFUSED
 	h := &dnsHandler{opts: Options{DNSHardening: true}}
-	w := &captureWriter{}
+	w := &mockDNSResponseWriter{}
+	query := newQuery(t, longLabel+".", typeA)
 
-	if !h.blockExfilQuery(nil, w, new(dns.Msg), longLabel, dns.TypeA, "1.2.3.4", 1234, "") {
+	if !h.blockExfilQuery(nil, w, query, longLabel, typeA, "1.2.3.4", 1234, "") {
 		t.Error("hardening violation must block when enforcing")
 	}
 
-	if w.msg == nil || w.msg.Rcode != dns.RcodeRefused {
+	if len(w.responses) != 1 || w.firstReply(t).RCode != dnsmessage.RCodeRefused {
 		t.Error("expected REFUSED response")
 	}
 
 	// Audit mode: logged only, query proceeds
 	hAudit := &dnsHandler{opts: Options{DNSHardening: true, AuditMode: true}}
 
-	if hAudit.blockExfilQuery(nil, &captureWriter{}, new(dns.Msg), longLabel, dns.TypeA, "1.2.3.4", 1234, "") {
+	if hAudit.blockExfilQuery(nil, &mockDNSResponseWriter{}, query, longLabel, typeA, "1.2.3.4", 1234, "") {
 		t.Error("audit mode must not block hardening violations")
 	}
 
 	// Hardening off: no checks
 	hOff := &dnsHandler{opts: Options{}}
-	if hOff.blockExfilQuery(nil, &captureWriter{}, new(dns.Msg), longLabel, dns.TypeA, "1.2.3.4", 1234, "") {
+	if hOff.blockExfilQuery(nil, &mockDNSResponseWriter{}, query, longLabel, typeA, "1.2.3.4", 1234, "") {
 		t.Error("disabled hardening must not block")
 	}
-}
-
-// captureWriter records the response message written by the handler.
-type captureWriter struct {
-	dns.ResponseWriter
-
-	msg *dns.Msg
-}
-
-func (w *captureWriter) WriteMsg(m *dns.Msg) error {
-	w.msg = m
-
-	return nil
 }

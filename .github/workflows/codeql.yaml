@@ -75,7 +75,7 @@ jobs:
         if: matrix.build-mode == 'manual'
         run: |
           go clean -cache
-          for module in agent controller; do
+          for module in agent controller grants; do
             (cd "$module" && go build -v ./...)
           done
 

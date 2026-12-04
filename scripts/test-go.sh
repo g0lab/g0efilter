@@ -5,7 +5,8 @@
 # checks the generated controller output and for reachable known vulnerabilities,
 # and lints as CI does. Keep this a superset of the per-module steps in
 # .github/workflows/ci-go.yaml.
-# Requires the Go toolchain and golangci-lint; chart linting also needs ct.
+# Requires the Go toolchain and golangci-lint; chart linting also needs helm
+# (scripts/install-tools.sh helm).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -30,7 +31,7 @@ if [[ "$RUN_LINT" == true ]]; then
   golangci-lint config verify
 fi
 
-for module in agent tests; do
+for module in agent grants tests; do
   echo ">>> $module module"
   GOWORK=off go -C "$module" mod tidy
   git diff --exit-code -- "$module/go.mod" "$module/go.sum"
@@ -70,7 +71,7 @@ git diff --exit-code -- deploy/crds controller/api deploy/controller \
 # Shipped modules only. The weekly scheduled CI run catches vulnerabilities published
 # between changes.
 echo ">>> known vulnerabilities"
-for module in agent controller; do
+for module in agent controller grants; do
   scripts/govulncheck.sh -C "$module" ./...
 done
 
@@ -84,12 +85,13 @@ else
 fi
 
 echo ">>> chart lint"
-if command -v ct > /dev/null 2>&1; then
-  if ct list-changed --config .github/chart-testing.yaml | grep -q .; then
-    ct lint --config .github/chart-testing.yaml
-  else
-    echo "no chart changes"
-  fi
+if command -v helm > /dev/null 2>&1; then
+  for chart in deploy/helm/*/; do
+    helm lint --strict "$chart"
+  done
+elif [[ -n "${CI:-}" ]]; then
+  echo "helm is required in CI: run scripts/install-tools.sh helm" >&2
+  exit 1
 else
-  echo "SKIPPED: ct is not installed, so changed charts are only linted in CI"
+  echo "SKIPPED: helm is not installed (scripts/install-tools.sh helm)"
 fi

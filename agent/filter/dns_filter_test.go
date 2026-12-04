@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/miekg/dns"
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // Test constants.
@@ -35,7 +35,7 @@ func TestServe53(t *testing.T) {
 	defer cancel()
 
 	// Test that Serve53 can start (will likely timeout in test environment)
-	err := Serve53(ctx, allowedDomains, options)
+	err := Serve53(ctx, patternRules(allowedDomains), options)
 	// In test environment, we expect this to timeout or fail to bind
 	// We're mainly testing that the function doesn't panic
 	if err != nil {
@@ -54,16 +54,16 @@ func TestCreateDNSHandler(t *testing.T) {
 		Logger:      logger,
 	}
 
-	handler := createDNSHandler(allowedDomains, options)
+	handler := createDNSHandler(patternRules(allowedDomains), options)
 
 	// Verify the matcher honors the expected domains
 	for _, host := range []string{"example.com", "mail.google.com"} {
-		if !handler.allowlist.allows(host) {
+		if !handler.rules.load().allow.allows(host) {
 			t.Errorf("Expected allowlist to match %q", host)
 		}
 	}
 
-	if handler.allowlist.allows("not-allowed.example.org") {
+	if handler.rules.load().allow.allows("not-allowed.example.org") {
 		t.Error("allowlist matched a host it should not")
 	}
 
@@ -71,14 +71,8 @@ func TestCreateDNSHandler(t *testing.T) {
 	t.Run("handle DNS query", func(t *testing.T) {
 		t.Parallel()
 
-		// Create a mock DNS query
-		msg := &dns.Msg{}
-		msg.SetQuestion(dns.Fqdn("example.com"), dns.TypeA)
-
-		// Create a mock response writer
-		mockWriter := &mockDNSResponseWriter{
-			responses: make([]*dns.Msg, 0),
-		}
+		msg := newQuery(t, "example.com.", typeA)
+		mockWriter := &mockDNSResponseWriter{}
 
 		// Test the handler
 		handler.handle(mockWriter, msg)
@@ -100,7 +94,7 @@ func TestSetupDNSServers(t *testing.T) {
 		Logger:      logger,
 	}
 
-	handler := createDNSHandler(allowedDomains, options)
+	handler := createDNSHandler(patternRules(allowedDomains), options)
 
 	// Test server setup
 	udpServer, tcpServer := setupDNSServers(options.ListenAddr, handler)
@@ -117,12 +111,12 @@ func TestSetupDNSServers(t *testing.T) {
 		return
 	}
 
-	if udpServer.Net != "udp" {
-		t.Errorf("Expected UDP server, got %s", udpServer.Net)
+	if udpServer.proto != "udp" {
+		t.Errorf("Expected UDP server, got %s", udpServer.proto)
 	}
 
-	if tcpServer.Net != "tcp" {
-		t.Errorf("Expected TCP server, got %s", tcpServer.Net)
+	if tcpServer.proto != "tcp" {
+		t.Errorf("Expected TCP server, got %s", tcpServer.proto)
 	}
 }
 
@@ -258,26 +252,24 @@ func TestHandlerRespondWithError(t *testing.T) {
 
 	handler := &dnsHandler{}
 
-	// Test respondWithError function
-	request := &dns.Msg{}
-	request.SetQuestion("example.com.", dns.TypeA)
-	request.Id = 12345
+	request := newQuery(t, "example.com.", typeA)
+	request.id = 12345
 
-	mockWriter := &mockDNSResponseWriter{responses: make([]*dns.Msg, 0)}
+	mockWriter := &mockDNSResponseWriter{}
 
-	handler.respondWithError(mockWriter, request, dns.RcodeNameError)
+	handler.respondWithError(mockWriter, request, rcodeNameError)
 
 	if len(mockWriter.responses) != 1 {
 		t.Fatalf("Expected 1 response, got %d", len(mockWriter.responses))
 	}
 
-	response := mockWriter.responses[0]
-	if response.Rcode != dns.RcodeNameError {
-		t.Errorf("Expected NXDOMAIN (%d), got rcode %d", dns.RcodeNameError, response.Rcode)
+	response := mockWriter.firstReply(t)
+	if response.RCode != dnsmessage.RCodeNameError {
+		t.Errorf("Expected NXDOMAIN, got rcode %v", response.RCode)
 	}
 
-	if response.Id != request.Id {
-		t.Errorf("Expected response ID %d, got %d", request.Id, response.Id)
+	if response.ID != request.id {
+		t.Errorf("Expected response ID %d, got %d", request.id, response.ID)
 	}
 
 	if !response.Response {
@@ -301,12 +293,12 @@ func TestDNSServerSetup(t *testing.T) {
 		t.Error("Expected non-nil TCP server")
 	}
 
-	if udpServer != nil && udpServer.Net != "udp" {
-		t.Errorf("Expected UDP server, got %s", udpServer.Net)
+	if udpServer != nil && udpServer.proto != "udp" {
+		t.Errorf("Expected UDP server, got %s", udpServer.proto)
 	}
 
-	if tcpServer != nil && tcpServer.Net != "tcp" {
-		t.Errorf("Expected TCP server, got %s", tcpServer.Net)
+	if tcpServer != nil && tcpServer.proto != "tcp" {
+		t.Errorf("Expected TCP server, got %s", tcpServer.proto)
 	}
 }
 
@@ -317,13 +309,15 @@ func TestTypeString(t *testing.T) {
 		qtype    uint16
 		expected string
 	}{
-		{dns.TypeA, "A"},
-		{dns.TypeAAAA, "AAAA"},
-		{dns.TypeMX, "MX"},
-		{dns.TypeCNAME, "CNAME"},
-		{dns.TypeTXT, "TXT"},
-		{dns.TypeNS, "NS"},
-		{dns.TypeSRV, "SRV"},
+		{typeA, "A"},
+		{typeAAAA, "AAAA"},
+		{typeMX, "MX"},
+		{typeCNAME, "CNAME"},
+		{typeTXT, "TXT"},
+		{typeNS, "NS"},
+		{typeSRV, "SRV"},
+		{65, "TYPEHTTPS"},
+		{999, "TYPE"},
 	}
 
 	for _, tt := range tests {
@@ -355,12 +349,13 @@ func TestRcodeString(t *testing.T) {
 		rcode    int
 		expected string
 	}{
-		{dns.RcodeSuccess, "NOERROR"},
-		{dns.RcodeFormatError, "FORMERR"},
-		{dns.RcodeServerFailure, "SERVFAIL"},
-		{dns.RcodeNameError, "NXDOMAIN"},
-		{dns.RcodeNotImplemented, "NOTIMP"},
-		{dns.RcodeRefused, "REFUSED"},
+		{rcodeSuccess, "NOERROR"},
+		{rcodeFormatError, "FORMERR"},
+		{rcodeServerFailure, "SERVFAIL"},
+		{rcodeNameError, "NXDOMAIN"},
+		{rcodeNotImplemented, "NOTIMP"},
+		{rcodeRefused, "REFUSED"},
+		{16, "RCODEBADSIG"},
 	}
 
 	for _, tt := range tests {
@@ -385,55 +380,6 @@ func TestRcodeString(t *testing.T) {
 	})
 }
 
-// Mock DNS response writer for testing.
-type mockDNSResponseWriter struct {
-	responses  []*dns.Msg
-	localAddr  net.Addr
-	remoteAddr net.Addr
-}
-
-func (m *mockDNSResponseWriter) LocalAddr() net.Addr {
-	if m.localAddr != nil {
-		return m.localAddr
-	}
-
-	addr, _ := net.ResolveUDPAddr("udp", "127.0.0.1:53")
-
-	return addr
-}
-
-func (m *mockDNSResponseWriter) RemoteAddr() net.Addr {
-	if m.remoteAddr != nil {
-		return m.remoteAddr
-	}
-
-	addr, _ := net.ResolveUDPAddr("udp", "192.168.1.1:12345")
-
-	return addr
-}
-
-func (m *mockDNSResponseWriter) WriteMsg(msg *dns.Msg) error {
-	m.responses = append(m.responses, msg)
-
-	return nil
-}
-
-func (m *mockDNSResponseWriter) Write(b []byte) (int, error) {
-	return len(b), nil
-}
-
-func (m *mockDNSResponseWriter) Close() error {
-	return nil
-}
-
-func (m *mockDNSResponseWriter) TsigStatus() error {
-	return nil
-}
-
-func (m *mockDNSResponseWriter) TsigTimersOnly(bool) {}
-
-func (m *mockDNSResponseWriter) Hijack() {}
-
 // Test functions with 0% coverage from dns_filter.go.
 func TestBlockedEnforcedType(t *testing.T) {
 	t.Parallel()
@@ -446,15 +392,15 @@ func TestBlockedEnforcedType(t *testing.T) {
 		Logger:      logger,
 	}
 
-	handler := createDNSHandler(allowedDomains, options)
+	handler := createDNSHandler(patternRules(allowedDomains), options)
 
 	tests := []struct {
 		name     string
 		qtype    uint16
 		expected string
 	}{
-		{"A record", dns.TypeA, "blocked A query should return 0.0.0.0"},
-		{"AAAA record", dns.TypeAAAA, "blocked AAAA query should return ::"},
+		{"A record", typeA, "blocked A query should return 0.0.0.0"},
+		{"AAAA record", typeAAAA, "blocked AAAA query should return ::"},
 	}
 
 	for _, tt := range tests {
@@ -469,13 +415,8 @@ func testBlockedEnforcedTypeCase(
 	t *testing.T, handler *dnsHandler, logger *slog.Logger, qtype uint16, name, expected string,
 ) {
 	t.Helper()
-	// Create DNS request
-	msg := &dns.Msg{}
-	msg.SetQuestion(dns.Fqdn("blocked.com"), qtype)
-
-	mockWriter := &mockDNSResponseWriter{
-		responses: make([]*dns.Msg, 0),
-	}
+	msg := newQuery(t, "blocked.com.", qtype)
+	mockWriter := &mockDNSResponseWriter{}
 
 	// Test handleBlockedEnforcedType
 	handler.handleBlockedEnforcedType(
@@ -501,18 +442,22 @@ func validateBlockedEnforcedResponse(
 		t.Fatalf("Expected 1 response, got %d", len(mockWriter.responses))
 	}
 
-	response := mockWriter.responses[0]
+	response := mockWriter.firstReply(t)
 
 	t.Logf("Test case %s: %s", name, expected)
 
-	switch qtype {
-	case dns.TypeA:
-		if len(response.Answer) == 0 {
-			t.Error("Expected A record in response")
+	if len(response.Answers) != 1 || uint16(response.Answers[0].Header.Type) != qtype {
+		t.Fatalf("Expected one sinkhole answer of type %d, got %v", qtype, response.Answers)
+	}
+
+	switch body := response.Answers[0].Body.(type) {
+	case *dnsmessage.AResource:
+		if body.A != [4]byte{} {
+			t.Errorf("A sinkhole = %v, want 0.0.0.0", body.A)
 		}
-	case dns.TypeAAAA:
-		if len(response.Answer) == 0 {
-			t.Error("Expected AAAA record in response")
+	case *dnsmessage.AAAAResource:
+		if body.AAAA != [16]byte{} {
+			t.Errorf("AAAA sinkhole = %v, want ::", body.AAAA)
 		}
 	}
 }
@@ -528,23 +473,17 @@ func TestBlockedNonEnforcedType(t *testing.T) {
 		Logger:      logger,
 	}
 
-	handler := createDNSHandler(allowedDomains, options)
+	handler := createDNSHandler(patternRules(allowedDomains), options)
 
-	// Create DNS request
-	msg := &dns.Msg{}
-	msg.SetQuestion(dns.Fqdn("blocked.com"), dns.TypeA)
+	msg := newQuery(t, "blocked.com.", typeA)
+	mockWriter := &mockDNSResponseWriter{}
 
-	mockWriter := &mockDNSResponseWriter{
-		responses: make([]*dns.Msg, 0),
-	}
-
-	// Test handleBlockedNonEnforcedType
 	handler.handleBlockedNonEnforcedType(
 		logger,
 		mockWriter,
 		msg,
 		"blocked.com",
-		dns.TypeA,
+		typeA,
 		"192.168.1.1",
 		12345,
 		"test-flow-id",
@@ -554,9 +493,8 @@ func TestBlockedNonEnforcedType(t *testing.T) {
 		t.Fatalf("Expected 1 response, got %d", len(mockWriter.responses))
 	}
 
-	response := mockWriter.responses[0]
-	if response.Rcode != dns.RcodeNameError {
-		t.Errorf("Expected NXDOMAIN, got rcode %d", response.Rcode)
+	if response := mockWriter.firstReply(t); response.RCode != dnsmessage.RCodeNameError {
+		t.Errorf("Expected NXDOMAIN, got rcode %v", response.RCode)
 	}
 }
 
@@ -568,13 +506,9 @@ func TestDNSServerServeAndStop(t *testing.T) {
 			t.Parallel()
 
 			opts := Options{Logger: slog.New(slog.DiscardHandler)}
-			handler := createDNSHandler([]string{"example.com"}, opts)
+			handler := createDNSHandler(patternRules([]string{"example.com"}), opts)
 
-			srv := newDNSServer(&dns.Server{
-				Addr:    "127.0.0.1:0",
-				Net:     proto,
-				Handler: dns.HandlerFunc(handler.handle),
-			}, proto)
+			srv := newDNSServer(proto, "127.0.0.1:0", handler)
 
 			errCh := make(chan error, 1)
 			srv.serve(errCh, opts)
@@ -609,27 +543,21 @@ func TestHandleAllowedRequest(t *testing.T) {
 		Logger:      logger,
 	}
 
-	handler := createDNSHandler(allowedDomains, options)
+	handler := createDNSHandler(patternRules(allowedDomains), options)
 
-	// Create DNS request
-	msg := &dns.Msg{}
-	msg.SetQuestion(dns.Fqdn("example.com"), dns.TypeA)
+	msg := newQuery(t, "example.com.", typeA)
+	mockWriter := &mockDNSResponseWriter{}
 
-	mockWriter := &mockDNSResponseWriter{
-		responses: make([]*dns.Msg, 0),
-	}
-
-	// Test handleAllowedRequest
 	handler.handleAllowedRequest(
 		logger,
 		mockWriter,
 		msg,
 		"example.com",
-		dns.TypeA,
+		typeA,
 		"192.168.1.1",
 		12345,
 		"test-flow-id",
-		true,
+		handler.rules.load(),
 	)
 
 	// Should have attempted to forward the request
@@ -648,10 +576,9 @@ func TestEmitSyntheticEvent(t *testing.T) {
 		Logger:      logger,
 	}
 
-	handler := createDNSHandler(allowedDomains, options)
+	handler := createDNSHandler(patternRules(allowedDomains), options)
 
 	mockWriter := &mockDNSResponseWriter{
-		responses:  make([]*dns.Msg, 0),
 		localAddr:  &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 53},
 		remoteAddr: &net.UDPAddr{IP: net.IPv4(192, 168, 1, 1), Port: 12345},
 	}
@@ -674,10 +601,9 @@ func TestDNSForward(t *testing.T) {
 		Logger:      logger,
 	}
 
-	handler := createDNSHandler(allowedDomains, options)
+	handler := createDNSHandler(patternRules(allowedDomains), options)
 
-	msg := &dns.Msg{}
-	msg.SetQuestion(dns.Fqdn("example.com"), dns.TypeA)
+	msg := newQuery(t, "example.com.", typeA)
 
 	// This will likely fail due to no real upstream, but should not panic
 	_, err := handler.forward(msg)
@@ -698,7 +624,7 @@ func TestMarkedDialer(t *testing.T) {
 		Logger:      logger,
 	}
 
-	handler := createDNSHandler(allowedDomains, options)
+	handler := createDNSHandler(patternRules(allowedDomains), options)
 
 	dialer := handler.markedDialer()
 	if dialer == nil {
@@ -719,20 +645,17 @@ func TestHandleRefusesInvalidQname(t *testing.T) {
 
 	// Under default-allow an invalid qname must be refused, not treated as an
 	// empty host that would sail past the denylist and hardening checks.
-	handler := createDNSHandler(nil, Options{DefaultAllow: true, DNSHardening: true})
+	handler := createDNSHandler(patternRules(nil), Options{DefaultAllow: true, DNSHardening: true})
 
-	msg := &dns.Msg{}
-	msg.SetQuestion("bad name.example.com.", dns.TypeA)
-
-	mockWriter := &mockDNSResponseWriter{responses: make([]*dns.Msg, 0)}
-	handler.handle(mockWriter, msg)
+	mockWriter := &mockDNSResponseWriter{}
+	handler.handle(mockWriter, newQuery(t, "bad name.example.com.", typeA))
 
 	if len(mockWriter.responses) != 1 {
 		t.Fatalf("expected one response, got %d", len(mockWriter.responses))
 	}
 
-	if rcode := mockWriter.responses[0].Rcode; rcode != dns.RcodeRefused {
-		t.Errorf("Rcode = %d, want REFUSED (%d)", rcode, dns.RcodeRefused)
+	if rcode := mockWriter.firstReply(t).RCode; rcode != dnsmessage.RCodeRefused {
+		t.Errorf("Rcode = %v, want REFUSED", rcode)
 	}
 }
 
@@ -741,11 +664,9 @@ func TestDNSBlockedLogsAtWarn(t *testing.T) {
 
 	var buf bytes.Buffer
 
-	handler := createDNSHandler(nil, Options{Logger: slog.New(slog.NewJSONHandler(&buf, nil))})
+	handler := createDNSHandler(patternRules(nil), Options{Logger: slog.New(slog.NewJSONHandler(&buf, nil))})
 
-	msg := &dns.Msg{}
-	msg.SetQuestion("blocked.example.com.", dns.TypeA)
-	handler.handle(&mockDNSResponseWriter{responses: make([]*dns.Msg, 0)}, msg)
+	handler.handle(&mockDNSResponseWriter{}, newQuery(t, "blocked.example.com.", typeA))
 
 	logged := buf.String()
 	if !strings.Contains(logged, "dns.blocked") {
@@ -756,5 +677,43 @@ func TestDNSBlockedLogsAtWarn(t *testing.T) {
 		if strings.Contains(line, "dns.blocked") && !strings.Contains(line, `"level":"WARN"`) {
 			t.Errorf("dns.blocked must log at WARN, got: %s", line)
 		}
+	}
+}
+
+func TestARefusedLookupIsCachedForTheBlockedTTL(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		configured uint32
+		want       uint32
+	}{
+		"unset keeps the default": {0, DefaultBlockedTTL},
+		"a short TTL for retries": {2, 2},
+	}
+
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			handler := createDNSHandler(patternRules(nil), Options{BlockedTTL: tc.configured})
+
+			for _, qtype := range []uint16{typeA, typeAAAA} {
+				w := &mockDNSResponseWriter{}
+				handler.handle(w, newQuery(t, "blocked.example.com.", qtype))
+
+				if len(w.responses) != 1 {
+					t.Fatalf("%s: got %d replies, want one", typeString(qtype), len(w.responses))
+				}
+
+				answers := w.firstReply(t).Answers
+				if len(answers) != 1 {
+					t.Fatalf("%s: got %v, want one sinkhole answer", typeString(qtype), answers)
+				}
+
+				if got := answers[0].Header.TTL; got != tc.want {
+					t.Errorf("%s sinkhole TTL = %d, want %d", typeString(qtype), got, tc.want)
+				}
+			}
+		})
 	}
 }

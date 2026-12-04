@@ -28,9 +28,23 @@ E2E_FILTER_MODE=dns         go test -count=1 -v -p 1 -parallel=1 -timeout=35m ./
 E2E_FILTER_MODE=dns-strict  go test -count=1 -v -p 1 -parallel=1 -timeout=35m ./...
 ```
 
-To run from a container against the host's Docker, mount the socket, the
-repository and `$TMPDIR` at their host paths and use host networking: the harness
-hands Docker those paths as bind sources.
+To run on a Docker host with nothing else installed, `scripts/test-e2e.sh` runs
+the suite from a container built from `Containerfile.runner`: Go as
+`Containerfile.agent` pins it, the Docker CLI with Compose and Buildx, `kubectl`
+and `helm`. It takes a mode, or `all` for each in turn; the rest goes to
+`go test`, and the other variables under [Environment](#environment) pass through:
+
+```sh
+scripts/test-e2e.sh all
+scripts/test-e2e.sh dns-strict -run '^TestPhase24'
+E2E_K8S=true scripts/test-e2e.sh https -run 'TestPhase18Kubernetes|TestPhase19KubernetesWorkload'
+```
+
+The harness hands Docker host paths as bind sources, so the script mounts the
+repository and a fresh temporary directory at their host paths, uses host
+networking, and runs as the caller so nothing is left owned by root. It needs the
+daemon on `/var/run/docker.sock`, not rootless Docker; Go's caches stay in
+`~/.cache/g0efilter-e2e`.
 
 Each run covers one filter mode; suites that do not apply to it skip. Full
 coverage means all three, which is how CI runs them:
@@ -40,7 +54,7 @@ coverage means all three, which is how CI runs them:
 | every mode | shared phases, learning, resources, load, notifications, resilience, clean shutdown, production image |
 | `https` | adds IPv6, audit, images, IP port constraints |
 | `dns` | adds IP allowlist |
-| `dns-strict` | adds dns-strict enforcement, IP allowlist, IP/domain port constraints |
+| `dns-strict` | adds dns-strict enforcement, IP allowlist, IP/domain port constraints, grant requests, answer integrity |
 
 The suite builds `g0efilter:test` and `g0efilter:production` from the repository
 source when they are missing, so a fresh clone needs no separate step. It will not
@@ -66,10 +80,31 @@ E2E_FILTER_MODE=https      go test -count=1 -v -run '^TestSharedBehaviour/Phase0
 
 `g0efilter:test` adds a shell and `nft` so phases can inspect the agent and its
 ruleset. `g0efilter:production` is the shipped distroless image: phase 15 checks its
-file capabilities, and phase 23 runs it as the sidecar in every mode. Phase 23
+file capabilities, including that `/app/g0efilter-grants` starts with none, and
+phase 23 runs it as the sidecar in every mode. Phase 23
 asserts only through traffic, agent logs, the notification sink and
 `/app/g0efilter healthcheck`, because harness helpers that exec `sh`, `cat` or
 `nft` in the agent cannot run against it.
+
+## Grant requests
+
+Phase 24 runs only in `dns-strict`, the one mode that enforces grants. It runs a
+relay from `g0efilter:production`, with `/app/g0efilter-grants` as its
+entrypoint and no capabilities, in the agent's network namespace, as a pod's
+containers share one, and the approval service in its own, which the relay
+reaches by name through the filter. The workload asks the relay, the test
+approves, denies and revokes on the admin socket, and asserts the agent applies
+each grant in place and withdraws it.
+
+## DNS-strict answers
+
+Phase 25 runs only in `dns-strict`. It makes `internal/dnsfixture`, a
+standard-library DNS and HTTP server the harness builds and runs from the sink's
+busybox image, the agent's upstream, and asserts which answer records open the
+filter: the query's own and its CNAME chain's, never an off-chain record or a
+loopback or link-local address unless the IP allowlist names it. It also checks
+that the DNS proxy drops a query sent straight to its port from another container,
+against a second fixture in the agent's namespace on an unguarded port.
 
 ## Kubernetes phases
 
@@ -131,7 +166,7 @@ Each suite sets the policy it needs rather than inheriting the previous one's.
 | `E2E_TESTCONTAINERS_LOG` | `0` | `1` prints Testcontainers lifecycle logs |
 | `E2E_K8S` | `0` | `true` runs the Kubernetes phases against a k3s container |
 | `G0EFILTER_IMAGE` | `g0efilter:test` | Agent image under test, with inspection tools |
-| `G0EFILTER_PRODUCTION_IMAGE` | `g0efilter:production` | Agent built from the shipped Containerfile, for the image phases |
+| `G0EFILTER_PRODUCTION_IMAGE` | `g0efilter:production` | The shipped image, for the image and grant request phases |
 | `E2E_NOTIFY_SINK_IMAGE` | pinned `busybox:stable` | gotify, ntfy and OTLP sink |
 | `E2E_MAX_MEMORY_MIB` | `256` | Memory ceiling |
 | `E2E_MAX_MEMORY_GROWTH_MIB` | `64` | Memory growth allowance |

@@ -258,6 +258,7 @@ func TestPostRendererInjectsIntoAnUnmodifiedChart(t *testing.T) {
 	}
 
 	script := requireBinary(t, "bash")
+	requireBinary(t, "kubectl") // the post-renderer runs kubectl kustomize
 
 	ctx, cancel := context.WithTimeout(t.Context(), toolTimeout)
 	defer cancel()

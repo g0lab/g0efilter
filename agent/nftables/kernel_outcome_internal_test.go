@@ -360,12 +360,14 @@ func TestKernelDNSGrantsAdmitOnlyWhatTheyAuthorize(t *testing.T) {
 	constrained := []string{"192.0.2.30", "2001:db8::30"}
 	unrestricted := []string{"192.0.2.40", "2001:db8::40"}
 
-	err := AddResolvedIPs(t.Context(), constrained, time.Minute, []policy.DomainRule{{Proto: policy.ProtoUDP, Port: 5353}})
+	mdns := []policy.DomainRule{{Proto: policy.ProtoUDP, Port: 5353}}
+
+	err := AddResolvedIPs(t.Context(), constrained, time.Minute, mdns, time.Time{})
 	if err != nil {
 		t.Fatalf("AddResolvedIPs: %v", err)
 	}
 
-	err = AddResolvedIPs(t.Context(), unrestricted, time.Minute, nil)
+	err = AddResolvedIPs(t.Context(), unrestricted, time.Minute, nil, time.Time{})
 	if err != nil {
 		t.Fatalf("AddResolvedIPs: %v", err)
 	}
@@ -404,14 +406,14 @@ func grant(t *testing.T, ip string, lifetime time.Duration) {
 		pendingFor(pending, set).add(key)
 	}
 
-	err := refreshResolved(t.Context(), pending, lifetime)
+	err := refreshResolved(t.Context(), pending, func(time.Time) time.Duration { return lifetime })
 	if err != nil {
 		t.Fatalf("refreshResolved: %v", err)
 	}
 }
 
 // Expiry is judged by fresh connections: an answer admits new flows only until its
-// lifetime lapses, and each newer answer resets that deadline, shorter or longer.
+// lifetime lapses. A newer answer extends that deadline but never shortens it.
 func TestKernelDNSGrantsExpireAndRefresh(t *testing.T) {
 	requireKernel(t)
 
@@ -442,7 +444,7 @@ func TestKernelDNSGrantsExpireAndRefresh(t *testing.T) {
 
 	sleepUntil(2500 * time.Millisecond)
 	expect("192.0.2.60", true, "refreshed past its first deadline")
-	expect("192.0.2.70", false, "shortened by a newer answer")
+	expect("192.0.2.70", true, "kept by the longer answer")
 
 	sleepUntil(3600 * time.Millisecond)
 	expect("192.0.2.60", false, "expired")
@@ -477,7 +479,7 @@ func TestKernelDNSUpdatesLandDuringLargeReloads(t *testing.T) {
 	t.Logf("%d updates during %d reloads: median %v, max %v",
 		len(latencies), <-reloads, latencies[len(latencies)/2], latencies[len(latencies)-1])
 
-	err := AddResolvedIPs(t.Context(), []string{"192.0.2.250"}, time.Minute, nil)
+	err := AddResolvedIPs(t.Context(), []string{"192.0.2.250"}, time.Minute, nil, time.Time{})
 	if err != nil {
 		t.Fatalf("AddResolvedIPs: %v", err)
 	}
@@ -526,7 +528,7 @@ func concurrentDNSUpdates(ctx context.Context, workers, each int) ([]time.Durati
 			for i := range each {
 				ip := fmt.Sprintf("192.0.2.%d", 100+worker*each+i)
 				start := time.Now()
-				err := AddResolvedIPs(ctx, []string{ip}, time.Minute, nil)
+				err := AddResolvedIPs(ctx, []string{ip}, time.Minute, nil, time.Time{})
 
 				mu.Lock()
 

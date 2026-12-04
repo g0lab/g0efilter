@@ -579,7 +579,7 @@ func (s resolvedSet) expiries(t *testing.T) []time.Duration {
 	return out
 }
 
-func TestKernelResolvedIPsFollowTheLatestDNSAnswer(t *testing.T) {
+func TestKernelResolvedEntriesKeepTheLongestTimeout(t *testing.T) {
 	requireKernel(t)
 	strictPolicy(t)
 
@@ -591,7 +591,10 @@ func TestKernelResolvedIPsFollowTheLatestDNSAnswer(t *testing.T) {
 	answer := func(ttl time.Duration) {
 		t.Helper()
 
-		err := errors.Join(AddResolvedIPs(t.Context(), ips, ttl, nil), AddResolvedIPs(t.Context(), ips, ttl, mdns))
+		err := errors.Join(
+			AddResolvedIPs(t.Context(), ips, ttl, nil, time.Time{}),
+			AddResolvedIPs(t.Context(), ips, ttl, mdns, time.Time{}),
+		)
 		if err != nil {
 			t.Fatalf("AddResolvedIPs: %v", err)
 		}
@@ -613,9 +616,64 @@ func TestKernelResolvedIPsFollowTheLatestDNSAnswer(t *testing.T) {
 	expectTraffic(t, "192.0.2.30", 5353, true)
 	expectTraffic(t, "2001:db8::30", 9, true)
 
-	// A shorter answer for live entries must reset their timers, not keep the longer one.
+	// A shorter answer leaves the longer timeout in place; a longer one extends it.
+	answer(time.Minute)
+	check(9*time.Minute, 10*time.Minute)
+	answer(20 * time.Minute)
+	check(19*time.Minute, 20*time.Minute)
+
+	// A rebuild empties the sets, so the next answer sets its own timeout.
+	strictPolicy(t)
 	answer(time.Minute)
 	check(50*time.Second, time.Minute)
+}
+
+// A grant's capped answer must not cut short an entry another name opened for longer.
+func TestKernelAGrantDoesNotShortenAPermanentEntry(t *testing.T) {
+	requireKernel(t)
+	strictPolicy(t)
+
+	ips := []string{"192.0.2.32"}
+
+	err := errors.Join(
+		AddResolvedIPs(t.Context(), ips, 10*time.Minute, nil, time.Time{}),
+		AddResolvedIPs(t.Context(), ips, time.Hour, nil, time.Now().Add(5*time.Second)),
+	)
+	if err != nil {
+		t.Fatalf("AddResolvedIPs: %v", err)
+	}
+
+	for _, s := range resolvedSets()[:1] {
+		if got := s.expiries(t); len(got) != 1 || got[0] < 9*time.Minute {
+			t.Errorf("%s %s expiries %v, want the permanent entry's ten minutes", s.table, s.set, got)
+		}
+	}
+}
+
+func TestKernelGrantedEntriesCloseWhenTheGrantLapses(t *testing.T) {
+	requireKernel(t)
+	strictPolicy(t)
+
+	err := AddResolvedIPs(t.Context(), []string{"192.0.2.31"}, time.Hour, nil, time.Now().Add(3*time.Second))
+	if err != nil {
+		t.Fatalf("AddResolvedIPs: %v", err)
+	}
+
+	expectTraffic(t, "192.0.2.31", 9, true)
+
+	deadline := time.Now().Add(15 * time.Second)
+
+	for _, s := range resolvedSets() {
+		for len(s.expiries(t)) > 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s %s still holds %v after the grant lapsed", s.table, s.set, s.expiries(t))
+			}
+
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+
+	expectTraffic(t, "192.0.2.31", 9, false)
 }
 
 // One DNS answer can carry thousands of records; all must land in every set.
@@ -635,7 +693,7 @@ func TestKernelLargeDNSAnswerFillsEverySet(t *testing.T) {
 	ips = append(ips, ips[:100]...)
 	rules := []policy.DomainRule{{}, {Proto: policy.ProtoTCP, Port: 443}, {Proto: policy.ProtoUDP, Port: 53}}
 
-	err := AddResolvedIPs(t.Context(), ips, time.Minute, rules)
+	err := AddResolvedIPs(t.Context(), ips, time.Minute, rules, time.Time{})
 	if err != nil {
 		t.Fatalf("AddResolvedIPs: %v", err)
 	}
@@ -659,7 +717,7 @@ func TestKernelCanceledUpdateChangesNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	err := AddResolvedIPs(ctx, []string{"192.0.2.30"}, time.Minute, nil)
+	err := AddResolvedIPs(ctx, []string{"192.0.2.30"}, time.Minute, nil, time.Time{})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("AddResolvedIPs() = %v, want context.Canceled", err)
 	}
@@ -722,7 +780,7 @@ func retireDuringUpdates(t *testing.T) {
 // updateUntilRetired reports each commit, and any failure retirement does not explain.
 func updateUntilRetired(retired context.Context, committed chan<- struct{}, failed chan<- error) {
 	for retired.Err() == nil {
-		err := AddResolvedIPs(retired, []string{"192.0.2.30"}, time.Minute, nil)
+		err := AddResolvedIPs(retired, []string{"192.0.2.30"}, time.Minute, nil, time.Time{})
 
 		switch {
 		case err == nil:

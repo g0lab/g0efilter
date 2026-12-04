@@ -38,7 +38,7 @@ const (
 	validatePath       = "/validate-policy"
 )
 
-// Set by GoReleaser via ldflags (wired in init()).
+// Set by scripts/release.sh via ldflags (wired in init()).
 var (
 	version = ""
 	commit  = "" //nolint:gochecknoglobals
@@ -279,9 +279,10 @@ func startWebhook(mgr ctrl.Manager, opts options) error {
 	}
 
 	injector := &g0webhook.Injector{
-		Client:   mgr.GetClient(),
-		Decoder:  admission.NewDecoder(mgr.GetScheme()),
-		Defaults: sidecarDefaults(opts),
+		Client:     mgr.GetClient(),
+		Namespaces: mgr.GetAPIReader(),
+		Decoder:    admission.NewDecoder(mgr.GetScheme()),
+		Defaults:   sidecarDefaults(opts),
 	}
 
 	validator := &g0webhook.Validator{

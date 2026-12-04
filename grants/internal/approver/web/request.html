@@ -1,0 +1,34 @@
+{{define "content"}}
+{{with .Request}}
+<h1>Request from {{.Workload}}</h1>
+<dl>
+<dt>Destination</dt><dd><code>{{.Destination}}</code></dd>
+<dt>Asked for</dt><dd>{{.Minutes}} minutes, {{.Age}} ago</dd>
+<dt>Reason given</dt><dd class="reason">{{.Reason}}</dd>
+<dt>Status</dt><dd>{{.Status}}{{with .DecidedBy}} by {{.}}{{end}}{{with .Message}}: {{.}}{{end}}</dd>
+</dl>
+<p class="note">The reason is the workload's own text. Approve only what the task needs.</p>
+{{end}}
+{{if .Pending}}
+<form method="post" action="/requests/{{.Request.ID}}/decision" class="decide">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<fieldset>
+<legend>Allow for</legend>
+{{range .Choices}}<label><input type="radio" name="minutes" value="{{.}}"{{if eq . $.Selected}} checked{{end}}> {{.}} min</label>
+{{end}}</fieldset>
+<button type="submit" name="action" value="approve">Approve</button>
+</form>
+<form method="post" action="/requests/{{.Request.ID}}/decision" class="decide">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<label>Note to the workload <input type="text" name="message" maxlength="500"></label>
+<button type="submit" name="action" value="deny">Deny</button>
+</form>
+{{end}}
+{{with .Grant}}
+<p>Grant in force until {{.Expires}} (in {{.Left}}).</p>
+<form method="post" action="/grants/{{.ID}}/revoke">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<button type="submit">Revoke now</button>
+</form>
+{{end}}
+{{end}}

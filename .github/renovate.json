@@ -41,6 +41,27 @@
       "matchStrings": ["golang\\.org/x/vuln/cmd/govulncheck@(?<currentValue>v\\d+\\.\\d+\\.\\d+)"],
       "depNameTemplate": "golang.org/x/vuln",
       "datasourceTemplate": "go"
+    },
+    {
+      "customType": "regex",
+      "description": "Tools a workflow installs at a version it names rather than by an action ref, such as golangci-lint: a renovate comment on the line above names the datasource and package.",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
+      "matchStrings": ["# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+[\\w-]+:\\s*'(?<currentValue>[^']+)'"]
+    },
+    {
+      "customType": "regex",
+      "description": "Images a workflow runs by digest, such as the release job's BuildKit: a renovate comment above a quoted image:tag@digest, so the tag and digest move together.",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
+      "matchStrings": ["# renovate: datasource=(?<datasource>docker)\\s+[\\w-]+:\\s*'(?<depName>[^':@]+):(?<currentValue>[^'@]+)@(?<currentDigest>sha256:[0-9a-f]{64})'"]
+    },
+    {
+      "customType": "regex",
+      "description": "scripts/install-tools.sh pins each tool under a renovate comment that names it. A release download also pins the SHA-256 of the release's checksums file, which github-release-attachments recomputes for the new release; a go install needs no digest, as Go's checksum database verifies it.",
+      "managerFilePatterns": ["/^scripts/install-tools\\.sh$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>github-release-attachments) depName=(?<depName>\\S+)\\n\\w+=(?<currentValue>\\S+)\\n\\w+=(?<currentDigest>[0-9a-f]{64})",
+        "# renovate: datasource=(?<datasource>go) depName=(?<depName>\\S+)\\n\\w+=(?<currentValue>\\S+)"
+      ]
     }
   ],
   "packageRules": [
@@ -50,9 +71,9 @@
       "semanticCommitType": "chore"
     },
     {
-      "description": "Auto-merge non-major updates once they have aged a day. GitHub's own auto-merge holds each PR until the required checks pass, so groups land independently rather than one per run.",
+      "description": "Auto-merge non-major updates once they have aged two days, so a release pulled for malware or breakage is gone before it lands. GitHub's own auto-merge holds each PR until the required checks pass, so groups land independently rather than one per run.",
       "matchUpdateTypes": ["minor", "patch"],
-      "minimumReleaseAge": "1 day",
+      "minimumReleaseAge": "2 days",
       "automerge": true,
       "automergeType": "pr"
     },
@@ -117,6 +138,16 @@
       "enabled": true
     },
     {
+      "description": "Renovate releases several times a day; take its own image weekly so its pin is not a daily PR.",
+      "matchPackageNames": ["ghcr.io/renovatebot/renovate"],
+      "schedule": ["* * * * 1"]
+    },
+    {
+      "description": "ci-go.yaml and scripts/install-tools.sh pin golangci-lint separately, through two datasources. Group them so one PR moves both; tests/repo fails a bump that misses one.",
+      "matchPackageNames": ["golangci/golangci-lint"],
+      "groupName": "golangci-lint"
+    },
+    {
       "description": "The go directive is the language floor, kept below the release toolchain on purpose so the modules still build with an older Go.",
       "matchManagers": ["gomod"],
       "matchDatasources": ["golang-version"],
@@ -135,7 +166,8 @@
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
-      "description": "curl and k3s are throwaway test and demo peers, wanted at whatever latest is rather than at a recorded version. Un-ignoring examples/ would otherwise start pinning them.",
+      "description": "curl and k3s are throwaway test and demo peers, wanted at whatever latest is rather than at a recorded version. Un-ignoring examples/ would otherwise start pinning them. Images only: the bare regexes also froze testcontainers-go/modules/k3s.",
+      "matchDatasources": ["docker"],
       "matchPackageNames": ["/curl/", "/k3s/"],
       "enabled": false
     }

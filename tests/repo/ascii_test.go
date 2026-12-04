@@ -69,7 +69,9 @@ func trackedFiles(t *testing.T) []string {
 			t.Fatalf("stat %s: %v", name, err)
 		}
 
-		if info.IsDir() {
+		// A sandbox can mount /dev/null over a missing file, which then lists as untracked;
+		// a device or pipe is never source, and reading one can fail or block.
+		if !info.Mode().IsRegular() {
 			continue
 		}
 

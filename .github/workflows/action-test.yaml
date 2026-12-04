@@ -37,17 +37,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          if [ "$EVENT" != 'pull_request' ]; then
-            echo 'relevant=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if git diff --name-only "$BASE" "$HEAD" | grep -qE \
-            '^(agent|action)/|^action\.yml$|^\.github/(actions|test-actions|scripts)/|^tests/e2e/(Containerfile\.agent|compose\.build\.yaml)$|^go\.work$|^scripts/test-action\.sh$|^\.github/workflows/action-test\.yaml$'; then
-            echo 'relevant=true' >> "$GITHUB_OUTPUT"
-          else
-            echo 'relevant=false' >> "$GITHUB_OUTPUT"
-          fi
+        run: .github/scripts/suite-relevant.sh action "$EVENT" "$BASE" "$HEAD"
 
   build:
     name: Build agent image
@@ -528,8 +518,8 @@ jobs:
 
           echo "OK: invalid mode, egress-policy, and log-level all rejected"
 
-  # The single required check: skipped counts as a pass, so an irrelevant pull request
-  # reports green without running the suite. tests/repo asserts every job feeds in here.
+  # The single required check: every suite passed, or the pull request touched nothing
+  # they cover and all were skipped. tests/repo asserts every job feeds in here.
   result:
     name: Action tests
     needs:
@@ -558,11 +548,11 @@ jobs:
         with:
           egress-policy: audit
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
       - name: Check results
         env:
-          RESULTS: ${{ join(needs.*.result, ',') }}
-        run: |
-          echo "results: $RESULTS"
-          case "$RESULTS" in
-            *failure*|*cancelled*) exit 1 ;;
-          esac
+          NEEDS: ${{ toJSON(needs) }}
+        run: .github/scripts/suite-result.sh "$NEEDS"

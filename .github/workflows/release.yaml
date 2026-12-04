@@ -4,7 +4,8 @@ name: Release
 on:
   push:
     tags:
-      - 'v[0-9]+.[0-9]+.[0-9]+*'
+      # Plain vX.Y.Z only: scripts/release.sh refuses anything else, prereleases included.
+      - 'v[0-9]+.[0-9]+.[0-9]+'
 
 concurrency:
   group: release
@@ -13,6 +14,7 @@ concurrency:
 permissions: {}
 
 jobs:
+  # tag-release.yaml tags only a tree every required check passed on.
   build:
     name: Release build
     uses: ./.github/workflows/release-build.yaml
@@ -29,8 +31,6 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     environment: release
-    # Do not move the rolling tag for prereleases.
-    if: ${{ !contains(github.ref_name, '-') }}
     permissions:
       contents: read
     steps:

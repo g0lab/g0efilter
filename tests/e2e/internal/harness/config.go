@@ -34,6 +34,12 @@ type StackConfig struct {
 
 	NotifyURLs string
 
+	// GrantsPath is the agent's GRANTS_PATH; empty leaves grants files off.
+	GrantsPath string
+
+	// HealthSocket serves the agent's health on HealthSocketInAgent, for a relay.
+	HealthSocket bool
+
 	// PolicyDir is bind-mounted at /app/policy. Leave empty to have the harness
 	// allocate one per stack; its lifetime then matches the stack, not the test
 	// that happened to start it (shared stacks outlive their first test).
@@ -53,6 +59,8 @@ func BaselineConfig(t *testing.T, mode FilterMode) StackConfig {
 		LearningMode:  false,
 		Enforce:       "block",
 		NotifyURLs:    "",
+		GrantsPath:    "",
+		HealthSocket:  false,
 		PolicyDir:     "",
 		AgentImage:    Env("G0EFILTER_IMAGE", defaultAgentImage),
 		TesterImage:   Env("E2E_TESTER_IMAGE", "alpine/curl:latest"),
@@ -116,7 +124,7 @@ func newPolicyDir() (string, error) {
 func (c StackConfig) fingerprint() string {
 	return strings.Join([]string{
 		string(c.Mode), c.DefaultAction, strconv.FormatBool(c.LearningMode), c.Enforce,
-		c.NotifyURLs, c.PolicyDir, c.AgentImage, c.TesterImage,
+		c.NotifyURLs, c.GrantsPath, c.PolicyDir, c.AgentImage, c.TesterImage,
 	}, "|")
 }
 

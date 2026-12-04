@@ -6,6 +6,7 @@ on:
     paths:
       - 'README.md'
       - '.github/workflows/description.yaml'
+      - '.github/scripts/dockerhub-*.sh'
     branches:
       - 'main'
   workflow_dispatch:
@@ -29,18 +30,16 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Update agent description
-        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5
-        with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: g0lab/g0efilter
-          enable-url-completion: true
+      # GitHub relative links would break on Docker Hub, so make them absolute first.
+      - name: Render the description
+        env:
+          BLOB_URL: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.ref_name }}
+        run: .github/scripts/dockerhub-readme.sh README.md "$BLOB_URL" > "$RUNNER_TEMP/dockerhub-readme.md"
 
-      - name: Update controller description
-        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5
-        with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: g0lab/g0efilter-controller
-          enable-url-completion: true
+      # Our own script rather than a third-party action, which would hold a Docker Hub
+      # token that needs read, write and delete scope to change a description.
+      - name: Update the descriptions
+        env:
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: .github/scripts/dockerhub-description.sh "$RUNNER_TEMP/dockerhub-readme.md" g0lab/g0efilter g0lab/g0efilter-controller

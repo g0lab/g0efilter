@@ -35,13 +35,19 @@ const (
 
 	// InjectedAnnotation records the policy a pod was filtered by.
 	InjectedAnnotation = "g0efilter.g0lab.com/injected-from"
+
+	// MandatoryLabel set to "true" on a namespace makes filtering mandatory there:
+	// the webhook refuses a pod it would otherwise leave unfiltered.
+	MandatoryLabel = "g0efilter.g0lab.com/mandatory"
 )
 
 // Injector adds the sidecar to pods selected by an EgressPolicy in their namespace.
 type Injector struct {
-	Client   client.Client
-	Decoder  admission.Decoder
-	Defaults Defaults
+	Client client.Client
+	// Namespaces reads uncached, so a namespace labeled a moment ago is seen.
+	Namespaces client.Reader
+	Decoder    admission.Decoder
+	Defaults   Defaults
 }
 
 // Handle implements the admission webhook.
@@ -53,12 +59,16 @@ func (i *Injector) Handle(ctx context.Context, req admission.Request) admission.
 		return admission.Errored(http.StatusBadRequest, err)
 	}
 
+	if req.SubResource == "ephemeralcontainers" {
+		return i.handleEphemeral(req, pod)
+	}
+
 	// The object has no namespace yet on create; the request carries it.
 	namespace := req.Namespace
 
 	skip, reason := shouldSkip(pod)
 	if skip {
-		return admission.Allowed(reason)
+		return i.allowUnlessMandatory(ctx, namespace, reason)
 	}
 
 	policy, err := i.selectPolicy(ctx, namespace, pod)
@@ -67,7 +77,7 @@ func (i *Injector) Handle(ctx context.Context, req admission.Request) admission.
 	}
 
 	if policy == nil {
-		return admission.Allowed("no EgressPolicy selects this pod")
+		return i.allowUnlessMandatory(ctx, namespace, "no EgressPolicy selects this pod")
 	}
 
 	err = i.policyReady(ctx, namespace, policy)
@@ -78,6 +88,11 @@ func (i *Injector) Handle(ctx context.Context, req admission.Request) admission.
 	revision, err := StartupRevision(policy.Spec.Sidecar, i.Defaults, configMapFor(policy))
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
+	}
+
+	err = hardenContainers(&pod.Spec)
+	if err != nil {
+		return admission.Denied(err.Error())
 	}
 
 	settings := resolve(policy.Spec.Sidecar, i.Defaults)
@@ -92,6 +107,55 @@ func (i *Injector) Handle(ctx context.Context, req admission.Request) admission.
 
 	log.FromContext(ctx).Info("injected the sidecar",
 		"namespace", namespace, "pod", pod.GenerateName+pod.Name, "policy", policy.Name)
+
+	return admission.PatchResponseFromRaw(req.Object.Raw, patched)
+}
+
+// SECURITY: allowUnlessMandatory admits a pod the webhook leaves unfiltered,
+// unless its namespace makes filtering mandatory. There the admission policy
+// checks the final pod, but cannot tell an injected sidecar from one the pod
+// brought with its own policy, so the webhook refuses what it would skip.
+func (i *Injector) allowUnlessMandatory(ctx context.Context, namespace, reason string) admission.Response {
+	var ns corev1.Namespace
+
+	err := i.Namespaces.Get(ctx, client.ObjectKey{Name: namespace}, &ns)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, fmt.Errorf("read namespace %s: %w", namespace, err))
+	}
+
+	if ns.Labels[MandatoryLabel] != "true" {
+		return admission.Allowed(reason)
+	}
+
+	return admission.Denied(fmt.Sprintf("%v: namespace %s requires filtering (%s=true), so a pod the "+
+		"webhook would skip is refused: %s", errUnfilterableContainer, namespace, MandatoryLabel, reason))
+}
+
+// handleEphemeral hardens debug containers added to a filtered pod, which share its
+// network namespace as much as the containers it started with.
+func (i *Injector) handleEphemeral(req admission.Request, pod *corev1.Pod) admission.Response {
+	if !hasSidecar(pod) {
+		return admission.Allowed("the pod is not filtered")
+	}
+
+	old := &corev1.Pod{}
+
+	if len(req.OldObject.Raw) > 0 {
+		err := i.Decoder.DecodeRaw(req.OldObject, old)
+		if err != nil {
+			return admission.Errored(http.StatusBadRequest, err)
+		}
+	}
+
+	err := hardenEphemeralContainers(&pod.Spec, old.Spec.EphemeralContainers)
+	if err != nil {
+		return admission.Denied(err.Error())
+	}
+
+	patched, err := json.Marshal(pod)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
 
 	return admission.PatchResponseFromRaw(req.Object.Raw, patched)
 }
@@ -206,12 +270,8 @@ func shouldSkip(pod *corev1.Pod) (bool, string) {
 	}
 
 	// Already filtered by a render-time sidecar; a second copy is a name clash.
-	for _, list := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
-		for _, existing := range list {
-			if existing.Name == ContainerName {
-				return true, "the pod already has a " + ContainerName + " container"
-			}
-		}
+	if hasSidecar(pod) {
+		return true, "the pod already has a " + ContainerName + " container"
 	}
 
 	// The sidecar programs the whole network namespace, so this would filter the node.
@@ -220,6 +280,18 @@ func shouldSkip(pod *corev1.Pod) (bool, string) {
 	}
 
 	return false, ""
+}
+
+func hasSidecar(pod *corev1.Pod) bool {
+	for _, list := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
+		for _, existing := range list {
+			if existing.Name == ContainerName {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 // selectPolicy finds the one policy that selects the pod. Several is an error, not

@@ -46,3 +46,4 @@ Other examples:
 - [Helm library-chart consumer](helm/demo/)
 - [Rootless Podman with Quadlet](podman/)
 - [Build from source with Docker or Podman Compose](build/)
+- [Egress grant requests with an approval service](grants/)

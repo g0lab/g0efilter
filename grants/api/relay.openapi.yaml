@@ -1,0 +1,88 @@
+openapi: 3.1.0
+info:
+  title: g0efilter grants relay
+  version: v1
+  description: >
+    The relay's local API, served only on loopback or a Unix socket in the
+    workload's network namespace. It needs no credential: it can only ask, and
+    asking grants nothing. The relay names the workload itself.
+  license:
+    name: MIT
+    identifier: MIT
+components:
+  schemas:
+    LocalRequest:
+      type: object
+      additionalProperties: false
+      required: [host, reason]
+      properties:
+        host: {type: string}
+        port: {type: integer, minimum: 1, maximum: 65535, default: 443}
+        protocol: {type: string, enum: [tcp, udp], default: tcp}
+        minutes: {type: integer, minimum: 1}
+        reason: {type: string, maxLength: 500}
+    Grant:
+      type: object
+      properties:
+        id: {type: string}
+        host: {type: string}
+        port: {type: integer}
+        protocol: {type: string}
+        expires: {type: string, format: date-time}
+        approver: {type: string}
+        request: {type: string}
+        entry: {type: string, description: The policy entry written for the agent.}
+paths:
+  /v1/requests:
+    post:
+      operationId: createRequest
+      summary: Ask for a destination
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LocalRequest'}
+      responses:
+        '200':
+          description: >
+            The request's status (approver.openapi.yaml RequestStatus), with
+            inForce set once g0efilter has applied an approval.
+        '400': {description: An invalid destination or body.}
+        '403': {description: 'A cross-origin browser request, refused before it is read.'}
+        '502': {description: The approval service could not be reached.}
+  /v1/requests/{id}:
+    get:
+      operationId: getRequest
+      summary: Wait for a decision and for g0efilter to apply it
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, pattern: '^[0-9a-f]{32}$'}}
+        - {name: wait, in: query, schema: {type: integer, minimum: 0, maximum: 60}}
+      responses:
+        '200': {description: The request's status.}
+        '404': {description: No such request.}
+  /v1/grants:
+    get:
+      operationId: listGrants
+      summary: Grants written for this workload, and whether they are in force
+      responses:
+        '200':
+          description: >
+            The grants written to the grants file. inForce is true only while
+            a ready g0efilter, its DNS proxy listening, reports that exact file
+            applied; it is rechecked every 10 seconds.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [grants, inForce]
+                properties:
+                  grants:
+                    type: array
+                    items: {$ref: '#/components/schemas/Grant'}
+                  inForce: {type: boolean}
+  /healthz:
+    get:
+      operationId: health
+      summary: Whether the relay has synced and the filter applied its grants
+      responses:
+        '200': {description: '{"synced": bool, "inForce": bool}'}

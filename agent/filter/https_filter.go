@@ -13,7 +13,7 @@ import (
 )
 
 // Serve443 starts the TLS HTTPS filter.
-func Serve443(ctx context.Context, allowlist []string, opts Options) error {
+func Serve443(ctx context.Context, rules *Rules, opts Options) error {
 	if opts.ListenAddr == "" {
 		opts.ListenAddr = ":65443"
 	}
@@ -21,7 +21,7 @@ func Serve443(ctx context.Context, allowlist []string, opts Options) error {
 	opts.Denylist = NormalizePatterns(opts.Denylist)
 	opts.denyMatcher = newMatcher(opts.Denylist)
 
-	return serveTCP(ctx, opts.ListenAddr, opts.Logger, handle, newMatcher(allowlist), opts, "https")
+	return serveTCP(ctx, opts.ListenAddr, opts.Logger, handle, rules, opts, "https")
 }
 
 // handle processes an individual TLS connection for HTTPS filtering.

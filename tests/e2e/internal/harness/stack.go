@@ -74,22 +74,32 @@ var (
 func Shared(t *testing.T, cfg StackConfig) *Stack {
 	t.Helper()
 
-	key := cfg.fingerprint()
-
-	sharedMu.Lock()
-
-	s, ok := sharedStacks[key]
-	if ok {
-		t.Logf("reusing shared stack (mode=%s)", cfg.Mode)
-	} else {
-		s = start(t, cfg, true)
-		sharedStacks[key] = s
-	}
-
-	sharedMu.Unlock()
+	s := sharedStack(t, cfg)
 
 	// acquire blocks on the stack's own lock, so it must not hold sharedMu.
 	s.acquire(t)
+
+	return s
+}
+
+// sharedStack defers the unlock: start can t.Fatalf, which would otherwise leave
+// every later Shared caller blocked until the suite times out.
+func sharedStack(t *testing.T, cfg StackConfig) *Stack {
+	t.Helper()
+
+	key := cfg.fingerprint()
+
+	sharedMu.Lock()
+	defer sharedMu.Unlock()
+
+	if s, ok := sharedStacks[key]; ok {
+		t.Logf("reusing shared stack (mode=%s)", cfg.Mode)
+
+		return s
+	}
+
+	s := start(t, cfg, true)
+	sharedStacks[key] = s
 
 	return s
 }
@@ -134,6 +144,11 @@ func start(t *testing.T, cfg StackConfig, shared bool) *Stack {
 		}
 
 		cfg.PolicyDir = dir
+	}
+
+	// The agent creates its health socket file at startup, so the directory comes first.
+	if cfg.HealthSocket {
+		mkdirShared(t, filepath.Join(cfg.PolicyDir, healthDirInPolicy))
 	}
 
 	// The agent refuses to start without a policy file, so seed one before Up.
@@ -184,15 +199,25 @@ func start(t *testing.T, cfg StackConfig, shared bool) *Stack {
 
 func (c StackConfig) composeEnv() map[string]string {
 	return map[string]string{
-		"E2E_POLICY_DIR":    c.PolicyDir,
-		"FILTER_MODE":       string(c.Mode),
-		"DEFAULT_ACTION":    c.DefaultAction,
-		"LEARNING_MODE":     strconv.FormatBool(c.LearningMode),
-		"ENFORCE":           c.Enforce,
-		"NOTIFICATION_URLS": c.NotifyURLs,
-		"G0EFILTER_IMAGE":   c.AgentImage,
-		"E2E_TESTER_IMAGE":  c.TesterImage,
+		"E2E_POLICY_DIR":     c.PolicyDir,
+		"FILTER_MODE":        string(c.Mode),
+		"DEFAULT_ACTION":     c.DefaultAction,
+		"LEARNING_MODE":      strconv.FormatBool(c.LearningMode),
+		"ENFORCE":            c.Enforce,
+		"NOTIFICATION_URLS":  c.NotifyURLs,
+		"GRANTS_PATH":        c.GrantsPath,
+		"HEALTH_SOCKET_PATH": c.healthSocketPath(),
+		"G0EFILTER_IMAGE":    c.AgentImage,
+		"E2E_TESTER_IMAGE":   c.TesterImage,
 	}
+}
+
+func (c StackConfig) healthSocketPath() string {
+	if c.HealthSocket {
+		return HealthSocketInAgent
+	}
+
+	return ""
 }
 
 // Shared reports whether the stack is reused.

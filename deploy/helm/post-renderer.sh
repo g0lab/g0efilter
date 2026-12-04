@@ -5,7 +5,8 @@
 #   helm install app oci://example.com/app \
 #     --post-renderer deploy/helm/post-renderer.sh
 #
-# Helm pipes the rendered manifests in on stdin and expects the result on stdout.
+# That is Helm 3; Helm 4 takes only plugin names there, so pipe `helm template` into
+# this script instead (docs/kubernetes.md). Helm pipes the rendered manifests in on stdin and expects the result on stdout.
 # Point G0EFILTER_COMPONENT at a pinned remote ref to use this outside this repo:
 #
 #   G0EFILTER_COMPONENT='github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.0'

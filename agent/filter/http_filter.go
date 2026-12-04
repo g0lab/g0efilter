@@ -19,7 +19,7 @@ import (
 )
 
 // Serve80 starts an HTTP Host-based egress filter.
-func Serve80(ctx context.Context, allowlist []string, opts Options) error {
+func Serve80(ctx context.Context, rules *Rules, opts Options) error {
 	if opts.ListenAddr == "" {
 		opts.ListenAddr = ":65080"
 	}
@@ -27,7 +27,7 @@ func Serve80(ctx context.Context, allowlist []string, opts Options) error {
 	opts.Denylist = NormalizePatterns(opts.Denylist)
 	opts.denyMatcher = newMatcher(opts.Denylist)
 
-	return serveTCP(ctx, opts.ListenAddr, opts.Logger, handleHTTP, newMatcher(allowlist), opts, "http")
+	return serveTCP(ctx, opts.ListenAddr, opts.Logger, handleHTTP, rules, opts, "http")
 }
 
 // handleHTTP processes an individual HTTP connection for Host header filtering.

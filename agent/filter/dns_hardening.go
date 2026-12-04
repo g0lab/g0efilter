@@ -4,8 +4,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/miekg/dns"
 )
 
 // DNS hardening blocks deterministic tunneling shapes without noisy entropy checks.
@@ -25,7 +23,7 @@ const (
 
 // checkExfilQuery returns a non-empty reason when a query looks like a tunnel/exfil channel.
 func checkExfilQuery(qname string, qtype uint16) string {
-	if qtype == dns.TypeNULL {
+	if qtype == typeNULL {
 		return "null-query"
 	}
 
@@ -44,29 +42,20 @@ func checkExfilQuery(qname string, qtype uint16) string {
 
 // checkExfilResponse returns a non-empty reason when an upstream answer looks like
 // a tunnel payload (oversized message, NULL records, bulky TXT rdata).
-func checkExfilResponse(resp *dns.Msg) string {
+func checkExfilResponse(resp *dnsReply) string {
 	if resp == nil {
 		return ""
 	}
 
-	if resp.Len() > maxResponseBytes {
+	if resp.length > maxResponseBytes {
 		return "response-too-large"
 	}
 
-	txtBytes := 0
-
-	for _, rr := range resp.Answer {
-		switch record := rr.(type) {
-		case *dns.NULL:
-			return "null-record"
-		case *dns.TXT:
-			for _, s := range record.Txt {
-				txtBytes += len(s)
-			}
-		}
+	if resp.nullRecord {
+		return "null-record"
 	}
 
-	if txtBytes > maxTXTPayloadBytes {
+	if resp.txtLen > maxTXTPayloadBytes {
 		return "txt-payload-too-large"
 	}
 

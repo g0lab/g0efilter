@@ -1,22 +1,67 @@
 package filter
 
 import (
+	"bufio"
+	"fmt"
 	"net"
 	"net/netip"
 	"os"
 	"strings"
-
-	"github.com/miekg/dns"
 )
 
-const dockerEmbeddedResolver = "127.0.0.11:53"
+const (
+	dockerEmbeddedResolver = "127.0.0.11:53"
+	resolvConfPath         = "/etc/resolv.conf"
+	resolvConfPort         = "53"
+)
+
+// resolvConf is what the proxy reads from resolv.conf: its nameservers and search list.
+type resolvConf struct {
+	Servers []string
+	Search  []string
+	Port    string
+}
+
+// readResolvConf parses resolv.conf as miekg/dns's ClientConfigFromFile did: the
+// nameservers in order, the last domain or search line as the search list.
+func readResolvConf(path string) (*resolvConf, error) {
+	file, err := os.Open(path) //nolint:gosec // a fixed system path, or a test file
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+
+	defer func() { _ = file.Close() }()
+
+	cfg := &resolvConf{Servers: []string{}, Search: []string{}, Port: resolvConfPort}
+
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) == 0 {
+			continue
+		}
+
+		switch fields[0] {
+		case "nameserver":
+			if len(fields) > 1 {
+				cfg.Servers = append(cfg.Servers, fields[1])
+			}
+		case "domain":
+			cfg.Search = append([]string{}, fields[1:min(len(fields), 2)]...)
+		case "search":
+			cfg.Search = append([]string{}, fields[1:]...)
+		}
+	}
+
+	return cfg, nil
+}
 
 func clusterResolvers() ([]string, []string) {
 	if os.Getenv("KUBERNETES_SERVICE_HOST") == "" {
 		return nil, nil
 	}
 
-	cfg, err := dns.ClientConfigFromFile("/etc/resolv.conf")
+	cfg, err := readResolvConf(resolvConfPath)
 	if err != nil {
 		return nil, nil
 	}
@@ -30,7 +75,7 @@ func ClusterResolverIPs() []string {
 		return nil
 	}
 
-	cfg, err := dns.ClientConfigFromFile("/etc/resolv.conf")
+	cfg, err := readResolvConf(resolvConfPath)
 	if err != nil {
 		return nil
 	}
@@ -56,7 +101,7 @@ func routableResolver(server string) bool {
 	return !addr.IsLoopback() && !addr.IsUnspecified()
 }
 
-func resolverAddresses(cfg *dns.ClientConfig) []string {
+func resolverAddresses(cfg *resolvConf) []string {
 	upstreams := make([]string, 0, len(cfg.Servers))
 
 	for _, server := range cfg.Servers {
@@ -104,12 +149,12 @@ func discoveredUpstreams() []string {
 }
 
 // Routing only chooses a resolver; cluster names still pass the policy and hardening checks.
-func (handler *dnsHandler) upstreamsFor(request *dns.Msg) []string {
-	if len(request.Question) != 1 || len(handler.clusterUpstreams) == 0 {
+func (handler *dnsHandler) upstreamsFor(request *dnsQuery) []string {
+	if request.question == nil || len(handler.clusterUpstreams) == 0 {
 		return handler.upstreams
 	}
 
-	name := strings.TrimSuffix(strings.ToLower(request.Question[0].Name), ".")
+	name := strings.TrimSuffix(strings.ToLower(request.question.name), ".")
 
 	for _, suffix := range handler.clusterSuffixes {
 		if name == suffix || strings.HasSuffix(name, "."+suffix) {
@@ -118,4 +163,54 @@ func (handler *dnsHandler) upstreamsFor(request *dns.Msg) []string {
 	}
 
 	return handler.upstreams
+}
+
+// clusterSearch is the pod's search list, lowercase without trailing dots.
+func clusterSearch() []string {
+	if os.Getenv("KUBERNETES_SERVICE_HOST") == "" {
+		return nil
+	}
+
+	cfg, err := readResolvConf(resolvConfPath)
+	if err != nil {
+		return nil
+	}
+
+	search := make([]string, 0, len(cfg.Search))
+
+	for _, domain := range cfg.Search {
+		if domain = strings.TrimSuffix(strings.ToLower(domain), "."); domain != "" {
+			search = append(search, domain)
+		}
+	}
+
+	return search
+}
+
+// SECURITY: a pod's resolver tries a short name under each search domain before
+// the name itself (ndots:5), stopping at the first answer, so the sinkhole would end
+// the walk before it reached the allowed form. An expansion of a name the policy
+// allows under another search domain, or as it is, gets NXDOMAIN instead: decided
+// here, never forwarded, so it opens nothing and carries nothing out.
+func (handler *dnsHandler) expandsAnAllowedName(qname string, allow *hostMatcher) bool {
+	name := strings.ToLower(qname)
+
+	for _, domain := range handler.search {
+		short, ok := strings.CutSuffix(name, "."+domain)
+		if !ok || short == "" {
+			continue
+		}
+
+		if hostPermittedBy(short, allow, handler.opts) {
+			return true
+		}
+
+		for _, other := range handler.search {
+			if other != domain && hostPermittedBy(short+"."+other, allow, handler.opts) {
+				return true
+			}
+		}
+	}
+
+	return false
 }

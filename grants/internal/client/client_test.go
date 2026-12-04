@@ -1,0 +1,102 @@
+package client_test
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/g0lab/g0efilter/grants/internal/client"
+	"github.com/g0lab/g0efilter/grants/internal/wire"
+)
+
+// An approval is not settled until the filter applies it, so a caller never
+// connects before the grant is in force.
+func TestAwaitWaitsForAnApprovalToBeInForce(t *testing.T) {
+	t.Parallel()
+
+	var polls atomic.Int32
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		st := wire.RequestStatus{ID: "r1", Status: wire.StatusPending}
+
+		switch polls.Add(1) {
+		case 1:
+		case 2:
+			st.Status = wire.StatusApproved
+		default:
+			st.Status, st.InForce = wire.StatusApproved, true
+		}
+
+		if r.URL.Query().Get("wait") == "" {
+			t.Errorf("poll %d sent no wait; long polls keep the relay from being hammered", polls.Load())
+		}
+
+		_ = json.NewEncoder(w).Encode(st)
+	}))
+	defer server.Close()
+
+	c, err := client.New(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := c.Await(t.Context(), "r1", 30*time.Second)
+	if err != nil || !st.InForce || polls.Load() != 3 {
+		t.Errorf("Await = %+v, %v after %d polls; want in force after 3", st, err, polls.Load())
+	}
+}
+
+func TestAwaitStopsAtADenial(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(wire.RequestStatus{ID: "r1", Status: wire.StatusDenied})
+	}))
+	defer server.Close()
+
+	c, _ := client.New(server.URL)
+
+	st, err := c.Await(t.Context(), "r1", 30*time.Second)
+	if err != nil || st.Status != wire.StatusDenied {
+		t.Errorf("Await = %+v, %v; want the denial", st, err)
+	}
+}
+
+func TestARelayErrorCarriesItsMessage(t *testing.T) {
+	t.Parallel()
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+		_ = json.NewEncoder(w).Encode(wire.Error{Error: "too many requests"})
+	}))
+	defer server.Close()
+
+	c, _ := client.New(server.URL)
+
+	_, err := c.Request(t.Context(), wire.Request{Host: "api.example.com", Reason: "x"})
+
+	var api *client.APIError
+	if !errors.As(err, &api) || api.Code != http.StatusTooManyRequests || api.Message != "too many requests" {
+		t.Errorf("Request error = %v, want the relay's 429 and message", err)
+	}
+}
+
+func TestOnlyPlainHTTPOrUnixAddressesAreAccepted(t *testing.T) {
+	t.Parallel()
+
+	for addr, ok := range map[string]bool{
+		"http://127.0.0.1:65200": true,
+		"unix:/run/relay.sock":   true,
+		"https://relay.example":  false,
+		"127.0.0.1:65200":        false,
+	} {
+		_, err := client.New(addr)
+		if (err == nil) != ok {
+			t.Errorf("New(%q) = %v, want ok=%v", addr, err, ok)
+		}
+	}
+}

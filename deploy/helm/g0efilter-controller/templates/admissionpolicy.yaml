@@ -1,0 +1,146 @@
+{{- if .Values.mandatory.enabled }}
+{{- include "g0efilter-controller.validateMandatory" . }}
+{{- /* deploy/mandatory/admission-policy.yaml holds the same objects for Kustomize;
+       tests/manifests keeps the two identical. */}}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "g0efilter-controller.mandatoryName" . }}
+  labels:
+    {{- include "g0efilter-controller.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ['']
+        apiVersions: ['v1']
+        operations: ['CREATE', 'UPDATE']
+        resources: ['pods', 'pods/ephemeralcontainers']
+  variables:
+    # The webhook's workloadDroppedCapabilities; a controller test fails on drift.
+    - name: dropped
+      expression: "['NET_ADMIN', 'NET_RAW']"
+    # Pod Security baseline's list: the namespace runs privileged for the sidecar alone.
+    - name: allowedCapabilities
+      expression: >-
+        ['AUDIT_WRITE', 'CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'KILL', 'MKNOD',
+        'NET_BIND_SERVICE', 'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT']
+    - name: images
+      expression: {{ include "g0efilter-controller.celList" .Values.mandatory.allowedImages | quote }}
+    - name: creating
+      expression: "request.operation == 'CREATE'"
+    - name: debugging
+      expression: "request.subResource == 'ephemeralcontainers'"
+    - name: inits
+      expression: "object.spec.?initContainers.orValue([])"
+    - name: sidecars
+      expression: "variables.inits.filter(c, c.name == 'g0efilter')"
+    - name: workloads
+      expression: "variables.inits.filter(c, c.name != 'g0efilter') + object.spec.containers"
+    - name: sidecarImage
+      expression: "size(variables.sidecars) == 1 ? variables.sidecars[0].image : ''"
+    - name: imageAllowed
+      expression: >-
+        variables.images.exists(r, variables.sidecarImage.startsWith(r + ':') ||
+        variables.sidecarImage.startsWith(r + '@'))
+  validations:
+    - expression: >-
+        !variables.creating ||
+        namespaceObject.metadata.?labels[?'{{ .Values.webhook.namespaceLabel }}'].orValue('') == '{{ .Values.webhook.namespaceLabelValue }}'
+      reason: Forbidden
+      message: >-
+        g0efilter: the namespace requires filtering, so it must also carry
+        {{ .Values.webhook.namespaceLabel }}={{ .Values.webhook.namespaceLabelValue }} for the webhook to inject the sidecar
+    - expression: >-
+        !variables.creating ||
+        (object.metadata.?labels[?'g0efilter.g0lab.com/inject'].orValue('') != 'false' &&
+        object.metadata.?annotations[?'g0efilter.g0lab.com/inject'].orValue('') != 'false')
+      reason: Forbidden
+      message: 'g0efilter: the namespace requires filtering, so a pod cannot opt out of injection'
+    - expression: >-
+        !variables.creating ||
+        !(object.spec.?hostNetwork.orValue(false) || object.spec.?hostPID.orValue(false) ||
+        object.spec.?hostIPC.orValue(false) ||
+        object.spec.?volumes.orValue([]).exists(v, has(v.hostPath)))
+      reason: Forbidden
+      message: >-
+        g0efilter: the namespace requires filtering, so a pod cannot use the host's
+        network, process or IPC namespace, or a hostPath volume
+    - expression: >-
+        !variables.creating ||
+        (size(variables.sidecars) == 1 && variables.inits[0].name == 'g0efilter' &&
+        variables.imageAllowed)
+      reason: Forbidden
+      message: >-
+        g0efilter: the namespace requires filtering, so the pod needs the injected
+        g0efilter sidecar, first among its init containers, from an allowed image
+    - expression: >-
+        variables.creating || size(variables.sidecars) == 0 || variables.imageAllowed ||
+        oldObject.spec.?initContainers.orValue([]).exists(c, c.name == 'g0efilter' &&
+        c.image == variables.sidecarImage)
+      reason: Forbidden
+      message: 'g0efilter: the namespace requires filtering, so the sidecar image can change only to an allowed one'
+    - expression: >-
+        !variables.creating || variables.sidecars.all(s,
+        s.?restartPolicy.orValue('') == 'Always' &&
+        !s.?securityContext.?privileged.orValue(false) &&
+        s.?securityContext.?capabilities.?add.orValue([]).all(a, a == 'NET_ADMIN') &&
+        s.?env.orValue([]).exists(e, e.name == 'ENFORCE') &&
+        s.?env.orValue([]).all(e, e.name != 'ENFORCE' || e.?value.orValue('') == 'block') &&
+        object.spec.?volumes.orValue([]).exists(v, v.name == 'g0efilter-policy' &&
+        v.?configMap.?name.orValue('').startsWith('g0efilter-')))
+      reason: Forbidden
+      message: >-
+        g0efilter: the namespace requires filtering, so the sidecar must block (not
+        audit), add only NET_ADMIN and mount the controller's policy ConfigMap
+    - expression: >-
+        !variables.creating || variables.workloads.all(c,
+        !c.?securityContext.?privileged.orValue(false) &&
+        c.?securityContext.?capabilities.?add.orValue([]).all(a,
+        variables.allowedCapabilities.exists(k, a.upperAscii() in [k, 'CAP_' + k])) &&
+        (c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d.upperAscii() in ['ALL', 'CAP_ALL']) ||
+        variables.dropped.all(n, c.?securityContext.?capabilities.?drop.orValue([]).exists(d,
+        d.upperAscii() in [n, 'CAP_' + n]))))
+      reason: Forbidden
+      message: >-
+        g0efilter: the namespace requires filtering, so every other container must
+        drop NET_RAW and NET_ADMIN, add only Pod Security baseline capabilities, and
+        not be privileged
+    - expression: >-
+        !variables.debugging || object.spec.?ephemeralContainers.orValue([]).all(c,
+        c.?targetContainerName.orValue('') != 'g0efilter' &&
+        !c.?securityContext.?privileged.orValue(false) &&
+        c.?securityContext.?capabilities.?add.orValue([]).all(a,
+        variables.allowedCapabilities.exists(k, a.upperAscii() in [k, 'CAP_' + k])) &&
+        (c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d.upperAscii() in ['ALL', 'CAP_ALL']) ||
+        variables.dropped.all(n, c.?securityContext.?capabilities.?drop.orValue([]).exists(d,
+        d.upperAscii() in [n, 'CAP_' + n]))))
+      reason: Forbidden
+      message: >-
+        g0efilter: the namespace requires filtering, so a debug container must not
+        target the sidecar, must drop NET_RAW and NET_ADMIN, add only Pod Security
+        baseline capabilities (not the general profile's SYS_PTRACE), and not be privileged
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "g0efilter-controller.mandatoryName" . }}
+  labels:
+    {{- include "g0efilter-controller.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "g0efilter-controller.mandatoryName" . }}
+  validationActions: ['Deny']
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - key: g0efilter.g0lab.com/mandatory
+          operator: In
+          values: ['true']
+        {{- /* Never the namespaces the webhook skips: no pod there could be admitted. */}}
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values:
+            {{- $excluded := concat (list .Release.Namespace) .Values.webhook.excludedNamespaces | uniq }}
+            {{- toYaml $excluded | nindent 12 }}
+{{- end }}

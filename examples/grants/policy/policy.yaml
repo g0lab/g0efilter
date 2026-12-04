@@ -1,0 +1,5 @@
+allowlist:
+  domains:
+    # The relay's own requests pass through the filter too.
+    - 'tcp/approver.grants.internal:8443'
+    - 'tcp/github.com:443'

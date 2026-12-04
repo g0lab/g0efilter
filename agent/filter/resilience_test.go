@@ -101,7 +101,7 @@ func TestDispatchConnContainsHandlerPanic(t *testing.T) {
 		panic("malformed input")
 	}
 
-	dispatchConn(t.Context(), nil, server, handler, newMatcher(nil), Options{Logger: lg}, "https")
+	dispatchConn(t.Context(), nil, server, handler, patternRules(nil), Options{Logger: lg}, "https")
 
 	<-done
 
@@ -125,7 +125,7 @@ func TestDispatchConnClosesConnectionOnPanic(t *testing.T) {
 		panic("before the handler registers its own close")
 	}
 
-	dispatchConn(t.Context(), nil, server, handler, newMatcher(nil), Options{Logger: lg}, "https")
+	dispatchConn(t.Context(), nil, server, handler, patternRules(nil), Options{Logger: lg}, "https")
 
 	_ = client.SetReadDeadline(time.Now().Add(5 * time.Second))
 
@@ -152,7 +152,7 @@ func TestDispatchConnReleasesSemaphoreOnPanic(t *testing.T) {
 			panic("boom")
 		}
 
-		dispatchConn(t.Context(), sem, server, handler, newMatcher(nil), Options{Logger: lg}, "https")
+		dispatchConn(t.Context(), sem, server, handler, patternRules(nil), Options{Logger: lg}, "https")
 		<-done
 	}
 
@@ -185,7 +185,7 @@ func TestDispatchConnAbandonsQueuedConnectionOnCancel(t *testing.T) {
 	go func() {
 		defer close(returned)
 
-		dispatchConn(ctx, sem, server, handler, newMatcher(nil), Options{Logger: lg}, "https")
+		dispatchConn(ctx, sem, server, handler, patternRules(nil), Options{Logger: lg}, "https")
 	}()
 
 	select {
@@ -263,7 +263,7 @@ func TestAcceptLoopBacksOffOnPersistentFailure(t *testing.T) {
 
 	handler := func(_ net.Conn, _ *hostMatcher, _ Options) error { return nil }
 
-	acceptLoop(ctx, ln, lg, nil, handler, newMatcher(nil), Options{Logger: lg}, "https")
+	acceptLoop(ctx, ln, lg, nil, handler, patternRules(nil), Options{Logger: lg}, "https")
 
 	attempts := ln.attempts.Load()
 
@@ -352,7 +352,7 @@ func TestAcceptLoopResetsBackoffAfterSuccess(t *testing.T) {
 		return conn.Close()
 	}
 
-	acceptLoop(ctx, ln, lg, nil, handler, newMatcher(nil), Options{Logger: lg}, "https")
+	acceptLoop(ctx, ln, lg, nil, handler, patternRules(nil), Options{Logger: lg}, "https")
 
 	t.Cleanup(func() {
 		for _, c := range ln.conns {
@@ -402,7 +402,7 @@ func TestServeTCPSurvivesAPanickingHandler(t *testing.T) {
 	serveErr := make(chan error, 1)
 
 	go func() {
-		serveErr <- serveTCP(ctx, addr, lg, handler, newMatcher(nil), opts, "https")
+		serveErr <- serveTCP(ctx, addr, lg, handler, patternRules(nil), opts, "https")
 	}()
 
 	waitFor(t, "the https listener to log that it is up", func() bool {
@@ -620,7 +620,7 @@ func TestServeTCPReleasesThePortBeforeReturning(t *testing.T) {
 		returned := make(chan error, 1)
 
 		go func() {
-			returned <- serveTCP(ctx, addr, lg, handler, newMatcher(nil), Options{Logger: lg}, "https")
+			returned <- serveTCP(ctx, addr, lg, handler, patternRules(nil), Options{Logger: lg}, "https")
 		}()
 
 		waitForBind(t, returned, "serveTCP to bind "+addr, func() bool { return tcpListening(t, addr) })
@@ -670,7 +670,7 @@ func TestAcceptLoopReturnsOnAClosedListener(t *testing.T) {
 	go func() {
 		defer close(returned)
 
-		acceptLoop(t.Context(), ln, lg, nil, handler, newMatcher(nil), Options{Logger: lg}, "https")
+		acceptLoop(t.Context(), ln, lg, nil, handler, patternRules(nil), Options{Logger: lg}, "https")
 	}()
 
 	select {

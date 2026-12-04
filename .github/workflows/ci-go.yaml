@@ -6,6 +6,10 @@ on:
     branches:
       - main
 
+  push:
+    branches:
+      - main
+
   workflow_dispatch:
 
   schedule:
@@ -20,7 +24,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GOLANGCI_LINT_VERSION: latest
+  # renovate: datasource=github-releases depName=golangci/golangci-lint
+  GOLANGCI_LINT_VERSION: 'v2.15.0'
   GOWORK: 'off'
 
 jobs:
@@ -58,21 +63,30 @@ jobs:
           path: |
             ${{ steps.go-cache.outputs.build }}
             ${{ steps.go-cache.outputs.modules }}
-          key: ci-go-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('**/go.sum') }}
+          key: ci-go-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('**/go.sum', 'scripts/install-tools.sh') }}
           restore-keys: |
             ci-go-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ steps.go.outputs.go-version }}-
 
       - name: Set up kubectl
         uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5
 
-      - name: Set up Helm
-        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+      - name: Install Helm
+        run: scripts/install-tools.sh helm
 
       - name: Lint agent module
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
         with:
           version: '${{ env.GOLANGCI_LINT_VERSION }}'
           working-directory: agent
+          args: >
+            --timeout=10m
+            ./...
+
+      - name: Lint grants module
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          version: '${{ env.GOLANGCI_LINT_VERSION }}'
+          working-directory: grants
           args: >
             --timeout=10m
             ./...
@@ -104,23 +118,22 @@ jobs:
             --timeout=10m
             ./...
 
-      # Installs ct; scripts/test-go.sh lints the changed charts with it.
-      - name: Lint charts
-        uses: helm/chart-testing-action@720270857a28afd41e2426521a7801db09e9b510 # v2.9.0
-
       - name: Test
         run: scripts/test-go.sh --skip-lint
 
+      # Only main holds a secret: a pull_request job runs the branch's code.
       - name: Upload coverage
+        if: github.ref == 'refs/heads/main'
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: agent/coverage.txt,tests/coverage.txt,controller/coverage.txt
+          files: agent/coverage.txt,grants/coverage.txt,tests/coverage.txt,controller/coverage.txt
 
       # The release people run can stay affected after main is fixed, for example by a
-      # Go patch release, until a new g0efilter release ships it.
+      # Go patch release, until a new g0efilter release ships it. Not on a push, which
+      # cannot fix it and would turn main red until the next release.
       - name: Scan the latest release
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -129,8 +142,13 @@ jobs:
             --pattern checksums.txt --pattern '*_linux_amd64.tar.gz'
           cd "$dir"
           sha256sum --ignore-missing -c checksums.txt
-          tar -xzf ./*_linux_amd64.tar.gz g0efilter g0efilter-controller
-          for binary in g0efilter g0efilter-controller; do
+          binaries=(g0efilter g0efilter-controller)
+          # Optional only until a release ships it; then it belongs in the list above.
+          if tar -tzf ./*_linux_amd64.tar.gz g0efilter-grants > /dev/null 2>&1; then
+            binaries+=(g0efilter-grants)
+          fi
+          tar -xzf ./*_linux_amd64.tar.gz "${binaries[@]}"
+          for binary in "${binaries[@]}"; do
             "$GITHUB_WORKSPACE/scripts/govulncheck.sh" -mode=binary "$binary"
           done
 

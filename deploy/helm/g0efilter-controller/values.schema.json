@@ -162,6 +162,24 @@
         }
       }
     },
+    "mandatory": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "allowedImages": {
+          "description": "Image repositories, without a tag or digest, compared up to the ':' or '@' that follows.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9._/:-]*[a-z0-9])?$"
+          }
+        }
+      }
+    },
     "metrics": {
       "type": "object",
       "additionalProperties": false,

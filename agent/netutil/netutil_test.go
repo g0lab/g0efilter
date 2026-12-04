@@ -148,7 +148,7 @@ func TestMarkedResolverDialsTCPFallback(t *testing.T) {
 	}
 }
 
-func TestMarkedDNSDialerPortRange(t *testing.T) {
+func TestMarkedDNSDialerPicksRandomPortsInThePinnedRange(t *testing.T) {
 	t.Parallel()
 
 	var lc net.ListenConfig
@@ -162,7 +162,7 @@ func TestMarkedDNSDialerPortRange(t *testing.T) {
 
 	seen := make(map[int]struct{})
 
-	for range 3 {
+	for range 16 {
 		conn, dErr := MarkedDNSDialer(2*time.Second).Dial("udp", pc.LocalAddr().String())
 		if dErr != nil {
 			t.Fatalf("dial failed: %v", dErr)
@@ -182,7 +182,8 @@ func TestMarkedDNSDialerPortRange(t *testing.T) {
 		_ = conn.Close()
 	}
 
-	if len(seen) != 3 {
-		t.Errorf("expected 3 distinct rotated ports, got %d", len(seen))
+	// Sixteen picks from 4000 ports all landing on one is a broken generator.
+	if len(seen) < 2 {
+		t.Errorf("16 dials used %d distinct ports", len(seen))
 	}
 }

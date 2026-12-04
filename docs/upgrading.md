@@ -1,5 +1,65 @@
 # Upgrading
 
+## From 0.11: tighter defaults
+
+- **Notification URLs.** The agent now sends alerts itself rather than through
+  shoutrrr, with the same URL format. It refuses `skiptlsverify` under any
+  spelling, OAuth2 token refresh for `smtp`, and named templates for `generic`; a
+  refused URL is logged as `notification.target_invalid` and skipped, as before.
+  A service that answers with a redirect is no longer followed: the send fails.
+  In a burst, alerts past a bounded queue are dropped and logged as
+  `notification.dropped`. See [notifications](configuration.md#notifications).
+- **dns-strict.** Only the query's own answers open addresses, and
+  special-purpose addresses such as `169.254.169.254` or loopback open only if
+  the IP allowlist covers them; see [DNS-strict mode](modes.md#dns-strict-mode).
+  Refusals are logged as `dns.resolved_ip_refused`. A later, shorter answer for
+  an address no longer cuts short the entry another answer opened.
+- **Grants files.** A grants file may carry `validUntil`. The relay sets it to the
+  expiry of the grant set it last verified, and g0efilter withdraws the file's
+  grants once it passes, even if the relay has stopped: within five minutes of
+  the relay's last sync. Files without it behave as before. A grant withdrawn
+  this way logs `policy.grant_expired` with `valid_until`. In dns-strict, an
+  answer that only grants allow carries a TTL no longer than that.
+- **Grant relay.** The relay reports a grant in force only while g0efilter is
+  ready, its DNS proxy is listening and it reports the relay's file, rechecked
+  every 10 seconds. Its local HTTP API refuses cross-origin browser requests
+  (403).
+- **Approval service.** It stops, logging `grants.state_uncertain`, if it cannot
+  sync its state directory after saving, so the restart reads back whether the
+  last decision was kept. A failed webhook is logged by scheme and host only.
+- **Kubernetes DNS.** In `dns` and `dns-strict`, a pod could not resolve an
+  allowed external name without a trailing dot: its first, search-domain form was
+  sinkholed and the resolver stopped there. The proxy now answers that form
+  `NXDOMAIN`, and no longer logs or alerts on it.
+- **DNS forwarding.** Client EDNS options are no longer forwarded upstream, and
+  the advertised payload is capped at 1232 bytes. `NOTIFY` is answered `NOTIMP`,
+  and a query with more than one OPT record `FORMERR` (RFC 6891).
+- **Proxy ports.** The active mode's proxy ports take only traffic g0efilter
+  redirected or that arrives on loopback; anything sent straight to them from
+  another host is dropped. Using the agent as a resolver for other hosts no
+  longer works.
+- **Kubernetes webhook.** Injection drops `NET_RAW` and `NET_ADMIN` from workload
+  containers, and refuses a pod with a privileged container or one that adds
+  them. The Helm chart and Kustomize component cannot change your containers:
+  drop both yourself; see [Kubernetes](kubernetes.md).
+- **Shared process namespaces.** The webhook refuses a pod that adds `SYS_PTRACE`
+  when it shares its process namespace (`shareProcessNamespace` or `hostPID`),
+  and `kubectl debug --profile=general` in such a pod; use `--profile=baseline`
+  or `--profile=restricted`. A pod the webhook skips, or no policy selects, is
+  now admitted only once the webhook has read its namespace.
+- **Mandatory filtering (new, opt-in).** On Kubernetes 1.30 or later, set
+  `mandatory.enabled=true` or `kubectl apply -k deploy/mandatory`, then label
+  namespaces `g0efilter.g0lab.com/mandatory=true`; see
+  [mandatory filtering](kubernetes.md#mandatory-filtering).
+- **Helm 4.** `--post-renderer` now takes only a plugin name; pipe
+  `helm template` through `deploy/helm/post-renderer.sh` instead; see
+  [Helm post-renderer](kubernetes.md#helm-post-renderer).
+- **Releases.** A release appears on GitHub only once every asset is uploaded,
+  signed and checked; the images' `vN` and `latest` tags and the Helm index move
+  after that. Archives are now reproducible (each member stamped with the commit
+  time, owned by 0:0), so their checksums differ from earlier releases' even
+  where the contents match; see [Verifying releases](verifying.md).
+
 ## From 0.10: dashboard removed
 
 The dashboard, its `g0lab/g0efilter-dashboard` image and the

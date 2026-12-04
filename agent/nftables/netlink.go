@@ -76,6 +76,7 @@ var (
 	chainTypes = map[string]nft.ChainType{"filter": nft.ChainTypeFilter, "nat": nft.ChainTypeNAT}
 
 	chainHooks = map[string]*nft.ChainHook{
+		"input":      nft.ChainHookInput,
 		"output":     nft.ChainHookOutput,
 		"forward":    nft.ChainHookForward,
 		"prerouting": nft.ChainHookPrerouting,
@@ -89,6 +90,10 @@ var (
 		"related":     expr.CtStateBitRELATED,
 		"new":         expr.CtStateBitNEW,
 	}
+
+	// ctStatuses are conntrack status bits (IPS_DST_NAT is bit 5 in the kernel's
+	// nf_conntrack_common.h); dnat covers REDIRECT, which is a DNAT.
+	ctStatuses = map[string]uint32{"dnat": 1 << 5}
 )
 
 // CONCURRENCY: applies and dns-strict updates check their context under this lock,
@@ -110,6 +115,8 @@ func applyRuleset(ctx context.Context, ruleset string) error {
 		if err != nil {
 			return fmt.Errorf("apply nftables ruleset: %w", err)
 		}
+
+		forgetResolved()
 
 		return nil
 	})
@@ -752,6 +759,7 @@ var rulePatterns = []rulePattern{
 	{[]string{"oifname", "$"}, ifnameMatch(expr.MetaKeyOIFNAME)},
 	{[]string{"iifname", "$"}, ifnameMatch(expr.MetaKeyIIFNAME)},
 	{[]string{"ct", "state", "$"}, ruleCompiler.ctState},
+	{[]string{"ct", "status", "$"}, ruleCompiler.ctStatus},
 	{[]string{"meta", "mark", "$"}, ruleCompiler.metaMark},
 	{[]string{"$", "dport", "$"}, ruleCompiler.dport},
 	{[]string{"$", "type", "$"}, ruleCompiler.icmpType},
@@ -1023,6 +1031,22 @@ func (ruleCompiler) ctState(args []string) ([]expr.Any, error) {
 		&expr.Bitwise{
 			SourceRegister: 1, DestRegister: 1, Len: 4,
 			Mask: binaryutil.NativeEndian.PutUint32(bits), Xor: binaryutil.NativeEndian.PutUint32(0),
+		},
+		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: binaryutil.NativeEndian.PutUint32(0)},
+	}, nil
+}
+
+func (ruleCompiler) ctStatus(args []string) ([]expr.Any, error) {
+	bit, ok := ctStatuses[args[0]]
+	if !ok {
+		return nil, fmt.Errorf("%w: ct status %q", errRulesetSyntax, args[0])
+	}
+
+	return []expr.Any{
+		&expr.Ct{Register: 1, Key: expr.CtKeySTATUS},
+		&expr.Bitwise{
+			SourceRegister: 1, DestRegister: 1, Len: 4,
+			Mask: binaryutil.NativeEndian.PutUint32(bit), Xor: binaryutil.NativeEndian.PutUint32(0),
 		},
 		&expr.Cmp{Op: expr.CmpOpNeq, Register: 1, Data: binaryutil.NativeEndian.PutUint32(0)},
 	}, nil

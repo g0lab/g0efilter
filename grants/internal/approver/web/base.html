@@ -1,0 +1,24 @@
+{{define "base"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} - g0efilter grants</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+<a class="home" href="/">g0efilter grants</a>
+{{- with .User}}
+<form method="post" action="/logout">
+<input type="hidden" name="csrf" value="{{$.CSRF}}">
+<span>{{.}}</span> <button type="submit">Sign out</button>
+</form>
+{{- end}}
+</header>
+<main>
+{{template "content" .}}
+</main>
+</body>
+</html>
+{{end}}

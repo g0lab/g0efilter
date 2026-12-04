@@ -11,7 +11,9 @@ on:
         type: string
 
 permissions:
+  checks: read  # Confirm the required checks passed on the tree to tag.
   contents: read
+  pull-requests: read  # Find the release pull request merged as main's head.
 
 concurrency:
   group: tag-release
@@ -86,6 +88,13 @@ jobs:
 
       - name: Validate version pins
         run: go -C tests test -count=1 ./repo/...
+
+      # The release pull request ran every suite; tag only the tree they passed on.
+      - name: Require a tree the required checks passed on
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: .github/scripts/tested-release.sh "$(git rev-parse HEAD)" "${RELEASE_TAG#v}"
 
       - name: Create release tag
         env:

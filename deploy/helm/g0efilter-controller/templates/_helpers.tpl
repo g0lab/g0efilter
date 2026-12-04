@@ -70,3 +70,43 @@ g0efilter-sidecar-injector
 {{- fail "networkPolicy.apiServerCIDRs must contain at least one API-server source CIDR when webhook network isolation is enabled" -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "g0efilter-controller.mandatoryName" -}}
+{{- if or .Values.nameOverride .Values.fullnameOverride -}}
+{{- printf "%s-mandatory" (include "g0efilter-controller.fullname" .) -}}
+{{- else -}}
+g0efilter-mandatory
+{{- end -}}
+{{- end -}}
+
+{{/* A CEL list literal of the given strings, which the schema keeps free of quotes. */}}
+{{- define "g0efilter-controller.celList" -}}
+{{- $quoted := list -}}
+{{- range . -}}
+{{- $quoted = append $quoted (printf "'%s'" .) -}}
+{{- end -}}
+[{{ join ", " $quoted }}]
+{{- end -}}
+
+{{/*
+Mandatory filtering rests on the webhook: without it, or with failurePolicy Ignore,
+a pod could bring its own sidecar, which the admission policy cannot tell apart.
+*/}}
+{{- define "g0efilter-controller.validateMandatory" -}}
+{{- if not .Values.webhook.enabled -}}
+{{- fail "mandatory.enabled needs webhook.enabled: only the webhook's sidecar is accepted in a mandatory namespace" -}}
+{{- end -}}
+{{- if ne .Values.webhook.failurePolicy "Fail" -}}
+{{- fail "mandatory.enabled needs webhook.failurePolicy Fail: with Ignore, an unreachable webhook would admit a pod's own sidecar" -}}
+{{- end -}}
+{{- $image := .Values.sidecar.image | default "docker.io/g0lab/g0efilter:" -}}
+{{- $allowed := false -}}
+{{- range .Values.mandatory.allowedImages -}}
+{{- if or (hasPrefix (printf "%s:" .) $image) (hasPrefix (printf "%s@" .) $image) -}}
+{{- $allowed = true -}}
+{{- end -}}
+{{- end -}}
+{{- if not $allowed -}}
+{{- fail (printf "mandatory.allowedImages must include the repository of the injected sidecar image %q" $image) -}}
+{{- end -}}
+{{- end -}}

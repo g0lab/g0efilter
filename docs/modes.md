@@ -11,7 +11,10 @@ pass through directly. Other traffic is handled by `FILTER_MODE`.
 
 > [!NOTE]
 > Workloads must not listen on g0efilter's internal HTTP, HTTPS, or DNS ports.
-> The defaults are 65080, 65443, and 65053.
+> The defaults are 65080, 65443, and 65053. The active mode's proxies take only
+> traffic g0efilter redirected to them or that arrives on loopback. A query or
+> connection sent straight to one of those ports from another host is dropped,
+> in audit mode too.
 
 ## HTTPS mode
 
@@ -25,11 +28,18 @@ are reset. Other destination ports are blocked unless their IP is allowed.
 This mode works well with CDNs and changing IPs. It only checks domains on ports
 80 and 443, and blocks TLS clients that omit SNI under a default-deny policy.
 
+HTTPS mode checks the name a client presents, not the address it connects to: a
+workload can send an allowed `Host` or SNI to any address on those ports. Use
+`dns-strict` where workloads are untrusted, which allows only addresses that
+allowed names resolved to.
+
 ## DNS mode
 
 g0efilter redirects TCP and UDP DNS traffic on port 53 to its DNS proxy. Allowed
 domains resolve normally. Blocked A and AAAA queries return sinkhole addresses;
-other blocked query types return `NXDOMAIN`.
+other blocked query types return `NXDOMAIN`. A sinkhole answer is cached for
+`DNS_BLOCKED_TTL` seconds (60 by default); lower it so a client sees a newly
+allowed domain on its next try.
 
 If an unlisted domain resolves to an allowed IP, only its allowed addresses are
 returned. This check applies only when the policy contains allowed IPs.
@@ -41,6 +51,11 @@ On Kubernetes the proxy discovers its upstream from the pod's `/etc/resolv.conf`
 so cluster DNS needs no configuration. Loopback nameservers are skipped, because a
 pod that inherited a host stub resolver would otherwise forward into its own empty
 network namespace. Outside Kubernetes the default is Docker's `127.0.0.11:53`.
+
+A pod's resolver tries a short name under each search domain first. The proxy
+answers `NXDOMAIN` itself for an expansion of an allowed name, such as
+`api.example.com.default.svc.cluster.local`, so the resolver goes on to the name
+itself; any other refused name still gets the sinkhole.
 
 Set `DNS_UPSTREAMS` (or `dns.upstreams` in the Helm library chart and
 `spec.sidecar.dns.upstreams` in an `EgressPolicy`) only to send external lookups
@@ -56,11 +71,27 @@ DNS-strict starts with DNS mode, then adds each allowed A or AAAA answer to a
 temporary nftables set. Connections are allowed only when their destination is
 in that set or the IP allowlist.
 
+Only the query's own answers are added: in a `NOERROR` reply to an A or AAAA
+query, the IN records of that type owned by the query name or by a name on its
+CNAME chain (followed for up to 16 hops). Other records reach the client but are
+not added.
+
+An answer that is a special-purpose address is never added unless the IP
+allowlist covers it: loopback, unspecified and `0.0.0.0/8`, link-local
+(including the cloud metadata address `169.254.169.254`), multicast, broadcast,
+and the IPv4-mapped forms of these. The reply still reaches the client, and the
+agent logs `dns.resolved_ip_refused`.
+
 Use it when allowed domains serve protocols or ports other than HTTP and HTTPS,
 but direct-IP and alternate-DNS bypasses must still be blocked.
 
-Entries follow the DNS TTL, with a 60-second minimum and 24-hour maximum.
-Existing connections survive expiry. A policy reload clears resolved entries.
+Entries follow the DNS TTL, with a 60-second minimum and 24-hour maximum, and
+never outlive the [grant](policy.md#grants) that allowed them. A later, shorter
+answer for the same address never cuts an entry short: another name or a longer
+grant may share it. An answer that only grants allow has its TTL lowered to the
+time left before the last of them lapses, so the client asks again before its
+addresses close. Existing connections survive expiry. A reload that rebuilds
+the ruleset clears resolved entries; adding a domain or grant does not.
 
 DNS-strict also:
 

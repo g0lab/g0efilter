@@ -5,7 +5,9 @@ g0efilter is a Go egress-filtering sidecar with Kubernetes packaging, a controll
 ## Repository
 
 * `agent/` and `controller/` are separate Go modules joined by the committed root `go.work`. The split keeps `controller-runtime` out of the agent's production dependency tree.
-* `deploy/` contains the Kustomize, Helm, and Helm post-renderer implementations. They must inject the same sidecar configuration.
+* `grants/` is the grant approval service, relay and MCP server (`g0efilter-grants`), a separate module for its OIDC and JOSE dependencies. It imports the agent's grant rules through a local `replace`, so both always agree on what a grant may name; `grants/api/` specifies its HTTP APIs, and tests check every documented operation is served.
+* Releases publish one agent image holding both `/app/g0efilter` and `/app/g0efilter-grants`. Never give the grants binary a file capability: the approver and relay run it with none, and E2E phase 15 checks it starts that way.
+* `deploy/` contains the Kustomize, Helm, and Helm post-renderer implementations. They must inject the same sidecar configuration. `deploy/mandatory` is the opt-in admission policy for mandatory filtering; the controller chart renders the same objects, and `tests/manifests/mandatory_test.go` checks they match.
 * `tests/` is a Go module for manifest and repository-wide tests; nested `tests/e2e/` remains isolated.
 
 Prefer inspecting the repository tree over maintaining detailed package lists here.
@@ -73,3 +75,4 @@ Use `-run` to select a suite when appropriate. See `tests/e2e/README.md` for det
 * Never write a Go implementation comment longer than two lines. Exported declarations outside test files, CRD fields, generated files and tool directives are exempt. A block opening with `SECURITY:`, `CONCURRENCY:` or `COMPAT:` may use up to eight prose lines; `tests/repo/comments_test.go` checks the Go comments a change touches. Other languages follow the same preference but are left to review.
 * Always reread the comments you added before finishing and delete the ones the code already explains.
 * Never use Unicode unless required by the file, fixture, or domain; use ASCII.
+* Go code and comments use US spelling: `misspell` runs with `locale: US` (`.golangci.yaml`).

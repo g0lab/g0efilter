@@ -203,3 +203,26 @@ func TestHandleDoesNotTreatAPanicAsADenial(t *testing.T) {
 		t.Errorf("a panic must not be recorded as a policy denial:\n%s", out.String())
 	}
 }
+
+func TestAGrantChangeIsNotCountedAsAConnection(t *testing.T) {
+	t.Parallel()
+
+	registry := metrics.New()
+	shipper := &Shipper{metrics: registry}
+
+	shipper.Handle(t.Context(), time.Now(), slog.LevelInfo, "policy.grant_added", map[string]any{
+		keyComponent: "policy",
+		"action":     actions.ActionPolicy,
+	})
+
+	var out strings.Builder
+
+	err := registry.Render(&out)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+
+	if strings.Contains(out.String(), `component="policy"`) {
+		t.Errorf("a grant change was counted as traffic:\n%s", out.String())
+	}
+}

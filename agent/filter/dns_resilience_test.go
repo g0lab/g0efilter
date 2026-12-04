@@ -3,24 +3,36 @@ package filter
 
 import (
 	"context"
+	"net"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/g0lab/g0efilter/agent/recovery"
-	"github.com/miekg/dns"
 )
 
 // UDP has no handshake to probe with, so only an answer shows the listener is up.
 func dnsAnswersUDP(t *testing.T, addr string) bool {
 	t.Helper()
 
-	client := &dns.Client{Net: "udp", Timeout: 100 * time.Millisecond}
+	var d net.Dialer
 
-	msg := new(dns.Msg)
-	msg.SetQuestion("blocked.invalid.", dns.TypeA)
+	conn, err := d.DialContext(t.Context(), "udp", addr)
+	if err != nil {
+		return false
+	}
 
-	_, _, err := client.ExchangeContext(t.Context(), msg, addr)
+	defer func() { _ = conn.Close() }()
+
+	_ = conn.SetDeadline(time.Now().Add(100 * time.Millisecond))
+
+	_, err = conn.Write(queryPacket(t, "blocked.invalid.", typeA, 0))
+	if err != nil {
+		return false
+	}
+
+	buf := make([]byte, dnsMinUDPSize)
+	_, err = conn.Read(buf)
 
 	return err == nil
 }
@@ -29,7 +41,7 @@ type panicWriter struct {
 	mockDNSResponseWriter
 }
 
-func (p *panicWriter) WriteMsg(*dns.Msg) error {
+func (p *panicWriter) Reply(*dnsResponse) error {
 	panic("panic while answering")
 }
 
@@ -38,12 +50,9 @@ func TestDNSHandleContainsPanic(t *testing.T) {
 
 	lg, buf := testLogger()
 
-	handler := createDNSHandler([]string{"example.com"}, Options{Logger: lg})
+	handler := createDNSHandler(patternRules([]string{"example.com"}), Options{Logger: lg})
 
-	request := new(dns.Msg)
-	request.SetQuestion("blocked.example.org.", dns.TypeA)
-
-	handler.handle(&panicWriter{}, request)
+	handler.handle(&panicWriter{}, newQuery(t, "blocked.example.org.", typeA))
 
 	if !strings.Contains(buf.String(), recovery.PanicMessage) {
 		t.Fatalf("panic in the DNS handler was not contained: %q", buf.String())
@@ -59,7 +68,7 @@ func TestDNSHandleContainsPanicOnMalformedRequest(t *testing.T) {
 
 	lg, buf := testLogger()
 
-	handler := createDNSHandler([]string{"example.com"}, Options{Logger: lg})
+	handler := createDNSHandler(patternRules([]string{"example.com"}), Options{Logger: lg})
 
 	handler.handle(&mockDNSResponseWriter{}, nil)
 
@@ -76,7 +85,7 @@ func TestRunDNSServersStopsSiblingWhenOneFails(t *testing.T) {
 	addr := reservedAddr(t)
 
 	opts := Options{Logger: lg, ListenAddr: addr}
-	handler := createDNSHandler([]string{"example.com"}, opts)
+	handler := createDNSHandler(patternRules([]string{"example.com"}), opts)
 	udpSrv, tcpSrv := setupDNSServers(addr, handler)
 
 	returned := make(chan error, 1)
@@ -89,10 +98,7 @@ func TestRunDNSServersStopsSiblingWhenOneFails(t *testing.T) {
 		return tcpListening(t, addr) && dnsAnswersUDP(t, addr)
 	})
 
-	err := tcpSrv.Shutdown()
-	if err != nil {
-		t.Fatalf("shutdown tcp: %v", err)
-	}
+	tcpSrv.shutdown()
 
 	select {
 	case runErr := <-returned:
@@ -116,7 +122,7 @@ func TestRunDNSServersReturnsNilOnCancellation(t *testing.T) {
 	addr := reservedAddr(t)
 
 	opts := Options{Logger: lg, ListenAddr: addr}
-	handler := createDNSHandler([]string{"example.com"}, opts)
+	handler := createDNSHandler(patternRules([]string{"example.com"}), opts)
 	udpSrv, tcpSrv := setupDNSServers(addr, handler)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -144,5 +150,31 @@ func TestRunDNSServersReturnsNilOnCancellation(t *testing.T) {
 
 	if tcpPortHeld(t, addr) {
 		t.Error("the TCP port was still held after shutdown")
+	}
+}
+
+// An approval relay waits on this before it tells a workload a grant works, so it
+// must come only once both sockets answer.
+func TestOnListeningReportsOnceBothDNSSocketsAnswer(t *testing.T) {
+	t.Parallel()
+
+	lg, _ := testLogger()
+	addr := reservedAddr(t)
+	listening := make(chan struct{})
+
+	opts := Options{Logger: lg, ListenAddr: addr, OnListening: func() { close(listening) }}
+	handler := createDNSHandler(patternRules([]string{"example.com"}), opts)
+	udpSrv, tcpSrv := setupDNSServers(addr, handler)
+
+	go func() { _ = runDNSServers(t.Context(), udpSrv, tcpSrv, handler.upstreams, opts) }()
+
+	select {
+	case <-listening:
+	case <-time.After(10 * time.Second):
+		t.Fatal("OnListening was not called")
+	}
+
+	if !tcpListening(t, addr) || !dnsAnswersUDP(t, addr) {
+		t.Error("OnListening came before both DNS sockets answered")
 	}
 }

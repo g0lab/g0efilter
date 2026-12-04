@@ -47,10 +47,17 @@ func testScheme(t *testing.T) *runtime.Scheme {
 func newInjector(t *testing.T, objects ...client.Object) *g0webhook.Injector {
 	t.Helper()
 
+	return newInjectorIn(t, nil, objects...)
+}
+
+// newInjectorIn serves a namespace carrying nsLabels.
+func newInjectorIn(t *testing.T, nsLabels map[string]string, objects ...client.Object) *g0webhook.Injector {
+	t.Helper()
+
 	scheme := testScheme(t)
 	withDependencies := make([]client.Object, 0, 1+len(objects))
 	withDependencies = append(withDependencies,
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNS}})
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNS, Labels: nsLabels}})
 
 	for _, object := range objects {
 		withDependencies = append(withDependencies, object)
@@ -61,10 +68,13 @@ func newInjector(t *testing.T, objects ...client.Object) *g0webhook.Injector {
 		}
 	}
 
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(withDependencies...).Build()
+
 	return &g0webhook.Injector{
-		Client:   fake.NewClientBuilder().WithScheme(scheme).WithObjects(withDependencies...).Build(),
-		Decoder:  admission.NewDecoder(scheme),
-		Defaults: g0webhook.Defaults{Image: testImage},
+		Client:     fakeClient,
+		Namespaces: fakeClient,
+		Decoder:    admission.NewDecoder(scheme),
+		Defaults:   g0webhook.Defaults{Image: testImage},
 	}
 }
 
@@ -639,11 +649,13 @@ func TestDeniesWhenTheConfigMapIsNotOwnedByThePolicy(t *testing.T) {
 	foreign.OwnerReferences = nil
 
 	scheme := testScheme(t)
+	fakeClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNS}}, selected, foreign).Build()
 	injector := &g0webhook.Injector{
-		Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNS}}, selected, foreign).Build(),
-		Decoder:  admission.NewDecoder(scheme),
-		Defaults: g0webhook.Defaults{Image: testImage},
+		Client:     fakeClient,
+		Namespaces: fakeClient,
+		Decoder:    admission.NewDecoder(scheme),
+		Defaults:   g0webhook.Defaults{Image: testImage},
 	}
 
 	response, _ := admit(t, injector, pod(map[string]string{"app": "web"}, nil))

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"net"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -26,9 +25,6 @@ const (
 	dnsForwardPortLow  = 61000
 	dnsForwardPortHigh = 64999
 )
-
-//nolint:gochecknoglobals // rotating allocator for the forward source ports
-var dnsForwardPort atomic.Uint32
 
 func randomBypassMark() uint32 {
 	for {
@@ -80,10 +76,18 @@ func markedDialer(timeout time.Duration) *net.Dialer {
 	}
 }
 
-// MarkedDNSDialer rotates marked UDP forwards through the pinned source-port range.
+// MarkedDNSDialer binds a marked UDP forward to a random port in the pinned range.
+//
+// SECURITY: a rotating port was predictable; a random one makes an off-path spoofer
+// guess the port as well as the 16-bit query ID. A port in use fails the bind, and
+// the caller picks again.
 func MarkedDNSDialer(timeout time.Duration) *net.Dialer {
+	var value [4]byte
+
+	_, _ = rand.Read(value[:]) // never fails: crypto/rand crashes the program instead
+
 	span := uint32(dnsForwardPortHigh - dnsForwardPortLow + 1)
-	port := dnsForwardPortLow + int(dnsForwardPort.Add(1)%span)
+	port := dnsForwardPortLow + int(binary.BigEndian.Uint32(value[:])%span)
 
 	d := markedDialer(timeout)
 	d.LocalAddr = &net.UDPAddr{IP: nil, Port: port, Zone: ""}
