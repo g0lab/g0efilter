@@ -48,11 +48,16 @@ func globAll(t *testing.T, dir string, patterns ...string) []string {
 	return slices.Concat(sets...)
 }
 
-// mayPinBuilder keeps the walk to build files, so binaries and artifacts are never read.
-func mayPinBuilder(name string) bool {
+// mayPinBuilder keeps the walk to regular build files, so binaries, artifacts, devices
+// and pipes are never read.
+func mayPinBuilder(entry fs.DirEntry) bool {
+	if !entry.Type().IsRegular() {
+		return false
+	}
+
 	return slices.ContainsFunc([]string{"Containerfile*", "Dockerfile*", "*.yaml", "*.yml", "*.md", "*.sh"},
 		func(pattern string) bool {
-			matched, _ := filepath.Match(pattern, name)
+			matched, _ := filepath.Match(pattern, entry.Name())
 
 			return matched
 		})
@@ -83,7 +88,7 @@ func builderImages(t *testing.T) map[string][]builderImage {
 			return nil
 		}
 
-		if !mayPinBuilder(entry.Name()) {
+		if !mayPinBuilder(entry) {
 			return nil
 		}
 

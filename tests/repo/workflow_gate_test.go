@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"testing"
 
 	"go.yaml.in/yaml/v4"
@@ -115,5 +117,53 @@ func checkResultNeeds(t *testing.T, name string, parsed workflow, needs needsLis
 		case !advisory && !needed[id]:
 			t.Errorf("%s job %q is not in the result job's needs, so it cannot block a merge", name, id)
 		}
+	}
+}
+
+// tag-release.yaml tags only a tree on which tested-release.sh found every required
+// check passed, so its list must name exactly the gated workflows' result jobs.
+func TestTestedReleaseRequiresExactlyTheGatedResultJobs(t *testing.T) {
+	t.Parallel()
+
+	script, err := os.ReadFile(filepath.Join("..", "..", ".github", "scripts", "tested-release.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	listed := regexp.MustCompile(`(?m)^REQUIRED=\((.*)\)$`).FindSubmatch(script)
+	if listed == nil {
+		t.Fatal("tested-release.sh has no REQUIRED=(...) line")
+	}
+
+	quoted := regexp.MustCompile(`"([^"]+)"`).FindAllSubmatch(listed[1], -1)
+	required := make([]string, 0, len(quoted))
+
+	for _, match := range quoted {
+		required = append(required, string(match[1]))
+	}
+
+	results := make([]string, 0, len(gatedWorkflows()))
+
+	for _, name := range gatedWorkflows() {
+		content, err := os.ReadFile(filepath.Join("..", "..", name)) //nolint:gosec // a tracked repository path
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var parsed workflow
+
+		err = yaml.Unmarshal(content, &parsed)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+
+		results = append(results, parsed.Jobs["result"].Name)
+	}
+
+	slices.Sort(required)
+	slices.Sort(results)
+
+	if !slices.Equal(required, results) {
+		t.Errorf("tested-release.sh requires %q; the gated workflows' result jobs are %q", required, results)
 	}
 }

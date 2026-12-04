@@ -61,11 +61,19 @@ jobs:
           client-id: ${{ vars.RENOVATE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RENOVATE_APP_PRIVATE_KEY }}
 
+      # SECURITY: docker run rather than renovatebot/github-action, which ran a floating
+      # :45 tag and put the token on docker's command line. Here the image that holds
+      # the app token is pinned by digest, and docker copies RENOVATE_TOKEN from this
+      # step's environment, so the token never appears in a process listing.
       - name: Renovate
-        uses: renovatebot/github-action@1376d90bcd3a4d4e7393ae762eea56ac684aee38 # v48.0.0
-        with:
-          token: ${{ steps.app-token.outputs.token }}
-          configurationFile: .github/renovate.json
         env:
+          # renovate: datasource=docker
+          RENOVATE_IMAGE: 'ghcr.io/renovatebot/renovate:45.6.3@sha256:5fc81aa3ac018cff72be46a3f98f627bc21ab5b7c6aed7b3fe120597d3925aff'
+          RENOVATE_TOKEN: ${{ steps.app-token.outputs.token }}
           RENOVATE_REPOSITORIES: ${{ github.repository }}
+          RENOVATE_CONFIG_FILE: /github-action/renovate.json
           LOG_LEVEL: ${{ inputs.log-level || 'info' }}
+        run: >-
+          docker run --rm --env RENOVATE_TOKEN --env RENOVATE_REPOSITORIES --env RENOVATE_CONFIG_FILE
+          --env LOG_LEVEL --volume "$GITHUB_WORKSPACE/.github/renovate.json:/github-action/renovate.json:ro"
+          --volume /tmp:/tmp "$RENOVATE_IMAGE"

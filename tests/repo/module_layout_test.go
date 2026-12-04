@@ -12,7 +12,7 @@ import (
 var workspaceGoPattern = regexp.MustCompile(`(?m)^go (\d+\.\d+\.\d+)$`)
 
 func goModules() []string {
-	return []string{"agent", "controller", "tests", "tests/e2e"}
+	return []string{"agent", "controller", "grants", "tests", "tests/e2e"}
 }
 
 func TestGoWorkspaceContainsEveryModule(t *testing.T) {

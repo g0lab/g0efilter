@@ -6,7 +6,6 @@
 .gitignore
 .codecov.yaml
 .golangci.yaml
-.goreleaser.yaml
 
 data/
 **/dist/
