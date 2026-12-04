@@ -15,6 +15,13 @@ import (
 	"github.com/g0lab/g0efilter/agent/netutil"
 )
 
+// A few workers drain a bounded queue, so a burst of distinct alerts or a slow
+// service costs a fixed number of goroutines; alerts past the queue are dropped.
+const (
+	notifyWorkers   = 4
+	notifyQueueSize = 128
+)
+
 // Notifier handles sending notifications for security events.
 type Notifier struct {
 	sender   *sender
@@ -23,12 +30,21 @@ type Notifier struct {
 	client   *http.Client
 	enabled  bool
 
+	queue     chan alert
+	done      chan struct{}
+	closeOnce sync.Once
+
 	// Rate limiting to prevent spam
 	mu            sync.RWMutex
 	recentAlerts  map[string]time.Time
 	backoffPeriod time.Duration
 
 	ignoreList ignoreRules
+}
+
+type alert struct {
+	ctx  context.Context //nolint:containedctx // carries the caller's values to the worker that sends
+	info BlockedConnectionInfo
 }
 
 // NewNotifier creates a new notification client. Returns nil if not configured.
@@ -40,16 +56,7 @@ func NewNotifier() *Notifier {
 
 	// SO_MARK bypass so notifications are not blocked by our own filter
 	dial := netutil.MarkedDialer(10 * time.Second).DialContext
-
-	client := &http.Client{
-		Timeout: 10 * time.Second,
-		Transport: &http.Transport{
-			DialContext:        dial,
-			MaxIdleConns:       10,
-			IdleConnTimeout:    30 * time.Second,
-			DisableCompression: false,
-		},
-	}
+	client := markedClient(dial)
 
 	backend, err := newSender(rawURLs, client, dial)
 	if err != nil {
@@ -79,16 +86,43 @@ func NewNotifier() *Notifier {
 
 	ignoreList := compileIgnoreRules(loadIgnoreList())
 
-	return &Notifier{
+	n := &Notifier{
 		sender:        backend,
 		host:          backend.targets,
 		hostname:      hostname,
 		enabled:       true,
+		queue:         make(chan alert, notifyQueueSize),
+		done:          make(chan struct{}),
 		recentAlerts:  make(map[string]time.Time),
 		backoffPeriod: backoffPeriod,
 		ignoreList:    ignoreList,
 		client:        client,
 	}
+
+	for range notifyWorkers {
+		go n.work()
+	}
+
+	return n
+}
+
+func markedClient(dial dialFunc) *http.Client {
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			DialContext:        dial,
+			MaxIdleConns:       10,
+			IdleConnTimeout:    30 * time.Second,
+			DisableCompression: false,
+		},
+		// SECURITY: the dialer bypasses the filter, so a redirect would carry the
+		// request, its credentials included, to a host the policy never allowed.
+		CheckRedirect: refuseRedirect,
+	}
+}
+
+func refuseRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
 }
 
 // loadIgnoreList reads the notification ignore list from NOTIFICATION_IGNORE_DOMAINS environment variable.
@@ -167,13 +201,22 @@ func (n *Notifier) NotifyBlock(ctx context.Context, info BlockedConnectionInfo) 
 		return
 	}
 
-	slog.Debug("notification.queued",
-		"component", info.Component,
-		"destination", info.Destination,
-		"source_ip", info.SourceIP,
-	)
-
-	go n.sendNotification(ctx, info)
+	// WithoutCancel: the alert should still go out if the caller's request finishes first.
+	select {
+	case n.queue <- alert{ctx: context.WithoutCancel(ctx), info: info}:
+		slog.Debug("notification.queued",
+			"component", info.Component,
+			"destination", info.Destination,
+			"source_ip", info.SourceIP,
+		)
+	default:
+		slog.Warn("notification.dropped",
+			"component", info.Component,
+			"destination", info.Destination,
+			"source_ip", info.SourceIP,
+			"reason", "queue full",
+		)
+	}
 }
 
 // matchesPattern checks if a destination matches a pattern (supports wildcard prefix *.domain.com).
@@ -199,6 +242,9 @@ func (n *Notifier) Close() {
 	}
 
 	n.enabled = false
+
+	n.closeOnce.Do(func() { close(n.done) })
+
 	if n.client != nil {
 		n.client.CloseIdleConnections()
 	}
@@ -206,6 +252,17 @@ func (n *Notifier) Close() {
 	n.mu.Lock()
 	n.recentAlerts = nil
 	n.mu.Unlock()
+}
+
+func (n *Notifier) work() {
+	for {
+		select {
+		case <-n.done:
+			return
+		case a := <-n.queue:
+			n.sendNotification(a.ctx, a.info)
+		}
+	}
 }
 
 func (n *Notifier) isIgnored(info BlockedConnectionInfo) bool {
@@ -307,8 +364,7 @@ func (n *Notifier) sendNotification(ctx context.Context, info BlockedConnectionI
 
 	slog.Debug("notification.posting", "host", n.host, "destination", info.Destination, "component", info.Component)
 
-	// WithoutCancel: the alert should still go out if the caller's request finishes first.
-	err := n.sender.send(context.WithoutCancel(ctx), title, message)
+	err := n.sender.send(ctx, title, message)
 	if err != nil {
 		slog.Warn("notification.post_failed", "host", n.host, "err", err)
 

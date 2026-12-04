@@ -6,64 +6,78 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/nicholas-fedor/shoutrrr/pkg/services/chat/discord"
-	"github.com/nicholas-fedor/shoutrrr/pkg/services/chat/slack"
-	"github.com/nicholas-fedor/shoutrrr/pkg/services/chat/teams"
-	"github.com/nicholas-fedor/shoutrrr/pkg/services/chat/telegram"
-	"github.com/nicholas-fedor/shoutrrr/pkg/services/email/smtp"
-	"github.com/nicholas-fedor/shoutrrr/pkg/services/push/gotify"
-	"github.com/nicholas-fedor/shoutrrr/pkg/services/push/ntfy"
-	"github.com/nicholas-fedor/shoutrrr/pkg/services/push/pushover"
-	"github.com/nicholas-fedor/shoutrrr/pkg/services/specialized/generic"
-	"github.com/nicholas-fedor/shoutrrr/pkg/types"
 )
 
-const sendTimeout = 30 * time.Second
+const (
+	sendTimeout        = 30 * time.Second
+	defaultHTTPTimeout = 10 * time.Second
+)
 
 var (
 	errUnsupportedService = errors.New("unsupported notification service")
 	errInvalidURL         = errors.New("invalid notification url")
 )
 
-// Importing shoutrrr's router would link every service it ships; these are the ones we support.
-//
-//nolint:gochecknoglobals // read-only scheme registry
-var services = map[string]func() types.Service{
-	"discord":  func() types.Service { return &discord.Service{} },
-	"generic":  func() types.Service { return &generic.Service{} },
-	"gotify":   func() types.Service { return &gotify.Service{} },
-	"ntfy":     func() types.Service { return &ntfy.Service{} },
-	"pushover": func() types.Service { return &pushover.Service{} },
-	"slack":    func() types.Service { return &slack.Service{} },
-	"smtp":     func() types.Service { return &smtp.Service{} },
-	"teams":    func() types.Service { return &teams.Service{} },
-	"telegram": func() types.Service { return &telegram.Service{} },
+// dialFunc reaches smtp servers, which bypass the HTTP client.
+type dialFunc func(ctx context.Context, network, address string) (net.Conn, error)
+
+// transport is how every service reaches its server: through the marked client and
+// dialer, or the filter blocks its own alerts.
+type transport struct {
+	client *http.Client
+	dial   dialFunc
+}
+
+type target struct {
+	send   func(ctx context.Context, title, message string) error
+	name   string
+	label  string
+	budget time.Duration
+}
+
+type serviceParser func(serviceURL *url.URL, via transport) (target, error)
+
+// The URL formats are shoutrrr's (https://shoutrrr.nickfedor.com/), so existing
+// NOTIFICATION_URLS keep working.
+var services = map[string]serviceParser{ //nolint:gochecknoglobals // read-only scheme registry
+	"discord":  parseDiscord,
+	"generic":  parseGeneric,
+	"gotify":   parseGotify,
+	"ntfy":     parseNtfy,
+	"pushover": parsePushover,
+	"slack":    parseSlack,
+	"smtp":     parseSMTP,
+	"teams":    parseTeams,
+	"telegram": parseTelegram,
 }
 
 // sender fans one alert out to every service in NOTIFICATION_URLS.
 type sender struct {
-	rawURLs []string
-	client  *http.Client
-	dial    types.DialContextFunc
-	targets string
+	targets  string
+	services []target
 }
 
 // newSender skips URLs it cannot use, so a service dropped in an upgrade does not
 // silence the others. It fails only when no URL is usable.
-func newSender(rawURLs []string, client *http.Client, dial types.DialContextFunc) (*sender, error) {
-	s := &sender{client: client, dial: dial}
+func newSender(rawURLs []string, client *http.Client, dial dialFunc) (*sender, error) {
+	if client == nil {
+		client = &http.Client{Timeout: defaultHTTPTimeout, CheckRedirect: refuseRedirect}
+	}
+
+	via := transport{client: client, dial: dial}
+	s := &sender{}
 
 	var errs []error
 
 	for _, raw := range rawURLs {
-		_, err := s.service(raw)
+		service, err := parseService(raw, via)
 		if err != nil {
 			slog.Error("notification.target_invalid", "err", err)
 
@@ -72,86 +86,64 @@ func newSender(rawURLs []string, client *http.Client, dial types.DialContextFunc
 			continue
 		}
 
-		s.rawURLs = append(s.rawURLs, raw)
+		s.services = append(s.services, service)
 	}
 
-	if len(s.rawURLs) == 0 {
+	if len(s.services) == 0 {
 		return nil, fmt.Errorf("create notification sender: %w", errors.Join(errs...))
 	}
 
-	s.targets = redactAll(s.rawURLs)
+	labels := make([]string, 0, len(s.services))
+	for _, service := range s.services {
+		labels = append(labels, service.label)
+	}
+
+	s.targets = strings.Join(labels, " ")
 
 	return s, nil
 }
 
-// service builds a fresh instance per send: ntfy appends its Title header to a
-// client-lifetime header map, so a reused instance grows every request.
-func (s *sender) service(raw string) (types.Service, error) {
+// parseService maps a scheme, or generic's "generic+https" form, to its service.
+func parseService(raw string, via transport) (target, error) {
 	serviceURL, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s", errInvalidURL, redact(raw))
+		return target{}, fmt.Errorf("%w: %s", errInvalidURL, redact(raw))
 	}
 
-	service, serviceURL, err := resolveService(serviceURL)
+	scheme, _, custom := strings.Cut(strings.ToLower(serviceURL.Scheme), "+")
+
+	parse, ok := services[scheme]
+	if !ok {
+		return target{}, fmt.Errorf("%s: %w %q, use one of: %s",
+			redact(raw), errUnsupportedService, scheme, supportedSchemes())
+	}
+
+	if custom && scheme != genericScheme {
+		return target{}, fmt.Errorf("%s: %w %q", redact(raw), errUnsupportedService, serviceURL.Scheme)
+	}
+
+	service, err := parse(serviceURL, via)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", redact(raw), err)
+		return target{}, fmt.Errorf("%s: %w", redact(raw), err)
 	}
 
-	err = service.Initialize(serviceURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", redact(raw), err)
-	}
-
-	// Without the marked client and dialer each service dials unmarked and the filter blocks its own alerts.
-	if setter, ok := service.(types.HTTPClientSetter); ok && s.client != nil {
-		setter.SetHTTPClient(s.client)
-	}
-
-	if setter, ok := service.(types.DialContextSetter); ok && s.dial != nil {
-		setter.SetDialContext(s.dial)
-	}
+	service.name = scheme
+	service.label = redact(raw)
 
 	return service, nil
 }
 
-// resolveService maps a scheme, or a custom "service+https" URL, to an uninitialised service.
-func resolveService(serviceURL *url.URL) (types.Service, *url.URL, error) {
-	scheme, _, custom := strings.Cut(strings.ToLower(serviceURL.Scheme), "+")
-
-	newService, ok := services[scheme]
-	if !ok {
-		return nil, nil, fmt.Errorf("%w %q, use one of: %s", errUnsupportedService, scheme, supportedSchemes())
-	}
-
-	service := newService()
-	if !custom {
-		return service, serviceURL, nil
-	}
-
-	customService, ok := service.(types.CustomURLService)
-	if !ok {
-		return nil, nil, fmt.Errorf("%w %q", errUnsupportedService, serviceURL.Scheme)
-	}
-
-	serviceURL, err := customService.GetServiceURLFromCustom(serviceURL)
-	if err != nil {
-		return nil, nil, fmt.Errorf("convert custom url: %w", err)
-	}
-
-	return service, serviceURL, nil
-}
-
 // send fails only when every service failed.
 func (s *sender) send(ctx context.Context, title, message string) error {
-	errs := make([]error, len(s.rawURLs))
+	errs := make([]error, len(s.services))
 
 	var wg sync.WaitGroup
 
-	for i, raw := range s.rawURLs {
+	for i, service := range s.services {
 		wg.Go(func() {
-			errs[i] = s.sendOne(ctx, raw, title, message)
+			errs[i] = sendOne(ctx, service, title, message)
 			if errs[i] != nil {
-				slog.Warn("notification.target_failed", "target", redact(raw), "err", errs[i])
+				slog.Warn("notification.target_failed", "target", service.label, "err", errs[i])
 			}
 		})
 	}
@@ -159,58 +151,24 @@ func (s *sender) send(ctx context.Context, title, message string) error {
 	wg.Wait()
 
 	failed := slices.DeleteFunc(errs, func(err error) bool { return err == nil })
-	if len(failed) > 0 && len(failed) == len(s.rawURLs) {
+	if len(failed) > 0 && len(failed) == len(s.services) {
 		return fmt.Errorf("send notification: %w", errors.Join(failed...))
 	}
 
 	return nil
 }
 
-func (s *sender) sendOne(ctx context.Context, raw, title, message string) error {
-	service, err := s.service(raw)
-	if err != nil {
-		return err
-	}
-
-	// No SetLevel: gotify and ntfy reject a "level" param and fail the send.
-	params := types.Params{}
-	params.SetTitle(title)
-
-	ctx, cancel := context.WithTimeout(ctx, sendBudget(service, &params))
+// sendOne honors a longer budget a service reports, such as an smtp URL's timeout.
+func sendOne(ctx context.Context, service target, title, message string) error {
+	ctx, cancel := context.WithTimeout(ctx, max(sendTimeout, service.budget))
 	defer cancel()
 
-	// Only smtp takes a context; any other send is abandoned at the deadline
-	// and ends on the HTTP client's own timeout.
-	done := make(chan error, 1)
-
-	go func() {
-		if contextSender, ok := service.(types.ContextSender); ok {
-			done <- contextSender.SendContext(ctx, message, &params)
-		} else {
-			done <- service.Send(message, &params)
-		}
-	}()
-
-	select {
-	case err = <-done:
-	case <-ctx.Done():
-		err = ctx.Err()
-	}
-
+	err := service.send(ctx, title, message)
 	if err != nil {
-		return fmt.Errorf("%s: %w", service.GetID(), err)
+		return fmt.Errorf("%s: %w", service.name, err)
 	}
 
 	return nil
-}
-
-// sendBudget honors a longer budget a service reports, such as an smtp URL's timeout.
-func sendBudget(service types.Service, params *types.Params) time.Duration {
-	if reporter, ok := service.(types.ServiceTimeout); ok {
-		return max(sendTimeout, reporter.ServiceTimeout(params))
-	}
-
-	return sendTimeout
 }
 
 func supportedSchemes() string {

@@ -76,7 +76,7 @@ func (s *Shipper) Handle(
 	}
 
 	act := actions.Of(attrs)
-	if act != "" {
+	if act != "" && act != actions.ActionPolicy {
 		s.metrics.RecordConnection(extractStringAttr(attrs, keyComponent), act)
 	}
 
