@@ -19,8 +19,10 @@ const oneShotTimeout = 60 * time.Second
 // capability sets that compose cannot express per-case.
 type OneShot struct {
 	Image string
-	Cmd   []string
-	Env   map[string]string
+	// Entrypoint overrides the image's, e.g. to run /app/g0efilter-grants.
+	Entrypoint []string
+	Cmd        []string
+	Env        map[string]string
 	// CapAdd lists capabilities to grant on top of a full drop.
 	CapAdd []string
 	// User overrides the image's user, e.g. "65532:65532".
@@ -52,6 +54,7 @@ func RunOneShot(t *testing.T, spec OneShot) OneShotResult {
 
 	req := testcontainers.ContainerRequest{
 		Image:      spec.Image,
+		Entrypoint: spec.Entrypoint,
 		Cmd:        spec.Cmd,
 		Env:        spec.Env,
 		User:       spec.User,

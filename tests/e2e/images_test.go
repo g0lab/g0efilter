@@ -8,7 +8,7 @@ import (
 )
 
 // TestPhase15FileCapabilities covers the shipped image's privilege model: the agent
-// runs unprivileged and gets CAP_NET_ADMIN from a file capability on its binary.
+// gets CAP_NET_ADMIN from its binary's file capability, the grants binary none.
 func TestPhase15FileCapabilities(t *testing.T) {
 	t.Parallel()
 
@@ -21,6 +21,8 @@ func TestPhase15FileCapabilities(t *testing.T) {
 
 	tests := []struct {
 		name       string
+		entrypoint []string
+		cmd        []string
 		caps       []string
 		user       string
 		security   []string
@@ -60,15 +62,31 @@ func TestPhase15FileCapabilities(t *testing.T) {
 			wantText:  []string{"not permitted"},
 			wantFails: true,
 		},
+		{
+			// The approver and relay run from this image with no capabilities, so
+			// their binary must carry no file capability for the kernel to refuse.
+			name:       "the grants binary starts with no capabilities",
+			entrypoint: []string{harness.GrantsEntrypoint},
+			cmd:        []string{"version"},
+			caps:       nil,
+			security:   []string{"no-new-privileges"},
+			wantText:   []string{"g0efilter-grants v"},
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
+			cmd := tc.cmd
+			if cmd == nil {
+				cmd = []string{"caps"}
+			}
+
 			res := harness.RunOneShot(t, harness.OneShot{
 				Image:       image,
-				Cmd:         []string{"caps"},
+				Entrypoint:  tc.entrypoint,
+				Cmd:         cmd,
 				CapAdd:      tc.caps,
 				User:        tc.user,
 				SecurityOpt: tc.security,

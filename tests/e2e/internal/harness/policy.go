@@ -49,6 +49,14 @@ func (s *Stack) WritePolicyAndWait(t *testing.T, policy string) {
 	s.WaitForAgentEvent(t, mark, EventMatcher{Event: "policy.applied"}, policyReloadTimeout)
 }
 
+// ReloadPolicy sends the agent SIGHUP, which applies the file now rather than at
+// the next poll.
+func (s *Stack) ReloadPolicy(t *testing.T) {
+	t.Helper()
+
+	run(t, execTimeout, "docker", "kill", "--signal", "HUP", s.Agent.GetContainerID())
+}
+
 // ResetPolicy returns the stack to the baseline allowlist. Shared stacks are
 // reused across phases, so each phase establishes its own starting policy rather
 // than inheriting whatever the previous one left behind.

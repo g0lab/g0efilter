@@ -5,7 +5,8 @@ services:
       dockerfile: tests/e2e/Containerfile.agent
     image: g0efilter:test
 
-  # The shipped Containerfile, so image tests cover exactly what releases publish.
+  # The shipped Containerfile, so image tests cover exactly what releases publish,
+  # the grants services included.
   g0efilter-production:
     build:
       context: ../..
