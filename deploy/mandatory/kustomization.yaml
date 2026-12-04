@@ -1,0 +1,16 @@
+---
+# Mandatory filtering, on top of deploy/webhook (Kubernetes 1.30 or later):
+#
+#   kubectl apply -k deploy/mandatory
+#
+# Then, for each namespace where every pod must be filtered:
+#
+#   kubectl label namespace <ns> g0efilter.g0lab.com/inject=enabled g0efilter.g0lab.com/mandatory=true
+#
+# Allowed sidecar images are the images variable in admission-policy.yaml; patch it
+# to add a mirror.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - admission-policy.yaml

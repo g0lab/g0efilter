@@ -16,14 +16,22 @@ const AgentImage = "g0efilter:e2e"
 func (c *K3sCluster) LoadAgentImage(t *testing.T, source string) {
 	t.Helper()
 
-	run(t, dockerTimeout, "docker", "tag", source, AgentImage)
+	c.LoadAgentImageAs(t, source, AgentImage)
+}
+
+// LoadAgentImageAs loads the agent image under name, such as a released
+// repository's, which an admission policy may require.
+func (c *K3sCluster) LoadAgentImageAs(t *testing.T, source, name string) {
+	t.Helper()
+
+	run(t, dockerTimeout, "docker", "tag", source, name)
 
 	ctx, cancel := context.WithTimeout(context.Background(), dockerTimeout)
 	defer cancel()
 
-	err := c.container.LoadImages(ctx, AgentImage)
+	err := c.container.LoadImages(ctx, name)
 	if err != nil {
-		t.Fatalf("load %s into k3s: %v", AgentImage, err)
+		t.Fatalf("load %s into k3s: %v", name, err)
 	}
 }
 
@@ -35,6 +43,12 @@ func (c *K3sCluster) TryApplyManifest(t *testing.T, manifest string) (string, er
 	path := writeTemp(t, "manifest.yaml", manifest)
 
 	return c.tryKubectl("apply", "-f", path)
+}
+
+// TryKubectl runs kubectl and returns its error instead of failing, for commands the
+// cluster is expected to refuse.
+func (c *K3sCluster) TryKubectl(args ...string) (string, error) {
+	return c.tryKubectl(args...)
 }
 
 // WaitForPodReady blocks until a pod matching the selector is Ready.

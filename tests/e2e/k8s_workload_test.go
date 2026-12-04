@@ -33,7 +33,10 @@ func TestPhase19KubernetesWorkload(t *testing.T) {
 	}
 
 	cluster := harness.StartK3s(t)
-	cluster.LoadAgentImage(t, harness.Env("G0EFILTER_IMAGE", "g0efilter:test"))
+	agentImage := harness.Env("G0EFILTER_IMAGE", "g0efilter:test")
+	cluster.LoadAgentImage(t, agentImage)
+	// deploy/mandatory admits only the released repositories' sidecar.
+	cluster.LoadAgentImageAs(t, agentImage, mandatorySidecarImage)
 
 	cluster.Apply(t, "--server-side", "-f", harness.RepoPath("deploy", "crds"))
 	cluster.WaitForCRDs(t, "egresspolicies.g0efilter.g0lab.com", "clusteregresspolicies.g0efilter.g0lab.com")
@@ -67,6 +70,20 @@ func TestPhase19KubernetesWorkload(t *testing.T) {
 	t.Run("WebhookInjectedPodFilters", func(t *testing.T) { webhookInjectedPodFilters(t, cluster, injected) })
 	t.Run("WebhookLeavesUnselectedPodsAlone", func(t *testing.T) { webhookLeavesUnselectedPodsAlone(t, cluster) })
 	t.Run("WebhookHonoursTheOptOut", func(t *testing.T) { webhookHonoursTheOptOut(t, cluster) })
+	t.Run("WebhookStripsBypassCapabilities", func(t *testing.T) { webhookStripsBypassCapabilities(t, cluster, injected) })
+	t.Run("WebhookRefusesAContainerThatAddsNetRaw", func(t *testing.T) {
+		webhookRefusesAContainerThatAddsNetRaw(t, cluster)
+	})
+	t.Run("WebhookHardensDebugContainers", func(t *testing.T) { webhookHardensDebugContainers(t, cluster, injected) })
+
+	mandatory := mandatoryNamespaceAdmitsAnInjectedPod(t, cluster)
+
+	t.Run("MandatoryRefusesPodsThatSkipOrBypassTheFilter", func(t *testing.T) {
+		mandatoryRefusesPodsThatSkipOrBypassTheFilter(t, cluster)
+	})
+	t.Run("MandatoryRefusesAGeneralDebugContainerInASharedPIDPod", func(t *testing.T) {
+		mandatoryRefusesAGeneralDebugContainer(t, cluster, mandatory)
+	})
 
 	audited := webhookInjectsAuditMode(t, cluster)
 
@@ -93,6 +110,22 @@ func TestPhase19KubernetesWorkload(t *testing.T) {
 	})
 	t.Run("StalePodsStillAdmitTheirReplacements", func(t *testing.T) {
 		stalePodsStillAdmitTheirReplacements(t, cluster)
+	})
+
+	dnsStrict := dnsStrictWorkload(t, cluster)
+
+	t.Run("DNSStrictProxyFindsClusterDNSOnItsOwn", func(t *testing.T) {
+		dnsStrictFindsClusterDNSItself(t, cluster, dnsStrict)
+	})
+	// First in this pod to resolve the API server's name, which is what it proves.
+	t.Run("DNSStrictOpensAServiceOnlyOnceItsNameResolves", func(t *testing.T) {
+		dnsStrictOpensAServiceOnlyOnceItsNameResolves(t, cluster, dnsStrict)
+	})
+	t.Run("DNSStrictReachesAnAllowedExternalName", func(t *testing.T) {
+		dnsStrictReachesAnAllowedExternalName(t, cluster, dnsStrict)
+	})
+	t.Run("DNSStrictRefusesWhatThePolicyDoesNotAllow", func(t *testing.T) {
+		dnsStrictRefusesWhatThePolicyDoesNotAllow(t, cluster, dnsStrict)
 	})
 }
 

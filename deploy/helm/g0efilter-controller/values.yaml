@@ -81,6 +81,19 @@ sidecar:
   # is pinned to the same release as this chart.
   image: ''
 
+# Mandatory filtering, for Kubernetes 1.30 or later. A ValidatingAdmissionPolicy
+# refuses, in namespaces labelled g0efilter.g0lab.com/mandatory=true, any pod the
+# injected sidecar does not filter, or whose other containers could bypass it. It
+# checks the final pod, after every mutating webhook. Needs the webhook, with
+# failurePolicy Fail.
+mandatory:
+  enabled: false
+  # Repositories the sidecar image may come from, matched up to the tag or digest.
+  # This also bounds the image an EgressPolicy may set in those namespaces.
+  allowedImages:
+    - docker.io/g0lab/g0efilter
+    - ghcr.io/g0lab/g0efilter
+
 metrics:
   port: 8080
   service:

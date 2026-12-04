@@ -9,6 +9,9 @@ Four integrations attach the same sidecar:
 | `helm/post-renderer.sh` | The chart is someone else's and cannot be edited. |
 | `helm/g0efilter-controller` or `webhook/` | Admission should inject it cluster-wide. |
 
+`mandatory/` (or the controller chart's `mandatory.enabled`) adds an admission
+policy that makes filtering mandatory in labelled namespaces.
+
 Optional Kustomize components layer on `kustomize/sidecar`. Most have matching
 library-chart values:
 
