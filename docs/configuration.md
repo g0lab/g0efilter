@@ -74,8 +74,9 @@ anything else that accepts a webhook. Each takes shoutrrr's options, except:
   password still works.
 - Named templates for `generic`; `template=json` works.
 
-A `teams` URL without its `host`, or a `gotify` priority outside -2 to 10, is
-refused at start rather than failing each send.
+A `teams` URL without its `host`, a `gotify` priority outside -2 to 10, or a
+`discord` color above `0xFFFFFF` is refused at start rather than failing each
+send.
 
 A bad notification URL never stops the agent. Each URL with another scheme, or
 one that fails to parse, is logged as `notification.target_invalid` and skipped;

@@ -34,6 +34,8 @@ func TestEachServiceRefusesAURLItCannotUse(t *testing.T) {
 		{errUnknownOption, "an unknown option fails", "ntfy://h.example/t?colour=red"},
 		{errConflictingKeys, "two spellings of one key conflict", "gotify://h.example/Aaa.bbb.ccc.ddd?Title=a&title=b"},
 		{errInvalidOption, "a flag must be yes or no", "gotify://h.example/Aaa.bbb.ccc.ddd?useheader=maybe"},
+		{errInvalidOption, "a discord color is RGB", "discord://token@123456789012345678?color=0x1000000"},
+		{errInvalidOption, "even one only checked", "discord://token@123456789012345678?colorWarn=0x1000000"},
 		{errNtfyTopic, "ntfy needs a topic", "ntfy://h.example/"},
 		{errNtfyTopic, "an ntfy base path cannot climb", "ntfy://h.example/../t"},
 		{errNtfyScheme, "ntfy's scheme is http or https", "ntfy://h.example/t?scheme=ftp"},

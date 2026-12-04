@@ -294,14 +294,17 @@ func TestAGrantThatLapsedDuringARejectedReloadIsWithdrawnAtOnce(t *testing.T) {
 func TestABlockedTTLOutsideItsRangeFallsBackToTheDefault(t *testing.T) {
 	t.Parallel()
 
-	for _, ttl := range []int{0, -5, maxBlockedTTL + 1} {
-		got := normalizeBlockedTTL(config{dnsBlockedTTL: ttl}, discardLogger()).dnsBlockedTTL
-		if got != filter.DefaultBlockedTTL {
-			t.Errorf("DNS_BLOCKED_TTL %d normalized to %d, want %d", ttl, got, filter.DefaultBlockedTTL)
+	read := func(env string) uint32 {
+		return normalizeBlockedTTL(config{dnsBlockedTTL: parseUint32Default(env, 0)}, discardLogger()).dnsBlockedTTL
+	}
+
+	for _, env := range []string{"0", "-5", "86401", "4294967296", "soon"} {
+		if got := read(env); got != filter.DefaultBlockedTTL {
+			t.Errorf("DNS_BLOCKED_TTL %q normalized to %d, want %d", env, got, filter.DefaultBlockedTTL)
 		}
 	}
 
-	if got := normalizeBlockedTTL(config{dnsBlockedTTL: 2}, discardLogger()).dnsBlockedTTL; got != 2 {
+	if got := read(" 2 "); got != 2 {
 		t.Errorf("DNS_BLOCKED_TTL 2 normalized to %d, want 2", got)
 	}
 }

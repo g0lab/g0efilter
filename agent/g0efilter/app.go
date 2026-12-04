@@ -176,7 +176,7 @@ type config struct {
 	dnsHardening         bool
 	dnsRateQPS           int
 	dnsRateBurst         int
-	dnsBlockedTTL        int
+	dnsBlockedTTL        uint32
 	bootstrap            datapath // the environment's datapath settings, restored when a policy drops its runtime block
 	maxConns             int
 	connMaxLifetime      int
@@ -237,7 +237,7 @@ func loadConfig() config {
 		allowClusterResolver: strings.EqualFold(getenvDefault("ALLOW_CLUSTER_RESOLVER", "true"), "true"),
 		dnsRateQPS:           parseIntDefault(getenvDefault("DNS_RATE_QPS", ""), 0),
 		dnsRateBurst:         parseIntDefault(getenvDefault("DNS_RATE_BURST", ""), 0),
-		dnsBlockedTTL:        parseIntDefault(getenvDefault("DNS_BLOCKED_TTL", strconv.Itoa(filter.DefaultBlockedTTL)), 0),
+		dnsBlockedTTL:        parseUint32Default(getenvDefault("DNS_BLOCKED_TTL", strconv.Itoa(filter.DefaultBlockedTTL)), 0),
 		maxConns:             parseIntDefault(getenvDefault("MAX_CONNECTIONS", ""), defaultMaxConns),
 		connMaxLifetime:      parseIntDefault(getenvDefault("CONN_MAX_LIFETIME_MS", ""), defaultIdleTimeout),
 		notificationURLs:     strings.TrimSpace(getenvDefault("NOTIFICATION_URLS", "")),
@@ -1034,7 +1034,7 @@ func startServices(
 		DNSHardening: cfg.dnsHardening,
 		DNSRateQPS:   cfg.dnsRateQPS,
 		DNSRateBurst: cfg.dnsRateBurst,
-		BlockedTTL:   uint32(cfg.dnsBlockedTTL), //nolint:gosec // normalizeBlockedTTL bounds it
+		BlockedTTL:   cfg.dnsBlockedTTL,
 		Mode:         cfg.mode,
 	}
 
@@ -1398,6 +1398,16 @@ func getenvDefault(key, def string) string {
 	}
 
 	return v
+}
+
+// parseUint32Default reads s as a uint32, or def when it is not one, negative or too large.
+func parseUint32Default(s string, def uint32) uint32 {
+	n, err := strconv.ParseUint(strings.TrimSpace(s), 10, 32)
+	if err != nil {
+		return def
+	}
+
+	return uint32(n)
 }
 
 func parseIntDefault(s string, def int) int {

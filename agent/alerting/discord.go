@@ -3,6 +3,7 @@ package alerting
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -14,6 +15,7 @@ import (
 const (
 	discordHooksURL       = "https://discord.com/api/v10/webhooks"
 	discordDefaultColor   = 0x50D9ff
+	discordMaxColor       = 0xFFFFFF
 	discordChunkSize      = 2000
 	discordTotalSize      = 6000
 	discordMaxEmbeds      = 10
@@ -127,6 +129,20 @@ func parseDiscord(serviceURL *url.URL, via transport) (target, error) {
 	return target{send: service.send, budget: discordMaxRetryTime}, nil
 }
 
+// discordColor reads an RGB color, refusing at start one Discord would reject on every send.
+func discordColor(opts options, name string, fallback uint64) (uint, error) {
+	color, err := opts.unsigned(name, 16, fallback)
+	if err != nil {
+		return 0, err
+	}
+
+	if color > discordMaxColor {
+		return 0, fmt.Errorf("%w: %s must be an RGB color, at most 0xFFFFFF", errInvalidOption, name)
+	}
+
+	return uint(color), nil
+}
+
 func (d *discordService) setOptions(opts options, raw bool) error {
 	var err error
 
@@ -135,16 +151,14 @@ func (d *discordService) setOptions(opts options, raw bool) error {
 	d.threadID = strings.TrimSpace(opts.text("thread_id", ""))
 	d.threadName = strings.TrimSpace(opts.text("thread_name", ""))
 
-	color, err := opts.unsigned(optColor, 16, discordDefaultColor)
+	d.color, err = discordColor(opts, optColor, discordDefaultColor)
 	if err != nil {
 		return err
 	}
 
-	d.color = uint(color)
-
 	// Alerts carry no level, so these colors are read only to refuse a bad one.
 	for _, name := range []string{"colorError", "colorWarn", "colorInfo", "colorDebug"} {
-		_, err = opts.unsigned(name, 16, 0)
+		_, err = discordColor(opts, name, 0)
 		if err != nil {
 			return err
 		}
