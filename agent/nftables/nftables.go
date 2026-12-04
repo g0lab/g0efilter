@@ -11,8 +11,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
-	"github.com/florianl/go-nflog/v2"
 	"github.com/g0lab/g0efilter/agent/actions"
 	"github.com/g0lab/g0efilter/agent/flow"
 	"github.com/g0lab/g0efilter/agent/netutil"
@@ -35,6 +35,11 @@ var (
 )
 
 var interfacePattern = regexp.MustCompile(`^[a-zA-Z0-9_.-]+\*?$`)
+
+// appliedMode is the installed ruleset's mode, recorded on its nflog events.
+//
+//nolint:gochecknoglobals // the process has one installed ruleset
+var appliedMode atomic.Value
 
 func parseProxyPorts(httpsStr, httpStr, dnsStr string) (int, int, int, error) {
 	httpsPort, err := parsePort(httpsStr, "HTTPS")
@@ -280,7 +285,14 @@ func ApplyPolicyRulesWithContext(
 	// Avoid a default-open gap during live reload.
 	ruleset = atomicReplacePreamble + ruleset
 
-	return applyRuleset(ctx, ruleset)
+	err = applyRuleset(ctx, ruleset)
+	if err != nil {
+		return err
+	}
+
+	appliedMode.Store(mode)
+
+	return nil
 }
 
 // bridgeInterfacesFromEnv is the single source of the bridge list, so the
@@ -1059,7 +1071,7 @@ func auditRuleset(ruleset string) string {
 }
 
 func generateEnforcingRuleset(cfg RulesetConfig) string {
-	hostRules := generateHostRuleset(cfg)
+	hostRules := withListenerGuard(generateHostRuleset(cfg), cfg)
 	if len(cfg.BridgeInterfaces) == 0 {
 		return hostRules
 	}
@@ -1123,6 +1135,55 @@ func generateHostRuleset(cfg RulesetConfig) string {
 		"\n" + generateHTTPSNATRules(allowSetV4, portSetV4, cfg.HTTPPort, cfg.HTTPSPort) +
 		"\n" + generateHTTPSFilterRulesV6(allowSetV6, portSetV6, cfg.HTTPPort, cfg.HTTPSPort) +
 		"\n" + generateHTTPSNATRulesV6(allowSetV6, portSetV6, cfg.HTTPPort, cfg.HTTPSPort)
+}
+
+// SECURITY: withListenerGuard admits the active proxies' ports only to traffic
+// g0efilter redirected (ct status dnat: the workload's own, from the output hook, or
+// a bridged container's, from prerouting) or that arrives on loopback. A peer that
+// sends straight to the agent's address on those ports is dropped, so it can never
+// use the proxies to resolve or connect as the workload. The chain sits in the host
+// tables, so every reload and teardown replaces or removes it with them; it keeps
+// enforcing under audit, which dry-runs egress policy, not this protection.
+func withListenerGuard(ruleset string, cfg RulesetConfig) string {
+	var drops strings.Builder
+
+	mode := strings.ToLower(cfg.Mode)
+	if mode == actions.ModeDNS || mode == actions.ModeDNSStrict {
+		_, _ = fmt.Fprintf(&drops, "        udp dport %d drop\n        tcp dport %d drop\n", cfg.DNSPort, cfg.DNSPort)
+	} else {
+		_, _ = fmt.Fprintf(&drops, "        tcp dport %d drop\n        tcp dport %d drop\n", cfg.HTTPPort, cfg.HTTPSPort)
+	}
+
+	chain := `
+    chain listener_guard {
+        type filter hook input priority filter; policy accept;
+        iifname "lo" accept
+        ct status dnat accept
+` + drops.String() + "    }\n"
+
+	for _, table := range []string{"table ip g0efilter_v4 {", "table ip6 g0efilter_v6 {"} {
+		ruleset = insertIntoTable(ruleset, table, chain)
+	}
+
+	return ruleset
+}
+
+// insertIntoTable adds body before the closing brace of the block that opens with
+// header; the templates close every table with a "}" alone on its line.
+func insertIntoTable(ruleset, header, body string) string {
+	start := strings.Index(ruleset, header)
+	if start < 0 {
+		return ruleset
+	}
+
+	end := strings.Index(ruleset[start:], "\n}\n")
+	if end < 0 {
+		return ruleset
+	}
+
+	at := start + end + 1
+
+	return ruleset[:at] + strings.TrimPrefix(body, "\n") + ruleset[at:]
 }
 
 func generateBridgeRuleset(cfg RulesetConfig) string {
@@ -1435,6 +1496,10 @@ func processActionEvent(
 	)
 	fields = append(fields, "action", action)
 
+	if mode, _ := appliedMode.Load().(string); mode != "" {
+		fields = append(fields, "mode", mode)
+	}
+
 	if action == actions.ActionBlocked {
 		fields = append(fields, actions.KeyAlert, true)
 	}
@@ -1447,44 +1512,36 @@ func processActionEvent(
 	}
 }
 
-// createNflogHook creates a callback function that processes each nflog packet and logs it.
-func guardedNflogHook(lg *slog.Logger) func(nflog.Attribute) int {
+// guardedNflogHook logs each nflog packet, containing a panic so the stream keeps reading.
+func guardedNflogHook(lg *slog.Logger) func(nflogPacket) {
 	return guardNflogHook(lg, createNflogHook(lg))
 }
 
-func guardNflogHook(lg *slog.Logger, hook func(nflog.Attribute) int) func(nflog.Attribute) int {
-	return func(attrs nflog.Attribute) int {
+func guardNflogHook(lg *slog.Logger, hook func(nflogPacket)) func(nflogPacket) {
+	return func(p nflogPacket) {
 		defer recovery.Guard(lg, "nflog")
 
-		return hook(attrs)
+		hook(p)
 	}
 }
 
-func createNflogHook(lg *slog.Logger) func(nflog.Attribute) int {
-	return func(attrs nflog.Attribute) int {
-		prefix := ""
-		if attrs.Prefix != nil {
-			prefix = *attrs.Prefix
-		}
-
-		payloadLen := 0
-		if attrs.Payload != nil {
-			payloadLen = len(*attrs.Payload)
-		}
+func createNflogHook(lg *slog.Logger) func(nflogPacket) {
+	return func(p nflogPacket) {
+		payloadLen := len(p.payload)
 
 		if payloadLen < minPacketSize {
 			// Ignore tiny packets
-			return 0
+			return
 		}
 
-		pkt := parsePacketInfo(*attrs.Payload)
+		pkt := parsePacketInfo(p.payload)
 
 		if pkt.Src == "" && pkt.Dst == "" {
 			// Unsupported network layer
-			return 0
+			return
 		}
 
-		action := mapPrefixToAction(prefix)
+		action := mapPrefixToAction(p.prefix)
 
 		// Compute flow id
 		flowID := ""
@@ -1495,50 +1552,21 @@ func createNflogHook(lg *slog.Logger) func(nflog.Attribute) int {
 		if action != "" {
 			processActionEvent(lg, action, flowID, pkt, payloadLen)
 
-			return 0
+			return
 		}
 
 		// Minimal debug for non-action packets (will include hostname/component from lg context)
 		lg.Debug("nflog.packet",
-			"prefix", prefix, "protocol", pkt.Protocol,
+			"prefix", p.prefix, "protocol", pkt.Protocol,
 			"src", pkt.Src, "dst", pkt.Dst, "payload_len", payloadLen,
 		)
-
-		return 0
 	}
 }
 
 // StreamNfLogWithLogger streams netfilter log events from group 0 using the provided logger until context is done.
 func StreamNfLogWithLogger(ctx context.Context, lg *slog.Logger) error {
-	dfltBuf, dfltQ := parseNflogConfig()
+	copyRange, qthresh := parseNflogConfig()
 	lg = setupLogger(lg)
 
-	config := nflog.Config{
-		Group:    0,
-		Copymode: nflog.CopyPacket,
-		Bufsize:  dfltBuf,
-		QThresh:  dfltQ,
-	}
-
-	nf, err := nflog.Open(&config)
-	if err != nil {
-		return fmt.Errorf("nflog open failed: %w", err)
-	}
-
-	defer func() { _ = nf.Close() }()
-
-	// Error handler that silently continues on errors
-	errFunc := func(_ error) int {
-		return 0 // Return 0 to keep receiving messages
-	}
-
-	err = nf.RegisterWithErrorFunc(ctx, guardedNflogHook(lg), errFunc)
-	if err != nil {
-		return fmt.Errorf("register failed: %w", err)
-	}
-
-	// Block until context is canceled
-	<-ctx.Done()
-
-	return nil
+	return runNflog(ctx, lg, guardedNflogHook(lg), 0, copyRange, qthresh)
 }

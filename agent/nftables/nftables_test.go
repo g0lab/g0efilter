@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/florianl/go-nflog/v2"
 	"github.com/g0lab/g0efilter/agent/actions"
 	"github.com/g0lab/g0efilter/agent/flow"
 )
@@ -379,23 +378,16 @@ func getBuildLogFieldsTests() []struct {
 	}
 }
 
-func TestCreateNflogHook(t *testing.T) {
+func TestCreateNflogHookIgnoresAPacketWithNoPayload(t *testing.T) {
 	t.Parallel()
 
-	logger := slog.Default()
-	hook := createNflogHook(logger)
+	var buf bytes.Buffer
 
-	if hook == nil {
-		t.Error("createNflogHook() returned nil hook")
-	}
+	hook := createNflogHook(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	hook(nflogPacket{prefix: "blocked"})
 
-	// Test hook with minimal attributes
-	attrs := nflog.Attribute{}
-	result := hook(attrs)
-
-	// Hook should return 0 (continue processing)
-	if result != 0 {
-		t.Errorf("createNflogHook() hook returned %d, want 0", result)
+	if buf.Len() != 0 {
+		t.Errorf("a packet with no payload was logged: %s", buf.String())
 	}
 }
 
@@ -406,10 +398,7 @@ func TestCreateNflogHookAddsFlowID(t *testing.T) {
 
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
 	hook := createNflogHook(logger)
-	prefix := "blocked"
-	payload := ipv4Packet(protoTCP, 0, nil, ports(12345, 443))
-
-	hook(nflog.Attribute{Prefix: &prefix, Payload: &payload})
+	hook(nflogPacket{prefix: "blocked", payload: ipv4Packet(protoTCP, 0, nil, ports(12345, 443))})
 
 	want := flow.ID("10.0.0.1", 12345, "10.0.0.2", 443, "TCP")
 	if !strings.Contains(buf.String(), `"flow_id":"`+want+`"`) {
@@ -431,8 +420,8 @@ func TestStreamNfLogWithLogger(t *testing.T) {
 	logger := slog.Default()
 	err := StreamNfLogWithLogger(ctx, logger)
 
-	// In test environment without nflog support, we expect an error from nflog.Open()
-	// The function should fail fast at startup, not hang
+	// Without CAP_NET_ADMIN the kernel refuses the group bind, and the stream must
+	// fail fast at startup rather than hang.
 	if err == nil {
 		t.Error("StreamNfLogWithLogger() expected error in test environment without nflog, got nil")
 	}

@@ -127,7 +127,7 @@ func TestRulesetLockWaitIsBounded(t *testing.T) {
 	canceled, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	err := AddResolvedIPs(canceled, []string{"192.0.2.1"}, time.Minute, nil)
+	err := AddResolvedIPs(canceled, []string{"192.0.2.1"}, time.Minute, nil, time.Time{})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("canceled update while the lock is held: got %v, want context.Canceled", err)
 	}
