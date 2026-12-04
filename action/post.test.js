@@ -11,6 +11,9 @@ const path = require("node:path");
 const {
   parseLine,
   collectDecisions,
+  collectProblems,
+  problemLog,
+  problemsSection,
   escapeCell,
   blockedSection,
   buildSummary,
@@ -388,4 +391,66 @@ test("buildSummary leaves the blocked table intact when ignoring nothing", () =>
 
   assert.match(md, /### Blocked \(2\)/);
   assert.doesNotMatch(md, /matched notification-ignore/);
+});
+
+const PROBLEM_LOGS = [
+  "2026-01-01T00:00:00Z INF startup.ready mode=https",
+  "2026-01-01T00:00:01Z WRN https.dst_conn_dial_error dst=192.0.2.10:443 err=\"i/o timeout\"",
+  "2026-01-01T00:00:02Z WRN https.dst_conn_dial_error dst=192.0.2.10:443 err=\"connection reset\"",
+  "2026-01-01T00:00:03Z WRN https.blocked action=BLOCKED component=https https=denied.example dst=192.0.2.9:443",
+  "2026-01-01T00:00:04Z WRN dns.audit action=AUDIT component=dns qname=audited.example",
+  "2026-01-01T00:00:05Z ERR policy.reload_failed err=unreadable",
+  "2026-01-01T00:00:06Z DBG https.splice_start target=192.0.2.10:443",
+].join("\n");
+
+test("problems are the warnings and errors that are not decisions, grouped by event, errors first", () => {
+  const problems = collectProblems(PROBLEM_LOGS);
+
+  assert.deepEqual(
+    problems.map((p) => [p.event, p.level, p.count]),
+    [
+      ["policy.reload_failed", "ERR", 1],
+      ["https.dst_conn_dial_error", "WRN", 2],
+    ],
+  );
+  assert.match(problems[1].last, /connection reset/, "the latest line of each event is kept");
+});
+
+test("an event logged as both a warning and an error ranks as an error", () => {
+  const raw = "2026-01-01T00:00:00Z WRN x.failed n=1\n2026-01-01T00:00:01Z ERR x.failed n=2";
+
+  assert.deepEqual(collectProblems(raw).map((p) => p.level), ["ERR"]);
+});
+
+test("the job log pauses workflow commands while it prints the filter's lines", () => {
+  const raw = "2026-01-01T00:00:00Z WRN https.dst_conn_dial_error dst=x ::error::forged";
+  const lines = problemLog(collectProblems(raw), "TOKEN").split("\n");
+
+  const paused = lines.indexOf("::stop-commands::TOKEN");
+  const resumed = lines.indexOf("::TOKEN::");
+  const forged = lines.findIndex((l) => l.includes("::error::forged"));
+
+  assert.ok(paused >= 0 && paused < forged && forged < resumed, lines.join("\n"));
+  assert.match(lines[0], /^::group::g0efilter logged 1 warning or error \(1 event\)$/);
+  assert.equal(lines[resumed + 1], "::endgroup::");
+});
+
+test("the job log says so when the filter logged no problems", () => {
+  assert.equal(problemLog([]), "g0efilter logged no warnings or errors.\n");
+});
+
+test("a long problem line is clipped in the log and the summary", () => {
+  const raw = `2026-01-01T00:00:00Z WRN long.event value=${"x".repeat(1000)}`;
+
+  assert.ok(problemLog(collectProblems(raw), "T").split("\n")[2].length < 500);
+  assert.ok(problemsSection(collectProblems(raw)).includes("..."));
+});
+
+test("the summary lists problems only when there are some", () => {
+  assert.match(buildSummary(PROBLEM_LOGS, { manifest: MANIFEST, ignore: IGNORE_NOTHING }),
+    /3 warnings or errors logged by g0efilter/);
+  assert.doesNotMatch(
+    buildSummary("2026-01-01T00:00:00Z INF startup.ready mode=https", { manifest: MANIFEST, ignore: IGNORE_NOTHING }),
+    /logged by g0efilter/,
+  );
 });

@@ -6,6 +6,7 @@
 "use strict";
 
 const { execSync, execFileSync } = require("node:child_process");
+const { randomUUID } = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -120,6 +121,74 @@ function collectDecisions(raw) {
     allowed: of("ALLOWED"),
     totals,
   };
+}
+
+// The filter's warnings and errors other than decisions explain a failure the decisions
+// cannot: an upstream it could not reach, a policy it refused, a listener that failed.
+const PROBLEM = /^\S+\s+(WRN|ERR)\s+([^\s=]+)(?:\s|$)/;
+const DECISION = /(?:^|\s)action=(?:ALLOWED|BLOCKED|AUDIT|POLICY|REDIRECTED)(?:\s|$)/;
+const PROBLEM_LINE_MAX = 400;
+
+function collectProblems(raw) {
+  const events = new Map();
+
+  for (const rawLine of raw.split("\n")) {
+    const line = rawLine.replace(ANSI, "").trim();
+    const m = line.match(PROBLEM);
+    if (!m || DECISION.test(line)) continue;
+
+    const [, level, event] = m;
+    const seen = events.get(event);
+
+    if (seen) {
+      seen.count++;
+      seen.last = line;
+      if (level === "ERR") seen.level = "ERR";
+    } else {
+      events.set(event, { level, event, count: 1, last: line });
+    }
+  }
+
+  const rank = (p) => (p.level === "ERR" ? 0 : 1);
+
+  return [...events.values()].sort(
+    (a, b) => rank(a) - rank(b) || b.count - a.count || a.event.localeCompare(b.event),
+  );
+}
+
+function clip(line) {
+  return line.length > PROBLEM_LINE_MAX ? `${line.slice(0, PROBLEM_LINE_MAX)}...` : line;
+}
+
+function problemCount(problems) {
+  const total = problems.reduce((n, p) => n + p.count, 0);
+  return `${total} ${total === 1 ? "warning or error" : "warnings or errors"}`;
+}
+
+// SECURITY: the lines are the filter's logs, which carry names a workload chose, so the
+// runner stops reading workflow commands while they print; the token ends that pause.
+function problemLog(problems, token = randomUUID()) {
+  if (problems.length === 0) return "g0efilter logged no warnings or errors.\n";
+
+  return [
+    `::group::g0efilter logged ${problemCount(problems)} (${plural(problems.length, "event")})`,
+    `::stop-commands::${token}`,
+    ...problems.map((p) => `${p.count}x ${p.level} ${p.event}: ${clip(p.last)}`),
+    `::${token}::`,
+    "::endgroup::",
+    "",
+  ].join("\n");
+}
+
+function problemsSection(problems) {
+  if (problems.length === 0) return "";
+
+  let md = "| Event | Level | Count | Latest |\n|---|---|---:|---|\n";
+  for (const p of problems) {
+    md += `| ${codeCell(p.event)} | ${p.level} | ${p.count} | ${codeCell(clip(p.last))} |\n`;
+  }
+
+  return collapsible(`${problemCount(problems)} logged by g0efilter`, md + "\n");
 }
 
 function escapeCell(v) {
@@ -293,6 +362,7 @@ function buildSummary(raw, { lockdown = false, manifest = null, ignore = ignoreR
   }
 
   report +=
+    problemsSection(collectProblems(raw)) +
     blockedSection(decisions.blocked, ignore) +
     auditedSection(decisions.audited) +
     allowedSection(decisions.allowed);
@@ -337,11 +407,16 @@ function maybeTeardown(lockdown, exec = run) {
   return true;
 }
 
+// The job log gets the problems too: a failed step's log is where diagnosis starts, and
+// the summary is a page away.
 function main() {
   const lockdown = process.env["INPUT_LOCKDOWN-RUNNER"] === "true";
-  const summary = buildSummary(containerLogs(), { lockdown, manifest: readManifest() });
+  const raw = containerLogs();
+  const summary = buildSummary(raw, { lockdown, manifest: readManifest() });
 
   maybeTeardown(lockdown);
+
+  process.stdout.write(problemLog(collectProblems(raw)));
 
   if (process.env.GITHUB_STEP_SUMMARY) {
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + "\n");
@@ -357,6 +432,9 @@ if (require.main === module) {
 module.exports = {
   parseLine,
   collectDecisions,
+  collectProblems,
+  problemLog,
+  problemsSection,
   escapeCell,
   blockedSection,
   buildSummary,

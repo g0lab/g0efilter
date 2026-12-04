@@ -106,6 +106,17 @@ loopback or link-local address unless the IP allowlist names it. It also checks
 that the DNS proxy drops a query sent straight to its port from another container,
 against a second fixture in the agent's namespace on an unguarded port.
 
+## Docker's resolver
+
+Phase 26 runs in every mode. It gives the agent its own resolver (`9.9.9.9`,
+through `compose.agent-dns.yaml`), which makes Docker's embedded resolver forward
+from the container's network namespace on any host, as it does wherever the host's
+resolver is not a loopback stub. Names must still resolve and filter as usual,
+and Docker's own names (an alias only it knows) through `127.0.0.11`. In `https`
+mode the agent must allow that upstream on port 53 alone, so DNS-over-HTTPS to it
+stays blocked; in the DNS modes the proxy must send Docker's forwards to it rather
+than loop them back through `127.0.0.11`.
+
 ## Kubernetes phases
 
 Phases 18 and 19 run against a real k3s cluster started by Testcontainers. They

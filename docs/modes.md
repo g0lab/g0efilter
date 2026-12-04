@@ -52,6 +52,13 @@ so cluster DNS needs no configuration. Loopback nameservers are skipped, because
 pod that inherited a host stub resolver would otherwise forward into its own empty
 network namespace. Outside Kubernetes the default is Docker's `127.0.0.11:53`.
 
+Where the host's resolver is not a loopback stub, Docker's resolver forwards from
+the container's namespace, so its forwards come back through the proxy from the
+container's address. The proxy sends any query from outside loopback to the
+upstreams Docker records in `/etc/resolv.conf`, after the same checks, so each
+such lookup is logged twice. The workload's own queries to `127.0.0.11` still
+reach Docker, so container and service names resolve.
+
 A pod's resolver tries a short name under each search domain first. The proxy
 answers `NXDOMAIN` itself for an expansion of an allowed name, such as
 `api.example.com.default.svc.cluster.local`, so the resolver goes on to the name

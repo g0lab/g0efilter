@@ -33,7 +33,7 @@ for a working example.
 | `egress-policy` | `block` or `audit` | `block` |
 | `mode` | `https`, `dns`, or `dns-strict` | `https` |
 | `log-level` | g0efilter log level | `INFO` |
-| `image` | Container image | Action release image |
+| `image` | Container image, or one pinned by digest | The release of the Action's own checkout |
 | `lockdown-runner` | Disable later sudo and Docker access | `false` |
 | `identity` | Names this runner in alerts and logs | `<owner>/<repo>/<workflow>` |
 | `notification-urls` | Whitespace-separated shoutrrr URLs to alert on | empty |
@@ -61,6 +61,9 @@ marks workflow entries rather than the always-permitted baseline.
 The post step then writes an egress report to the job summary:
 
 - the mode, egress policy, and image that ran;
+- every warning or error the filter logged that is not a traffic decision, such as
+  a destination its proxy could not reach (`https.dst_conn_dial_error`), with a
+  count and the latest line;
 - a count of allowed, blocked, and audited decisions, by unique host;
 - every blocked host with its component and destination, with the blocks matching
   `notification-ignore` collapsed into their own group;
@@ -70,6 +73,16 @@ The post step then writes an egress report to the job summary:
 
 The report is written even when nothing was blocked. The counts always cover every
 decision, including the blocks folded away by `notification-ignore`.
+
+The post step also prints those warnings and errors to the job log, in a collapsed
+`g0efilter logged ...` group, so a failed step's log shows whether the filter was
+involved without opening the summary.
+
+The default image is the release of the Action's own checkout, so a commit pin is
+as exact as a tag, and `@v0` or `@main` follow the newest release. To follow the
+newest image whatever the pin, set `image: docker.io/g0lab/g0efilter:latest`. A
+branch can briefly name a release whose image is not published yet; the step then
+runs `:latest` with a warning.
 
 ## Security limits
 

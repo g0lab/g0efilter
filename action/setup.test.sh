@@ -17,6 +17,9 @@ cat > "$WORK/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 [ -n "${DOCKER_CALLS:-}" ] && printf '%s\n' "$*" >> "$DOCKER_CALLS"
 case "$1" in
+  image|pull)
+    [ -z "${DOCKER_NO_IMAGE:-}" ] || exit 1
+    [ -z "${DOCKER_NO_RELEASE:-}" ] || [[ "$*" == *:latest* ]] || exit 1 ;;
   logs) echo "startup.ready" ;;
   ps)   echo "container123" ;;
 esac
@@ -141,6 +144,59 @@ check() {
   fi
 }
 
+# expect NAME CMD...: records CMD's success or failure as the check NAME.
+expect() {
+  local name="$1"
+  shift
+  if "$@"; then check 0 "$name"; else check 1 "$name"; fi
+}
+
+# refuses NEEDLE SCRIPT ENV...: SCRIPT exits 1 and says NEEDLE.
+refuses() {
+  local needle="$1" script="$2" out code
+  shift 2
+  out="$(env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" "$@" bash "$script" 2>&1)"
+  code=$?
+  [ "$code" -eq 1 ] && [[ "$out" == *"$needle"* ]]
+}
+
+# image_run ENV...: runs setup.sh and prints the image its docker run started.
+image_run() {
+  : > "$WORK/docker.log"
+  env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" \
+    DOCKER_CALLS="$WORK/docker.log" "$@" bash "$SETUP" > /dev/null 2>&1
+  awk '$1 == "run" { print $NF }' "$WORK/docker.log"
+}
+
+# The default image is the checkout's own release, whatever ref the action is used by,
+# so a commit pin is as exact as a tag; it never falls back to a tag that moves.
+release_image="docker.io/g0lab/g0efilter:v$(tr -d '[:space:]' < "$HERE/../VERSION")"
+for ref in main v0.0.1 0123456789abcdef0123456789abcdef01234567; do
+  expect "used by ref $ref, the action runs its own release image" \
+    test "$(image_run GITHUB_ACTION_REF="$ref")" = "$release_image"
+done
+
+digest="registry.example/g0efilter@sha256:$(printf 'a%.0s' {1..64})"
+expect "an image input, a digest included, is run as given and never pulled first" \
+  test "$(image_run G0EFILTER_IMAGE="$digest" DOCKER_NO_IMAGE=1)" = "$digest"
+
+expect "an unpublished release image runs the newest release meanwhile, with a warning" \
+  test "$(image_run DOCKER_NO_RELEASE=1)" = "docker.io/g0lab/g0efilter:latest"
+
+expect "with neither image pullable, the action fails saying so" \
+  refuses "could not pull this action's release image" "$SETUP" DOCKER_NO_IMAGE=1
+
+# A checkout whose VERSION is missing or not X.Y.Z names no image: refuse it.
+mkdir -p "$WORK/checkout/action"
+cp "$SETUP" "$WORK/checkout/action/setup.sh"
+for version in "" latest "v1.2.3"; do
+  if [ -n "$version" ]; then
+    printf '%s\n' "$version" > "$WORK/checkout/VERSION"
+  fi
+  expect "a checkout whose VERSION is '${version:-missing}' is refused" \
+    refuses "cannot tell which g0efilter image to run" "$WORK/checkout/action/setup.sh"
+done
+
 # The manifest feeds the job summary; a regex entry must survive JSON encoding
 # intact or the report misreports the policy that was actually loaded.
 rm -rf "$WORK/tmp"
@@ -150,8 +206,7 @@ env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" \
   bash "$SETUP" > "$WORK/setup.out" 2>&1
 
 MANIFEST="$WORK/tmp/g0efilter/policy-manifest.json"
-[ -f "$MANIFEST" ]
-check $? "setup.sh writes a policy manifest"
+expect "setup.sh writes a policy manifest" test -f "$MANIFEST"
 
 NODE="$(command -v node || true)"
 if [ -n "$NODE" ]; then

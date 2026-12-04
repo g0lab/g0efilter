@@ -45,6 +45,10 @@ type StackConfig struct {
 	// that happened to start it (shared stacks outlive their first test).
 	PolicyDir string
 
+	// AgentDNS sets the agent's resolver (compose `dns:`), so Docker's embedded resolver
+	// forwards from the container's own namespace; empty keeps Docker's default.
+	AgentDNS string
+
 	AgentImage  string
 	TesterImage string
 }

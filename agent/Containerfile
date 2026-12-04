@@ -41,7 +41,7 @@ COPY --from=binary /g0efilter /g0efilter
 
 RUN apk add --no-cache libcap \
  && setcap cap_net_admin=eip /g0efilter \
- && getcap /g0efilter | grep -q cap_net_admin
+ && getcap /g0efilter | grep cap_net_admin > /dev/null
 
 # The controller's base: signed, with CA certificates and tzdata as packages that
 # SBOMs and scanners can see, and no shell or package manager.

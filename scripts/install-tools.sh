@@ -70,7 +70,7 @@ tools=(golangci-lint cosign helm)
 [ "$#" -gt 0 ] || die "usage: scripts/install-tools.sh TOOL..., each one of: ${tools[*]}"
 
 for tool in "$@"; do
-  printf '%s\n' "${tools[@]}" | grep -qxF -- "$tool" || die "unknown tool $tool; choose from: ${tools[*]}"
+  grep -qxF -- "$tool" <<< "$(printf '%s\n' "${tools[@]}")" || die "unknown tool $tool; choose from: ${tools[*]}"
 done
 
 bin="$(go env GOBIN)"
