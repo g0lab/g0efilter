@@ -23,7 +23,7 @@ jobs:
       relevant: ${{ steps.paths.outputs.relevant }}
     steps:
       - name: Filter egress
-        uses: g0lab/g0efilter@47d4d135c7aa2f32c61a16b0d2c93953c8418a62 # v0.10.4
+        uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
         with:
           egress-policy: audit
 
@@ -47,7 +47,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Filter egress
-        uses: g0lab/g0efilter@47d4d135c7aa2f32c61a16b0d2c93953c8418a62 # v0.10.4
+        uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
         with:
           egress-policy: audit
 
@@ -89,7 +89,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Filter egress
-        uses: g0lab/g0efilter@47d4d135c7aa2f32c61a16b0d2c93953c8418a62 # v0.10.4
+        uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
         with:
           egress-policy: audit
 
@@ -98,7 +98,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24.x
 
@@ -470,7 +470,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Filter egress
-        uses: g0lab/g0efilter@47d4d135c7aa2f32c61a16b0d2c93953c8418a62 # v0.10.4
+        uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
         with:
           egress-policy: audit
 
@@ -544,7 +544,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Filter egress
-        uses: g0lab/g0efilter@47d4d135c7aa2f32c61a16b0d2c93953c8418a62 # v0.10.4
+        uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
         with:
           egress-policy: audit
 
