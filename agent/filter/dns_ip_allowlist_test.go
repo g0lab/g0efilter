@@ -151,15 +151,15 @@ func TestSiblingResolvesToAllowlistedIP(t *testing.T) {
 	handler.ipAllow = newIPAllowlist([]string{"40.89.244.232"})
 	handler.upstreams = []string{up}
 
-	if !handler.siblingResolvesToAllowlistedIP("dualstack.example", typeAAAA) {
+	if !handler.siblingResolvesToAllowlistedIP("dualstack.example", typeAAAA, workload) {
 		t.Error("AAAA query: expected sibling A to be allowlisted")
 	}
 
-	if handler.siblingResolvesToAllowlistedIP("dualstack.example", typeA) {
+	if handler.siblingResolvesToAllowlistedIP("dualstack.example", typeA, workload) {
 		t.Error("A query: sibling AAAA is not allowlisted, want false")
 	}
 
-	if handler.siblingResolvesToAllowlistedIP("dualstack.example", typeMX) {
+	if handler.siblingResolvesToAllowlistedIP("dualstack.example", typeMX, workload) {
 		t.Error("non-address qtype has no sibling, want false")
 	}
 }

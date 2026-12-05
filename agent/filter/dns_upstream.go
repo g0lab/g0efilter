@@ -435,13 +435,13 @@ func randomDNSID() uint16 {
 	return binary.BigEndian.Uint16(b[:])
 }
 
-// forward sends a query to the upstreams in turn, over UDP first and over TCP when
-// truncated, within the handler's timeout; it fails with the last upstream's error.
-func (handler *dnsHandler) forward(q *dnsQuery) (*dnsReply, error) {
+// forward sends source's query to its upstreams in turn, over UDP first and over TCP
+// when truncated, within the handler's timeout; it fails with the last upstream's error.
+func (handler *dnsHandler) forward(q *dnsQuery, source string) (*dnsReply, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), handler.timeout)
 	defer cancel()
 
-	upstreams := handler.upstreamsFor(q)
+	upstreams := handler.upstreamsFor(q, source)
 	lastErr := os.ErrDeadlineExceeded
 
 	for i, up := range upstreams {

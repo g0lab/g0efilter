@@ -51,6 +51,18 @@
   `mandatory.enabled=true` or `kubectl apply -k deploy/mandatory`, then label
   namespaces `g0efilter.g0lab.com/mandatory=true`; see
   [mandatory filtering](kubernetes.md#mandatory-filtering).
+- **GitHub Action image.** The Action now runs the release of the commit it is
+  pinned to (`VERSION`): a commit pin used to follow `:latest`. `@v0` and `@main`
+  still follow the newest release; set `image: docker.io/g0lab/g0efilter:latest`
+  to follow the floating tag whatever the pin. Its post step also prints the
+  filter's warnings and errors to the job log.
+- **DNS under Docker.** Where the host's resolver is not a loopback stub, Docker's
+  embedded resolver forwards from the container's own namespace. In `https` mode
+  those lookups were blocked: the agent now allows the upstreams Docker records
+  for it, on port 53 only (`ALLOW_CLUSTER_RESOLVER`). In `dns` and `dns-strict`
+  they looped back through the proxy and failed: the proxy now sends them to
+  those upstreams itself, still filtered, so each such lookup is logged twice,
+  once from the workload and once from Docker's resolver.
 - **Helm 4.** `--post-renderer` now takes only a plugin name; pipe
   `helm template` through `deploy/helm/post-renderer.sh` instead; see
   [Helm post-renderer](kubernetes.md#helm-post-renderer).

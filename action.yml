@@ -100,10 +100,11 @@ inputs:
 
   image:
     description: >-
-      g0efilter container image to run. Defaults to the image matching the
-      action's release tag, for example `uses: g0lab/g0efilter@v0.6.0`
-      runs `g0efilter:v0.6.0`. When referenced from a branch, defaults to
-      `g0efilter:latest`.
+      g0efilter container image to run. Defaults to the release of the action's
+      own checkout (its `VERSION`), so pinning the action by tag or by commit
+      pins the image too: `uses: g0lab/g0efilter@v0.6.0` runs `g0efilter:v0.6.0`.
+      Set it to pin a digest (`docker.io/g0lab/g0efilter@sha256:...`), to always
+      follow `docker.io/g0lab/g0efilter:latest`, or to run your own build.
     required: false
     default: ''
 

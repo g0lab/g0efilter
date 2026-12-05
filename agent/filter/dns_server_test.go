@@ -93,7 +93,7 @@ func TestSpoofedUpstreamRepliesAreIgnoredAndTheRealOneAccepted(t *testing.T) {
 				_, _ = pc.WriteTo(replyTo(t, query, resourceA(t, "www.example.", "192.0.2.10", 60)), from)
 			}()
 
-			reply, err := forwardingHandler(t, pc.LocalAddr().String()).forward(newQuery(t, "www.example.", typeA))
+			reply, err := forwardingHandler(t, pc.LocalAddr().String()).forward(newQuery(t, "www.example.", typeA), workload)
 			if err != nil {
 				t.Fatalf("forward: %v", err)
 			}
@@ -137,7 +137,7 @@ func TestAReplyFromAnotherAddressIsNeverAccepted(t *testing.T) {
 		_, _ = impostor.WriteTo(replyTo(t, buf[:n], resourceA(t, "www.example.", "192.0.2.66", 60)), from)
 	}()
 
-	reply, err := forwardingHandler(t, upstream.LocalAddr().String()).forward(newQuery(t, "www.example.", typeA))
+	reply, err := forwardingHandler(t, upstream.LocalAddr().String()).forward(newQuery(t, "www.example.", typeA), workload)
 	if err == nil {
 		ips := replyIPs(reply)
 		t.Fatalf("accepted %v from an address the query never went to", ips)
@@ -191,7 +191,7 @@ func TestForwardsUseFreshIDsAndPorts(t *testing.T) {
 	seenIDs, seenPorts := map[uint16]bool{}, map[int]bool{}
 
 	for range 8 {
-		_, err := handler.forward(query)
+		_, err := handler.forward(query, workload)
 		if err != nil {
 			t.Fatalf("forward: %v", err)
 		}
@@ -224,7 +224,9 @@ func TestATruncatedUDPReplyIsRetriedOverTCP(t *testing.T) {
 		return replyTo(t, query, resourceA(t, "www.example.", "192.0.2.10", 60))
 	}
 
-	reply, err := forwardingHandler(t, startUpstream(t, truncated, full)).forward(newQuery(t, "www.example.", typeA))
+	handler := forwardingHandler(t, startUpstream(t, truncated, full))
+
+	reply, err := handler.forward(newQuery(t, "www.example.", typeA), workload)
 	if err != nil {
 		t.Fatalf("forward: %v", err)
 	}
@@ -250,7 +252,7 @@ func TestAnOversizedUDPReplyIsRetriedOverTCP(t *testing.T) {
 		return replyTo(t, query, resourceA(t, "www.example.", "192.0.2.10", 60))
 	}
 
-	reply, err := forwardingHandler(t, startUpstream(t, big, full)).forward(newQuery(t, "www.example.", typeA))
+	reply, err := forwardingHandler(t, startUpstream(t, big, full)).forward(newQuery(t, "www.example.", typeA), workload)
 	if err != nil {
 		t.Fatalf("forward: %v", err)
 	}

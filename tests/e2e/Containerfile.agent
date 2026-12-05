@@ -29,7 +29,7 @@ COPY --from=builder /build/g0efilter /app/g0efilter
 RUN apk add --no-cache --virtual .setcap libcap \
     && setcap cap_net_admin=eip /app/g0efilter \
     && setcap cap_net_admin=ep "$(command -v nft)" \
-    && getcap /app/g0efilter | grep -q cap_net_admin \
+    && getcap /app/g0efilter | grep cap_net_admin > /dev/null \
     && apk del .setcap
 
 USER 65532:65532

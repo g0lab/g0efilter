@@ -161,7 +161,7 @@ func start(t *testing.T, cfg StackConfig, shared bool) *Stack {
 
 	stack, err := compose.NewDockerComposeWith(
 		compose.StackIdentifier("g0efilter-e2e-"+randomID()),
-		compose.WithStackFiles(composeFile(t)),
+		compose.WithStackFiles(cfg.composeFiles(t)...),
 	)
 	if err != nil {
 		t.Fatalf("create compose stack: %v", err)
@@ -207,6 +207,7 @@ func (c StackConfig) composeEnv() map[string]string {
 		"NOTIFICATION_URLS":  c.NotifyURLs,
 		"GRANTS_PATH":        c.GrantsPath,
 		"HEALTH_SOCKET_PATH": c.healthSocketPath(),
+		"E2E_AGENT_DNS":      c.AgentDNS,
 		"G0EFILTER_IMAGE":    c.AgentImage,
 		"E2E_TESTER_IMAGE":   c.TesterImage,
 	}
@@ -238,7 +239,20 @@ func serviceContainer(
 	return c
 }
 
-func composeFile(t *testing.T) string {
+// composeFiles is compose.test.yaml, plus the override that sets the agent's
+// resolver when the stack asks for one.
+func (c StackConfig) composeFiles(t *testing.T) []string {
+	t.Helper()
+
+	files := []string{composeFile(t, "compose.test.yaml")}
+	if c.AgentDNS != "" {
+		files = append(files, composeFile(t, "compose.agent-dns.yaml"))
+	}
+
+	return files
+}
+
+func composeFile(t *testing.T, name string) string {
 	t.Helper()
 
 	_, thisFile, _, ok := runtime.Caller(0)
@@ -246,7 +260,7 @@ func composeFile(t *testing.T) string {
 		t.Fatal("cannot locate the harness source directory")
 	}
 
-	path := filepath.Join(filepath.Dir(thisFile), "..", "..", "compose.test.yaml")
+	path := filepath.Join(filepath.Dir(thisFile), "..", "..", name)
 
 	abs, err := filepath.Abs(path)
 	if err != nil {

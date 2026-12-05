@@ -40,6 +40,20 @@ func TestDownloadIntoShellMatchesEveryForm(t *testing.T) {
 func TestNothingPipesADownloadIntoAShell(t *testing.T) {
 	t.Parallel()
 
+	forEachCodeFile(t, func(rel, content string) {
+		for _, re := range downloadIntoShell {
+			if loc := re.FindString(content); loc != "" {
+				t.Errorf("%s pipes a download into a shell: %q", rel, loc)
+			}
+		}
+	})
+}
+
+// forEachCodeFile calls check with each file runsCode keeps, continued lines joined
+// so a pipe on the next line is still seen.
+func forEachCodeFile(t *testing.T, check func(rel, content string)) {
+	t.Helper()
+
 	root := filepath.Join("..", "..")
 
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
@@ -55,18 +69,9 @@ func TestNothingPipesADownloadIntoAShell(t *testing.T) {
 			return nil
 		}
 
-		if !runsCode(path, entry) {
-			return nil
-		}
-
-		// Join continued lines, so a pipe on the next line is still seen.
-		content := strings.ReplaceAll(readFile(t, path), "\\\n", " ")
-
-		for _, re := range downloadIntoShell {
-			if loc := re.FindString(content); loc != "" {
-				rel, _ := filepath.Rel(root, path)
-				t.Errorf("%s pipes a download into a shell: %q", rel, loc)
-			}
+		if runsCode(path, entry) {
+			rel, _ := filepath.Rel(root, path)
+			check(rel, strings.ReplaceAll(readFile(t, path), "\\\n", " "))
 		}
 
 		return nil

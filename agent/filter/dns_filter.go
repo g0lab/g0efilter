@@ -33,6 +33,11 @@ func Serve53(ctx context.Context, rules *Rules, opts Options) error {
 	handler := createDNSHandler(rules, opts)
 	udpSrv, tcpSrv := setupDNSServers(opts.ListenAddr, handler)
 
+	if opts.Logger != nil && handler.routesNamespaceQueries() {
+		opts.Logger.Info("dns.docker_namespace_upstreams", "upstreams", handler.namespaceUpstreams,
+			"note", "queries from outside loopback skip 127.0.0.11, which forwards from this namespace")
+	}
+
 	return runDNSServers(ctx, udpSrv, tcpSrv, handler.upstreams, opts)
 }
 
@@ -49,15 +54,16 @@ func createDNSHandler(rules *Rules, opts Options) *dnsHandler {
 	}
 
 	return &dnsHandler{
-		clusterUpstreams: clusterUpstreams,
-		clusterSuffixes:  suffixes,
-		search:           clusterSearch(),
-		rules:            rules,
-		ipAllow:          newIPAllowlist(opts.AllowIPs),
-		opts:             opts,
-		upstreams:        upstreams,
-		timeout:          timeoutFromOptions(opts, 3*time.Second),
-		limiter:          limiter,
+		clusterUpstreams:   clusterUpstreams,
+		clusterSuffixes:    suffixes,
+		namespaceUpstreams: namespaceUpstreams(resolvConfPath, os.Getenv("KUBERNETES_SERVICE_HOST") != ""),
+		search:             clusterSearch(),
+		rules:              rules,
+		ipAllow:            newIPAllowlist(opts.AllowIPs),
+		opts:               opts,
+		upstreams:          upstreams,
+		timeout:            timeoutFromOptions(opts, 3*time.Second),
+		limiter:            limiter,
 	}
 }
 
@@ -129,15 +135,16 @@ func stopDNSServers(ctx context.Context, servers []*dnsServer) {
 }
 
 type dnsHandler struct {
-	clusterUpstreams []string
-	clusterSuffixes  []string
-	search           []string // the pod's search list, outside Kubernetes empty
-	rules            *Rules
-	ipAllow          *ipAllowlist
-	opts             Options
-	upstreams        []string
-	timeout          time.Duration
-	limiter          *dnsRateLimiter
+	clusterUpstreams   []string
+	clusterSuffixes    []string
+	namespaceUpstreams []string
+	search             []string // the pod's search list, outside Kubernetes empty
+	rules              *Rules
+	ipAllow            *ipAllowlist
+	opts               Options
+	upstreams          []string
+	timeout            time.Duration
+	limiter            *dnsRateLimiter
 }
 
 // ipAllowlist matches resolved IPs against the policy IP/CIDR allowlist.
@@ -637,7 +644,7 @@ func (handler *dnsHandler) handleAllowedRequest(
 ) {
 	fullyPermitted := rules != nil
 
-	resp, err := handler.forward(request)
+	resp, err := handler.forward(request, remoteAddr)
 	if err != nil {
 		if lg != nil {
 			lg.Warn("dns.upstream_error",
@@ -706,7 +713,7 @@ func (handler *dnsHandler) resolveViaIPAllowlist(
 		return false
 	}
 
-	resp, err := handler.forward(request)
+	resp, err := handler.forward(request, remoteAddr)
 	if err != nil || resp == nil {
 		return false
 	}
@@ -719,7 +726,7 @@ func (handler *dnsHandler) resolveViaIPAllowlist(
 	if len(kept) == 0 {
 		// No allowlisted IP for this record type. The domain may still be reachable
 		// via the other family, so answer the sinkhole without a BLOCKED alert.
-		if handler.siblingResolvesToAllowlistedIP(qname, qtype) {
+		if handler.siblingResolvesToAllowlistedIP(qname, qtype, remoteAddr) {
 			handler.answerSinkholeSibling(lg, writer, request, qname, qtype, remoteAddr, remotePort, flowID)
 
 			return true
@@ -744,7 +751,7 @@ func (handler *dnsHandler) resolveViaIPAllowlist(
 
 // siblingResolvesToAllowlistedIP reports whether qname reaches an allowlisted IP in
 // the other address family, so a per-family sinkhole raises no false BLOCKED alert.
-func (handler *dnsHandler) siblingResolvesToAllowlistedIP(qname string, qtype uint16) bool {
+func (handler *dnsHandler) siblingResolvesToAllowlistedIP(qname string, qtype uint16, source string) bool {
 	sibling := siblingQtype(qtype)
 	if sibling == 0 {
 		return false
@@ -757,7 +764,7 @@ func (handler *dnsHandler) siblingResolvesToAllowlistedIP(qname string, qtype ui
 		flags:    flagRD,
 	}
 
-	resp, err := handler.forward(req)
+	resp, err := handler.forward(req, source)
 	if err != nil || resp == nil {
 		return false
 	}
@@ -856,7 +863,6 @@ func (handler *dnsHandler) markedDialer() *net.Dialer {
 	return newMarkedDialer(handler.timeout)
 }
 
-// defaultUpstreamsFromEnv reads DNS_UPSTREAMS or returns Docker's resolver.
 // selectedUpstreams prefers the policy document; a non-nil empty slice selects discovery.
 func selectedUpstreams(opts Options) []string {
 	if opts.DNSUpstreams == nil {
@@ -870,6 +876,7 @@ func selectedUpstreams(opts Options) []string {
 	return opts.DNSUpstreams
 }
 
+// defaultUpstreamsFromEnv reads DNS_UPSTREAMS, else discovers the resolver.
 func defaultUpstreamsFromEnv() []string {
 	if v := strings.TrimSpace(os.Getenv("DNS_UPSTREAMS")); v != "" {
 		parts := strings.Split(v, ",")

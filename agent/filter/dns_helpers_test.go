@@ -16,6 +16,9 @@ import (
 // The tests build messages with dnsmessage, an encoder independent of the parser
 // they test, and check replies by parsing them with it too.
 
+// workload is where a workload's queries come from: they ask 127.0.0.11, over loopback.
+const workload = "127.0.0.1"
+
 func mustName(tb testing.TB, name string) dnsmessage.Name {
 	tb.Helper()
 

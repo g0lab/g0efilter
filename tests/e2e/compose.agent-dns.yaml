@@ -1,0 +1,14 @@
+# Gives the agent its own resolver, which makes Docker's embedded resolver forward
+# from the container's network namespace on any host (TestPhase26DockerResolver).
+services:
+  g0efilter:
+    dns:
+      - ${E2E_AGENT_DNS:?set E2E_AGENT_DNS}
+
+  # A dotted alias: the policy can allow one of Docker's own names, which never
+  # leave its embedded resolver.
+  notify-sink:
+    networks:
+      default:
+        aliases:
+          - notify-sink.e2e.internal

@@ -223,7 +223,7 @@ func TestARepliesWithoutAQuestionAreNeverRelayed(t *testing.T) {
 
 		start := time.Now()
 
-		reply, err := handler.forward(newQuery(t, "www.example.", typeA))
+		reply, err := handler.forward(newQuery(t, "www.example.", typeA), workload)
 		if err != nil {
 			t.Fatalf("rcode %d: forward: %v", rcode, err)
 		}
@@ -256,7 +256,7 @@ func TestARepliesWithoutAQuestionAreNeverRelayed(t *testing.T) {
 		_, _ = pc.WriteTo(answer(buf[:n]), from)
 	}()
 
-	reply, err := forwardingHandler(t, pc.LocalAddr().String()).forward(newQuery(t, "www.example.", typeA))
+	reply, err := forwardingHandler(t, pc.LocalAddr().String()).forward(newQuery(t, "www.example.", typeA), workload)
 	if err != nil || reply.rcode != rcodeSuccess {
 		t.Errorf("forward = %+v, %v; want the real answer", reply, err)
 	}
@@ -275,7 +275,7 @@ func TestASilentUpstreamLeavesTimeForTheNext(t *testing.T) {
 
 	start := time.Now()
 
-	reply, err := handler.forward(newQuery(t, "www.example.", typeA))
+	reply, err := handler.forward(newQuery(t, "www.example.", typeA), workload)
 	if err != nil {
 		t.Fatalf("forward: %v", err)
 	}
@@ -347,7 +347,7 @@ func TestAStalledTCPRetryLeavesTimeForTheNextUpstream(t *testing.T) {
 
 	start := time.Now()
 
-	reply, err := handler.forward(newQuery(t, "www.example.", typeA))
+	reply, err := handler.forward(newQuery(t, "www.example.", typeA), workload)
 	if err != nil {
 		t.Fatalf("forward: %v", err)
 	}
@@ -363,7 +363,7 @@ func TestAFailedForwardReportsTheLastUpstreamsError(t *testing.T) {
 
 	stalled := stalledTCPUpstream(t)
 
-	_, err := forwardingHandler(t, stalled).forward(newQuery(t, "www.example.", typeA))
+	_, err := forwardingHandler(t, stalled).forward(newQuery(t, "www.example.", typeA), workload)
 	if err == nil || !strings.Contains(err.Error(), "upstream "+stalled+" over tcp") {
 		t.Errorf("forward error = %v, want the stalled TCP retry named", err)
 	}

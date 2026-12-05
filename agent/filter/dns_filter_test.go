@@ -606,7 +606,7 @@ func TestDNSForward(t *testing.T) {
 	msg := newQuery(t, "example.com.", typeA)
 
 	// This will likely fail due to no real upstream, but should not panic
-	_, err := handler.forward(msg)
+	_, err := handler.forward(msg, workload)
 	// Error is expected in test environment
 	if err != nil {
 		t.Logf("DNS forward failed as expected in test environment: %v", err)

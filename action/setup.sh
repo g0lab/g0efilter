@@ -7,14 +7,23 @@ MODE="${FILTER_MODE:-https}"
 POLICY="${EGRESS_POLICY:-block}"
 LOG_LEVEL_VALUE="${LOG_LEVEL:-INFO}"
 
-# Default image: the release matching the action's tag, so pinning the action
-# pins the filter too; :latest when used via a branch ref.
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# The default image is this checkout's own release (VERSION), so pinning the action by
+# tag or by commit pins the filter image too; it never follows a tag that moves.
 IMAGE="${G0EFILTER_IMAGE:-}"
+DEFAULT_IMAGE=false
 if [ -z "$IMAGE" ]; then
-  case "${GITHUB_ACTION_REF:-}" in
-    v[0-9]*) IMAGE="docker.io/g0lab/g0efilter:${GITHUB_ACTION_REF}" ;;
-    *) IMAGE="docker.io/g0lab/g0efilter:latest" ;;
-  esac
+  RELEASE=""
+  if [ -r "$HERE/../VERSION" ]; then
+    RELEASE="$(tr -d '[:space:]' < "$HERE/../VERSION")"
+  fi
+  if [[ ! "$RELEASE" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+    echo "::error::cannot tell which g0efilter image to run: VERSION beside the action holds '$RELEASE', not X.Y.Z; set the image input"
+    exit 1
+  fi
+  IMAGE="docker.io/g0lab/g0efilter:v$RELEASE"
+  DEFAULT_IMAGE=true
 fi
 
 case "$MODE" in
@@ -208,12 +217,44 @@ if [ "$MODE" = "dns" ] || [ "$MODE" = "dns-strict" ]; then
   DOCKER_ARGS+=(-e DNS_PORT=65053)
 fi
 
+# pull IMAGE: 0 once pulled, 2 when the registry has no such tag (an answer, so never
+# retried), else 1 after three tries; PULL_ERROR holds docker's last error.
+PULL_ERROR=""
+pull() {
+  local attempt
+  for attempt in 1 2 3; do
+    PULL_ERROR="$(docker pull --quiet "$1" 2>&1 > /dev/null)" && return 0
+    [[ "$PULL_ERROR" == *"not found"* ]] && return 2
+    [ "$attempt" -lt 3 ] && sleep $((attempt * 5))
+  done
+  return 1
+}
+
+# SECURITY: only an unpublished release runs :latest instead, which a branch reaches
+# between a release pull request and its release. Any other pull failure stops here,
+# so a pinned action never silently runs a different release.
+if [ "$DEFAULT_IMAGE" = true ] && ! docker image inspect "$IMAGE" > /dev/null 2>&1; then
+  pulled=0
+  pull "$IMAGE" || pulled=$?
+  if [ "$pulled" -eq 2 ]; then
+    echo "::warning::$IMAGE is not published yet; running docker.io/g0lab/g0efilter:latest meanwhile"
+    IMAGE="docker.io/g0lab/g0efilter:latest"
+    pulled=0
+    pull "$IMAGE" || pulled=$?
+  fi
+  if [ "$pulled" -ne 0 ]; then
+    echo "::error::could not pull $IMAGE, so egress filtering is NOT active: $PULL_ERROR"
+    exit 1
+  fi
+fi
+
 docker run "${DOCKER_ARGS[@]}" "$IMAGE"
 
 echo "Waiting for the filter to become ready..."
 for _ in $(seq 1 60); do
-  # startup.ready covers all released versions; policy.applied is the reload marker
-  if docker logs g0efilter 2>&1 | grep -qE "startup\.ready|policy\.applied"; then
+  # startup.ready covers all released versions; policy.applied is the reload marker.
+  # grep reads every line, never -q: under pipefail an early exit fails the pipeline.
+  if docker logs g0efilter 2>&1 | grep -E "startup\.ready|policy\.applied" > /dev/null; then
     echo "g0efilter is active - egress is now filtered ($POLICY mode)"
     apply_lockdown
     exit 0
