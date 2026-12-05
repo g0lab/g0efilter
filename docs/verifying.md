@@ -30,7 +30,7 @@ the run that built an artifact. Verify it with the
 [GitHub CLI](https://cli.github.com/), requiring the release workflow as the signer:
 
 ```sh
-IMAGE=docker.io/g0lab/g0efilter:v0.11.1
+IMAGE=docker.io/g0lab/g0efilter:v0.11.2
 
 gh attestation verify "oci://$IMAGE" \
   --repo g0lab/g0efilter \

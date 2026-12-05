@@ -81,7 +81,7 @@ resources:
   - deployment.yaml
   - policy.yaml
 components:
-  - github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.1
+  - github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.2
 ```
 
 Pin `ref` to a release tag. The component sets the same image tag.
@@ -97,8 +97,8 @@ Layer the optional components after `sidecar`:
 
 ```yaml
 components:
-  - github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.1
-  - github.com/g0lab/g0efilter//deploy/kustomize/audit?ref=v0.11.1
+  - github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.2
+  - github.com/g0lab/g0efilter//deploy/kustomize/audit?ref=v0.11.2
 ```
 
 `audit` reports policy verdicts without blocking. `learning` builds a new policy
@@ -165,7 +165,7 @@ g0efilter:
   enforcement: audit
   logLevel: DEBUG
   image:
-    tag: v0.11.1
+    tag: v0.11.2
   policy:
     configMapName: my-policy
   dns:
@@ -220,7 +220,7 @@ helm template app oci://example.com/app | deploy/helm/post-renderer.sh | kubectl
 Outside this repository, point the script at a pinned component:
 
 ```sh
-export G0EFILTER_COMPONENT='github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.1'
+export G0EFILTER_COMPONENT='github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.2'
 ```
 
 This path needs no cooperation from the chart. It still requires the policy
@@ -608,8 +608,8 @@ Denials are logged. To also show the first few in `kubectl describe pod`:
 
 ```yaml
 components:
-  - github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.1
-  - github.com/g0lab/g0efilter//deploy/kustomize/events?ref=v0.11.1
+  - github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.2
+  - github.com/g0lab/g0efilter//deploy/kustomize/events?ref=v0.11.2
 ```
 
 This grants the workload ServiceAccount `create` on Events in its namespace and
@@ -631,8 +631,8 @@ is missing, g0efilter logs one warning and keeps filtering.
 
 ```yaml
 components:
-  - github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.1
-  - github.com/g0lab/g0efilter//deploy/kustomize/metrics?ref=v0.11.1
+  - github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.2
+  - github.com/g0lab/g0efilter//deploy/kustomize/metrics?ref=v0.11.2
 ```
 
 Or `g0efilter.metrics.enabled: true` with the Helm chart. Both expose `/metrics` on
@@ -719,8 +719,8 @@ The add-on replaces the ConfigMap mount with an emptyDir:
 
 ```yaml
 components:
-  - github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.1
-  - github.com/g0lab/g0efilter//deploy/kustomize/learning?ref=v0.11.1
+  - github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.2
+  - github.com/g0lab/g0efilter//deploy/kustomize/learning?ref=v0.11.2
 ```
 
 Or `g0efilter.learning.enabled: true` with the Helm chart.
