@@ -32,7 +32,11 @@ case "$1" in
       exit 1
     fi ;;
   logs)
-    # DOCKER_NO_VERSION is an agent that logs no startup.info line.
+    # DOCKER_NO_VERSION is an agent that logs no startup.info line; under
+    # DOCKER_LOGS_FAIL_AFTER, every read after the first fails.
+    if [ -n "${DOCKER_LOGS_FAIL_AFTER:-}" ] && [ "$(grep -c '^logs ' "$DOCKER_CALLS")" -gt 1 ]; then
+      exit 1
+    fi
     [ -n "${DOCKER_NO_VERSION:-}" ] ||
       echo '2026-01-02T03:04:05Z INF startup.info name=g0efilter version=1.2.3 commit=abcdef1 mode=https'
     echo "startup.ready" ;;
@@ -222,6 +226,10 @@ run_setup 0 "Running g0efilter v1.2.3 (commit abcdef1) from $release_image, g0la
   "the step log names the version the agent reports and the digest of its image"
 run_setup 0 "Running g0efilter (version not reported) from $release_image" \
   "an agent that reports no version is logged as such" DOCKER_NO_VERSION=1
+: > "$WORK/logs-fail.log"
+run_setup 0 "g0efilter is active" \
+  "a log read that fails once the filter is ready still finishes setup" \
+  DOCKER_LOGS_FAIL_AFTER=1 DOCKER_CALLS="$WORK/logs-fail.log"
 
 # A checkout whose VERSION is missing or not X.Y.Z names no image: refuse it.
 mkdir -p "$WORK/checkout/action"

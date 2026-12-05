@@ -268,7 +268,7 @@ report_running() {
     if (version ~ /^[0-9]/) version = "v" version
     printf "%s", version
     if (commit != "") printf " (commit %s)", commit
-  }')"
+  }')" || reported=""
   digest="$(docker image inspect --format '{{join .RepoDigests ", "}}' "$IMAGE" 2> /dev/null)" || digest=""
   echo "Running g0efilter ${reported:-(version not reported)} from $IMAGE${digest:+, $digest}"
 }
