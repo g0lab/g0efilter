@@ -1,0 +1,174 @@
+---
+name: Image Scan
+run-name: Scan the latest release's images
+
+# Scans the latest release's images daily and after each release with Grype and Trivy,
+# each image's signed OpenVEX document applied, and commits badges and a report to the
+# image-scans branch (.github/scripts/image-scan.sh). A pull request that changes the
+# scan runs it without publishing.
+on:
+  schedule:
+    - cron: '0 20 * * *'
+  # Release publishes with GITHUB_TOKEN, which starts no release event, so follow its run.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/image-scan.yaml'
+      - '.github/scripts/image-scan.*'
+
+permissions: {}
+
+concurrency:
+  group: image-scan-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # renovate: datasource=docker
+  GRYPE_IMAGE: 'ghcr.io/anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c'
+  # renovate: datasource=docker
+  TRIVY_IMAGE: 'ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36'
+
+jobs:
+  release:
+    name: Verify the release's VEX documents
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read  # Check out the scripts and look up the latest release.
+      attestations: read  # Verify each image's OpenVEX attestation.
+    steps:
+      - name: Filter egress
+        uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
+        with:
+          egress-policy: block
+          allowed-domains: |
+            ghcr.io
+            tuf-repo-cdn.sigstore.dev
+            tuf-repo.github.com
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Verify each image's OpenVEX attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/image-scan.sh release "$RUNNER_TEMP/release"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release
+          path: ${{ runner.temp }}/release/
+          retention-days: 1
+
+  # SECURITY: each scanner gets its own job, whose token can only read and is never
+  # handed to the scanner, so a compromised scanner can neither publish nor touch the
+  # other's results, and the egress filter holds it to its registry and database.
+  scan:
+    name: Scan with ${{ matrix.scanner }}
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read  # Check out the scripts.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - scanner: grype
+            allowed-domains: |
+              ghcr.io
+              pkg-containers.githubusercontent.com
+              grype.anchore.io
+          - scanner: trivy
+            allowed-domains: |
+              ghcr.io
+              pkg-containers.githubusercontent.com
+              mirror.gcr.io
+    steps:
+      - name: Filter egress
+        uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
+        with:
+          egress-policy: block
+          allowed-domains: ${{ matrix.allowed-domains }}
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+
+      - name: Scan the images
+        env:
+          SCANNER: ${{ matrix.scanner }}
+        run: .github/scripts/image-scan.sh scan "$SCANNER" "$RUNNER_TEMP/release" "$RUNNER_TEMP/results"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: scan-${{ matrix.scanner }}
+          path: ${{ runner.temp }}/results/
+          if-no-files-found: ignore
+          retention-days: 1
+
+  publish:
+    name: Publish the results
+    needs: [release, scan]
+    if: ${{ !cancelled() && needs.release.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write  # Commit the results to the image-scans branch.
+    steps:
+      - name: Filter egress
+        uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
+        with:
+          egress-policy: block
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: ${{ runner.temp }}/scan
+          merge-multiple: true
+
+      - name: Publish the badges and report
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/image-scan.sh publish "$RUNNER_TEMP/scan"
+
+  # Runs after publishing, so a critical finding fails the run without holding back the
+  # results. GitHub emails whoever started the run: on the schedule, the cron's last editor.
+  alert:
+    name: Alert on critical vulnerabilities
+    needs: [release, scan, publish]
+    if: ${{ !cancelled() && needs.release.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read  # Check out the scripts.
+    steps:
+      - name: Filter egress
+        uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
+        with:
+          egress-policy: block
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: ${{ runner.temp }}/scan
+          merge-multiple: true
+
+      - name: Fail on a critical vulnerability
+        run: .github/scripts/image-scan.sh alert "$RUNNER_TEMP/scan"

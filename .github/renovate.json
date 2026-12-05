@@ -111,6 +111,13 @@
       "groupName": "{{manager}} digests"
     },
     {
+      "description": "image-scan.yaml runs Grype and Trivy on every release. A new digest under the same tag is how a hijacked scanner would arrive (Trivy's tags were moved to malware in March 2026), so those bumps wait for a person, in their own branch so they hold back no other digest. Their version bumps still soak two days first.",
+      "matchPackageNames": ["ghcr.io/anchore/grype", "ghcr.io/aquasecurity/trivy"],
+      "matchUpdateTypes": ["digest"],
+      "groupName": "image scanner digests",
+      "automerge": false
+    },
+    {
       "description": "A major is a breaking change: its own PR, ungrouped, reviewed by a human.",
       "matchUpdateTypes": ["major"],
       "automerge": false

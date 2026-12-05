@@ -107,3 +107,11 @@ The same file is also attached to the GitHub release as `g0efilter.openvex.json`
 and `g0efilter-controller.openvex.json`. It describes the vulnerabilities known
 when the release was built. Vulnerabilities published later are caught by the
 weekly scan and fixed in a new release.
+
+Every day and after each release, the Image Scan workflow runs the same scans on
+the latest release's `linux/amd64` images, with Grype and Trivy pinned by digest,
+and publishes the results to the
+[`image-scans` branch](https://github.com/g0lab/g0efilter/tree/image-scans). The
+README's vulnerability badges read from there, and count each vulnerability once,
+at the higher severity of the two scanners. A finding published after the release
+shows until a new release ships its fix or a VEX statement for it.

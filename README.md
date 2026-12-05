@@ -1,5 +1,7 @@
 [![agent pulls](https://img.shields.io/docker/pulls/g0lab/g0efilter.svg?label=agent%20pulls)](https://hub.docker.com/r/g0lab/g0efilter)
 [![controller pulls](https://img.shields.io/docker/pulls/g0lab/g0efilter-controller.svg?label=controller%20pulls)](https://hub.docker.com/r/g0lab/g0efilter-controller)
+[![agent vulns](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fg0lab%2Fg0efilter%2Fimage-scans%2Fbadges%2Fg0efilter.json)](https://github.com/g0lab/g0efilter/tree/image-scans)
+[![controller vulns](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Fg0lab%2Fg0efilter%2Fimage-scans%2Fbadges%2Fg0efilter-controller.json)](https://github.com/g0lab/g0efilter/tree/image-scans)
 [![CI (Go)](https://github.com/g0lab/g0efilter/actions/workflows/ci-go.yaml/badge.svg)](https://github.com/g0lab/g0efilter/actions/workflows/ci-go.yaml)
 [![Tests](https://github.com/g0lab/g0efilter/actions/workflows/test.yaml/badge.svg)](https://github.com/g0lab/g0efilter/actions/workflows/test.yaml)
 [![codecov](https://codecov.io/gh/g0lab/g0efilter/graph/badge.svg?token=owO27TfE79)](https://codecov.io/gh/g0lab/g0efilter)
