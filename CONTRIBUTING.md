@@ -64,9 +64,10 @@ Parser, policy, and rendering changes should also get a fuzz run.
 FUZZTIME=1m scripts/test-fuzz.sh
 ```
 
-A crash is written to `testdata/fuzz/<Target>/` next to the target. Turn it into a
-named unit test or inline fuzz seed; generated corpus files are ignored. CI runs a
-longer campaign nightly in `.github/workflows/fuzz.yaml`.
+`FUZZTIME` is per target; `FUZZ_BUDGET=25m` instead splits 25 minutes evenly across
+every target. A crash is written to `testdata/fuzz/<Target>/` next to the target.
+Turn it into a named unit test or inline fuzz seed; generated corpus files are
+ignored. CI fuzzes nightly in `.github/workflows/fuzz.yaml`, within a fixed budget.
 
 Run the relevant end-to-end modes for runtime, networking, security, or
 cross-component changes. They need Docker:

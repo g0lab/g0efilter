@@ -19,7 +19,7 @@ Run the canonical script for the files you changed:
 ```sh
 scripts/test-go.sh       # Go generation, tests, vet, lint, govulncheck
 scripts/test-action.sh   # GitHub Action
-scripts/test-fuzz.sh     # every Go fuzz target, FUZZTIME per target
+scripts/test-fuzz.sh     # every Go fuzz target: FUZZTIME each, or FUZZ_BUDGET in all
 scripts/test-kernel.sh   # nftables netlink against a real kernel, in Docker
 ```
 
