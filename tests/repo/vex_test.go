@@ -161,6 +161,25 @@ func TestTheImageVEXIsNotAffectedOnlyWhereNoBinaryIsAffected(t *testing.T) {
 	}
 }
 
+// govulncheck writes these forms; Grype and Trivy each match only some of them.
+func TestTheImageVEXNamesEachGoPackageAsEveryScannerDoes(t *testing.T) {
+	t.Parallel()
+
+	merged := mergeVEX(t, []map[string]any{
+		govulncheckStatement("GO-1", "not_affected", notExecuted, "pkg:golang/stdlib@v1.27.1"),
+		govulncheckStatement("GO-2", "not_affected", notExecuted, "pkg:golang/golang.org%2Fx%2Fnet@v0.59.0"),
+	})
+
+	for vuln, want := range map[string][]string{
+		"GO-1": {"pkg:golang/stdlib@1.27.1", "pkg:golang/stdlib@v1.27.1"},
+		"GO-2": {"pkg:golang/golang.org%2Fx%2Fnet@v0.59.0", "pkg:golang/golang.org/x/net@v0.59.0"},
+	} {
+		if ids := subcomponentIDs(merged[vuln]); !slices.Equal(ids, want) {
+			t.Errorf("%s: subcomponents %v, want %v", vuln, ids, want)
+		}
+	}
+}
+
 func TestTheImageVEXNamesTheImageInEveryRepository(t *testing.T) {
 	t.Parallel()
 

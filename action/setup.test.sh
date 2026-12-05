@@ -19,7 +19,9 @@ cat > "$WORK/bin/docker" <<'EOF'
 # Nothing is cached under DOCKER_NO_IMAGE, DOCKER_NO_RELEASE or DOCKER_PULL_FAILS.
 # The registry has no image, or no release image, or the first N pulls time out.
 case "$1" in
-  image) [ -z "${DOCKER_NO_IMAGE:-}${DOCKER_NO_RELEASE:-}${DOCKER_PULL_FAILS:-}" ] || exit 1 ;;
+  image)
+    [ -z "${DOCKER_NO_IMAGE:-}${DOCKER_NO_RELEASE:-}${DOCKER_PULL_FAILS:-}" ] || exit 1
+    [[ "$*" != *RepoDigests* ]] || echo "g0lab/g0efilter@sha256:$(printf 'a%.0s' {1..64})" ;;
   pull)
     if [ -n "${DOCKER_PULL_FAILS:-}" ] && [ "$(grep -c '^pull ' "$DOCKER_CALLS")" -le "$DOCKER_PULL_FAILS" ]; then
       echo 'Error response from daemon: Get "https://registry-1.docker.io/v2/": net/http: TLS handshake timeout' >&2
@@ -29,7 +31,11 @@ case "$1" in
       echo "Error response from daemon: manifest for ${!#} not found: manifest unknown: manifest unknown" >&2
       exit 1
     fi ;;
-  logs) echo "startup.ready" ;;
+  logs)
+    # DOCKER_NO_VERSION is an agent that logs no startup.info line.
+    [ -n "${DOCKER_NO_VERSION:-}" ] ||
+      echo '2026-01-02T03:04:05Z INF startup.info name=g0efilter version=1.2.3 commit=abcdef1 mode=https'
+    echo "startup.ready" ;;
   ps)   echo "container123" ;;
 esac
 exit 0
@@ -210,6 +216,12 @@ expect "a release image that keeps failing to pull is tried three times and neve
 
 expect "with neither image published, the action fails saying so" \
   refuses "could not pull docker.io/g0lab/g0efilter:latest" "$SETUP" DOCKER_NO_IMAGE=1
+
+# A commit pin or a floating tag hides the release, so the log names what actually runs.
+run_setup 0 "Running g0efilter v1.2.3 (commit abcdef1) from $release_image, g0lab/g0efilter@sha256:$(printf 'a%.0s' {1..64})" \
+  "the step log names the version the agent reports and the digest of its image"
+run_setup 0 "Running g0efilter (version not reported) from $release_image" \
+  "an agent that reports no version is logged as such" DOCKER_NO_VERSION=1
 
 # A checkout whose VERSION is missing or not X.Y.Z names no image: refuse it.
 mkdir -p "$WORK/checkout/action"

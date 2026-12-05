@@ -250,11 +250,35 @@ fi
 
 docker run "${DOCKER_ARGS[@]}" "$IMAGE"
 
+# A floating tag or a commit pin does not say which release is filtering, so name the
+# version the agent reports and the digest its image came from.
+report_running() {
+  local reported digest
+  reported="$(docker logs g0efilter 2>&1 | awk '/ startup\.info / && !seen {
+    seen = 1
+    for (i = 1; i <= NF; i++) {
+      if ($i ~ /^version=/) version = substr($i, 9)
+      if ($i ~ /^commit=/) commit = substr($i, 8)
+    }
+  }
+  END {
+    gsub(/"/, "", version)
+    gsub(/"/, "", commit)
+    if (version == "") exit
+    if (version ~ /^[0-9]/) version = "v" version
+    printf "%s", version
+    if (commit != "") printf " (commit %s)", commit
+  }')"
+  digest="$(docker image inspect --format '{{join .RepoDigests ", "}}' "$IMAGE" 2> /dev/null)" || digest=""
+  echo "Running g0efilter ${reported:-(version not reported)} from $IMAGE${digest:+, $digest}"
+}
+
 echo "Waiting for the filter to become ready..."
 for _ in $(seq 1 60); do
   # startup.ready covers all released versions; policy.applied is the reload marker.
   # grep reads every line, never -q: under pipefail an early exit fails the pipeline.
   if docker logs g0efilter 2>&1 | grep -E "startup\.ready|policy\.applied" > /dev/null; then
+    report_running
     echo "g0efilter is active - egress is now filtered ($POLICY mode)"
     apply_lockdown
     exit 0

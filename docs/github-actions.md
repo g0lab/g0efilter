@@ -83,7 +83,12 @@ as exact as a tag, and `@v0` or `@main` follow the newest release. To follow the
 newest image whatever the pin, set `image: docker.io/g0lab/g0efilter:latest`. A
 branch can briefly name a release whose image is not published yet; the step then
 runs `:latest` with a warning. Any other pull failure is retried twice, then fails
-the step, so a pin never runs a different release.
+the step, so a pin never runs a different release. Whatever the pin or image, the
+step's log names the version the running filter reports and its image's digest:
+
+```text
+Running g0efilter vX.Y.Z (commit 1a2b3c4) from docker.io/g0lab/g0efilter:vX.Y.Z, g0lab/g0efilter@sha256:...
+```
 
 ## Security limits
 
