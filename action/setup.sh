@@ -217,14 +217,33 @@ if [ "$MODE" = "dns" ] || [ "$MODE" = "dns-strict" ]; then
   DOCKER_ARGS+=(-e DNS_PORT=65053)
 fi
 
-# A commit between a release pull request and its release names an image not yet
-# published, which only a branch reference reaches: it runs the newest release meanwhile.
-if [ "$DEFAULT_IMAGE" = true ] && ! docker image inspect "$IMAGE" > /dev/null 2>&1 &&
-  ! docker pull --quiet "$IMAGE" > /dev/null; then
-  echo "::warning::$IMAGE is not published yet (its release is still being cut); running docker.io/g0lab/g0efilter:latest meanwhile"
-  IMAGE="docker.io/g0lab/g0efilter:latest"
-  if ! docker pull --quiet "$IMAGE" > /dev/null; then
-    echo "::error::could not pull this action's release image or $IMAGE; set the image input"
+# pull IMAGE: 0 once pulled, 2 when the registry has no such tag (an answer, so never
+# retried), else 1 after three tries; PULL_ERROR holds docker's last error.
+PULL_ERROR=""
+pull() {
+  local attempt
+  for attempt in 1 2 3; do
+    PULL_ERROR="$(docker pull --quiet "$1" 2>&1 > /dev/null)" && return 0
+    [[ "$PULL_ERROR" == *"not found"* ]] && return 2
+    [ "$attempt" -lt 3 ] && sleep $((attempt * 5))
+  done
+  return 1
+}
+
+# SECURITY: only an unpublished release runs :latest instead, which a branch reaches
+# between a release pull request and its release. Any other pull failure stops here,
+# so a pinned action never silently runs a different release.
+if [ "$DEFAULT_IMAGE" = true ] && ! docker image inspect "$IMAGE" > /dev/null 2>&1; then
+  pulled=0
+  pull "$IMAGE" || pulled=$?
+  if [ "$pulled" -eq 2 ]; then
+    echo "::warning::$IMAGE is not published yet; running docker.io/g0lab/g0efilter:latest meanwhile"
+    IMAGE="docker.io/g0lab/g0efilter:latest"
+    pulled=0
+    pull "$IMAGE" || pulled=$?
+  fi
+  if [ "$pulled" -ne 0 ]; then
+    echo "::error::could not pull $IMAGE, so egress filtering is NOT active: $PULL_ERROR"
     exit 1
   fi
 fi
