@@ -249,7 +249,24 @@ func renovateNameMatches(t *testing.T, pattern, name string) bool {
 
 // renovateDep is one dependency as Renovate sees it, for evaluating its package rules.
 type renovateDep struct {
-	manager, datasource, name, file, depType string
+	manager, datasource, name, file, depType, currentValue string
+	// Empty for Renovate's pre-lookup pass, which decides whether it looks a dependency up at all.
+	updateType string
+}
+
+func readRenovateRules(t *testing.T) []map[string]any {
+	t.Helper()
+
+	var config struct {
+		PackageRules []map[string]any `json:"packageRules"`
+	}
+
+	err := json.Unmarshal([]byte(readFile(t, filepath.Join("..", "..", ".github", "renovate.json"))), &config)
+	if err != nil {
+		t.Fatalf("parse renovate.json: %v", err)
+	}
+
+	return config.PackageRules
 }
 
 // renovateMatcher reads one match key's entries for dep, or nil for a key the test does
@@ -276,6 +293,12 @@ func renovateMatcher(t *testing.T, key string, dep renovateDep) func(entry strin
 		return func(datasource string) bool { return datasource == dep.datasource }
 	case "matchDepTypes":
 		return func(depType string) bool { return depType == dep.depType }
+	case "matchCurrentValue":
+		return func(pattern string) bool {
+			return dep.currentValue != "" && renovateNameMatches(t, pattern, dep.currentValue)
+		}
+	case "matchUpdateTypes":
+		return func(updateType string) bool { return updateType == dep.updateType }
 	}
 
 	return nil
@@ -325,29 +348,69 @@ func renovateEnabled(t *testing.T, rules []map[string]any, dep renovateDep) bool
 func TestRenovateMovesTheG0efilterPinsSetVersionLeavesToIt(t *testing.T) {
 	t.Parallel()
 
-	var config struct {
-		PackageRules []map[string]any `json:"packageRules"`
-	}
-
-	err := json.Unmarshal([]byte(readFile(t, filepath.Join("..", "..", ".github", "renovate.json"))), &config)
-	if err != nil {
-		t.Fatal(err)
-	}
+	rules := readRenovateRules(t)
 
 	for _, tc := range []struct {
 		dep  renovateDep
 		want bool
 	}{
-		{renovateDep{"github-actions", "github-tags", "g0lab/g0efilter", ".github/workflows/test.yaml", "action"}, true},
-		{renovateDep{"custom.regex", "docker", "docker.io/g0lab/g0efilter", ".github/workflows/test.yaml", ""}, true},
-		{renovateDep{"custom.regex", "docker", "g0lab/g0efilter", "tests/e2e/internal/harness/config.go", ""}, true},
 		{renovateDep{
-			"kustomize", "github-tags", "g0lab/g0efilter", "deploy/kustomize/sidecar/kustomization.yaml", "",
+			manager: "github-actions", datasource: "github-tags", name: "g0lab/g0efilter",
+			file: ".github/workflows/test.yaml", depType: "action",
+		}, true},
+		{renovateDep{
+			manager: "custom.regex", datasource: "docker", name: "docker.io/g0lab/g0efilter",
+			file: ".github/workflows/test.yaml",
+		}, true},
+		{renovateDep{
+			manager: "custom.regex", datasource: "docker", name: "g0lab/g0efilter",
+			file: "tests/e2e/internal/harness/config.go",
+		}, true},
+		{renovateDep{
+			manager: "kustomize", datasource: "github-tags", name: "g0lab/g0efilter",
+			file: "deploy/kustomize/sidecar/kustomization.yaml",
 		}, false},
-		{renovateDep{"helm-values", "docker", "docker.io/g0lab/g0efilter", "deploy/helm/g0efilter/values.yaml", ""}, false},
+		{renovateDep{
+			manager: "helm-values", datasource: "docker", name: "docker.io/g0lab/g0efilter",
+			file: "deploy/helm/g0efilter/values.yaml",
+		}, false},
 	} {
-		if got := renovateEnabled(t, config.PackageRules, tc.dep); got != tc.want {
+		if got := renovateEnabled(t, rules, tc.dep); got != tc.want {
 			t.Errorf("%s pin of %s in %s: enabled = %v, want %v", tc.dep.manager, tc.dep.name, tc.dep.file, got, tc.want)
+		}
+	}
+}
+
+// An indirect pseudo-version moves only by commit, which can need a host the filter blocks, and an
+// indirect major is a module path nothing imports; Renovate skips both and keeps tagged minors and patches.
+func TestRenovateSkipsIndirectPseudoVersionsAndMajorsButNotTaggedUpdates(t *testing.T) {
+	t.Parallel()
+
+	rules := readRenovateRules(t)
+
+	for _, tc := range []struct {
+		depType, version, update string
+		want                     bool
+	}{
+		{"indirect", "v0.0.0-20260626114624-be93311217bd", "", false},
+		{"indirect", "v1.36.12-0.20260120151049-f2248ac996af", "", false},
+		{"indirect", "v1.2.3-rc.1.0.20260120151049-f2248ac996af", "", false},
+		{"indirect", "v2.0.0-20190809123943-df4f5c81cb3b+incompatible", "", false},
+		{"indirect", "v1.36.12", "", true},
+		{"indirect", "v1.2.3-rc.1", "", true},
+		{"indirect", "v28.5.2+incompatible", "", true},
+		{"indirect", "v3.0.5", "patch", true},
+		{"indirect", "v3.0.5", "minor", true},
+		{"indirect", "v3.0.5", "major", false},
+		{"require", "v3.0.5", "major", true},
+		{"require", "v0.0.0-20260626114624-be93311217bd", "", true},
+	} {
+		dep := renovateDep{
+			manager: "gomod", datasource: "go", name: "example.com/mod", file: "tests/e2e/go.mod",
+			depType: tc.depType, currentValue: tc.version, updateType: tc.update,
+		}
+		if got := renovateEnabled(t, rules, dep); got != tc.want {
+			t.Errorf("%s requirement at %s, %q update: enabled = %v, want %v", tc.depType, tc.version, tc.update, got, tc.want)
 		}
 	}
 }

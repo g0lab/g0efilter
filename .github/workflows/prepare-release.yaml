@@ -29,9 +29,9 @@ jobs:
       GOWORK: 'off'
     steps:
       - name: Filter egress
-        uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
+        uses: g0lab/g0efilter@7bde2bb7854c0c95ea6ecd65477b1643fa125ae6 # v0.11.1
         with:
-          image: 'docker.io/g0lab/g0efilter:v0.11.0@sha256:60296c903d3fbf9d9fadac5200541932af9060c0cbfabd54596b8e84a99e373e'
+          image: 'docker.io/g0lab/g0efilter:v0.11.1@sha256:0cbe36ab457b8084d1b4ebcaa12089303f10307174090a47b3be57981d5ecbb9'
           egress-policy: audit
 
       # The commit and pull request steps pass the token themselves, so git keeps none.

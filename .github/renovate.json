@@ -187,6 +187,20 @@
       "enabled": true
     },
     {
+      "description": "An indirect requirement on a pseudo-version moves with the module that pins it (k8s, grpc). Renovate can only bump one by commit, which for google.golang.org/protobuf means its vanity host; the egress filter blocks that, and the lookup error fails the whole run. Disabled before lookup, none makes a request. The pattern is Go's own for a pseudo-version.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["indirect"],
+      "matchCurrentValue": "/^v\\d+\\.(?:0\\.0-|\\d+\\.\\d+-(?:[^+]*\\.)?0\\.)\\d{14}-[A-Za-z0-9]+(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$/",
+      "enabled": false
+    },
+    {
+      "description": "A Go major is a new module path (yaml/v3 to yaml/v4), and nothing imports an indirect requirement's next one: the modules that need it still import the old path, so swapping the require breaks the build.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["indirect"],
+      "matchUpdateTypes": ["major"],
+      "enabled": false
+    },
+    {
       "description": "The release toolchain lives in the workflow setup-go pins and the E2E builder images. Group them so one PR moves every copy; tests/repo fails a bump that misses one.",
       "matchPackageNames": ["go", "golang"],
       "matchDatasources": ["golang-version", "docker"],
