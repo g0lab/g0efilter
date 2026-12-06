@@ -4,6 +4,27 @@ entries:
   - annotations:
       org.opencontainers.image.source: https://github.com/g0lab/g0efilter
     apiVersion: v2
+    appVersion: 0.11.3
+    created: "2026-12-06T14:35:44.881572127Z"
+    description: Library chart that injects the g0efilter egress-filter sidecar into
+      a pod template.
+    digest: 72bb0169285aa4186ace401b778773104eae04301daea0f86afb2c18f672e556
+    home: https://github.com/g0lab/g0efilter
+    keywords:
+    - egress
+    - network
+    - security
+    - sidecar
+    name: g0efilter
+    sources:
+    - https://github.com/g0lab/g0efilter
+    type: library
+    urls:
+    - https://github.com/g0lab/g0efilter/releases/download/v0.11.3/g0efilter-0.11.3.tgz
+    version: 0.11.3
+  - annotations:
+      org.opencontainers.image.source: https://github.com/g0lab/g0efilter
+    apiVersion: v2
     appVersion: 0.11.2
     created: "2026-12-05T15:26:01.669506905Z"
     description: Library chart that injects the g0efilter egress-filter sidecar into
@@ -506,6 +527,27 @@ entries:
     - https://github.com/g0lab/g0efilter/releases/download/g0efilter-0.8.0/g0efilter-0.8.0.tgz
     version: 0.8.0
   g0efilter-controller:
+  - annotations:
+      org.opencontainers.image.source: https://github.com/g0lab/g0efilter
+    apiVersion: v2
+    appVersion: 0.11.3
+    created: "2026-12-06T14:35:44.882403533Z"
+    description: Installs the g0efilter control plane - the EgressPolicy controller
+      and the sidecar-injecting mutating webhook.
+    digest: c0a1670dd34207bd579dd8df32c11001e3788449c5e9653e8f355ac4d9efa850
+    home: https://github.com/g0lab/g0efilter
+    keywords:
+    - egress
+    - network
+    - security
+    - kubernetes-operator
+    name: g0efilter-controller
+    sources:
+    - https://github.com/g0lab/g0efilter
+    type: application
+    urls:
+    - https://github.com/g0lab/g0efilter/releases/download/v0.11.3/g0efilter-controller-0.11.3.tgz
+    version: 0.11.3
   - annotations:
       org.opencontainers.image.source: https://github.com/g0lab/g0efilter
     apiVersion: v2
@@ -1410,4 +1452,4 @@ entries:
     urls:
     - https://github.com/g0lab/g0efilter/releases/download/g0efilter-dashboard-0.8.1/g0efilter-dashboard-0.8.1.tgz
     version: 0.8.1
-generated: "2026-12-05T15:26:01.668581287Z"
+generated: "2026-12-06T14:35:44.880291723Z"
