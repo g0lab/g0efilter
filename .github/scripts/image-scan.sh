@@ -6,10 +6,11 @@
 #   image-scan.sh scan SCANNER DIR OUT  scan each image in DIR on each platform with grype or trivy
 #   image-scan.sh publish DIR           commit the badges and report to the image-scans branch
 #   image-scan.sh unverified            commit unverified badges: the release did not verify
+#   image-scan.sh report DIR            write the report to the run's summary page
 #   image-scan.sh alert DIR             fail, listing each critical vulnerability
 #
-# DIR holds release.json and each image's VEX document; publish and alert also read
-# each scanner's results, SCANNER-IMAGE-ARCH.json, from it. A scanner runs from its
+# DIR holds release.json and each image's VEX document; publish, report and alert also
+# read each scanner's results, SCANNER-IMAGE-ARCH.json, from it. A scanner runs from its
 # pinned image (GRYPE_IMAGE, TRIVY_IMAGE) with no capabilities, token or Docker socket,
 # and image-scan.jq treats what it writes as untrusted: a result that is not that
 # scanner's output for that image and platform counts as no result, never a clean one.
@@ -41,7 +42,7 @@ workdir() {
 }
 
 usage() {
-  fail "usage: image-scan.sh release DIR | scan SCANNER DIR OUT | publish DIR | unverified | alert DIR"
+  fail "usage: image-scan.sh release DIR | scan SCANNER DIR OUT | publish DIR | unverified | report DIR | alert DIR"
 }
 
 platforms_json() {
@@ -173,14 +174,18 @@ cmd_scan() {
   done < <(jq -r '.images[] | [.name, .ref] | @tsv' "$dir/release.json")
 }
 
-# summary DIR: the release and every scan's results in DIR, each ok, missing or invalid.
-# A result that does not parse as JSON reads as invalid rather than stopping the run.
+# summary DIR: the release and every scan's results in DIR, each ok, missing or invalid,
+# with each suppressed finding's verdict from the image's VEX document. A result that
+# does not parse as JSON reads as invalid rather than stopping the run.
 summary() {
   local dir="$1" image scanner platform file
   [ -f "$dir/release.json" ] || fail "$dir/release.json is missing"
   {
     jq -c '{key: "release.json", value: .}' "$dir/release.json"
     for image in "${IMAGES[@]}"; do
+      if [ -f "$dir/$image.openvex.json" ]; then
+        jq -c --arg key "$image.openvex.json" '{key: $key, value: .}' "$dir/$image.openvex.json"
+      fi
       for scanner in "${SCANNERS[@]}"; do
         for platform in "${PLATFORMS[@]}"; do
           file="$scanner-$image-${platform#linux/}.json"
@@ -209,6 +214,8 @@ pages_checkout() {
     2) git worktree add --orphan -b "$BRANCH" "$pages" ;;
     *) fail "could not look up $BRANCH (git ls-remote exited $status)" ;;
   esac
+  # Written afresh each run, so a badge no longer published leaves the branch.
+  rm -rf "$pages/badges"
   mkdir -p "$pages/badges"
 }
 
@@ -248,8 +255,8 @@ cmd_publish() {
   jq -r -L "$HERE" --arg repo "$repo" 'include "image-scan"; report($repo)' \
     "$WORK/summary.json" > "$pages/README.md"
   for image in "${IMAGES[@]}"; do
-    jq -L "$HERE" --arg name "$image" 'include "image-scan"; badge($name)' \
-      "$WORK/summary.json" > "$pages/badges/$image.json"
+    jq -r -L "$HERE" --arg name "$image" 'include "image-scan"; badge($name)' \
+      "$WORK/summary.json" > "$pages/badges/$image.svg"
   done
   pages_commit "Scan $tag images"
 }
@@ -264,10 +271,23 @@ cmd_unverified() {
   jq -nr -L "$HERE" --arg repo "$repo" --arg date "$(date -u +%F)" \
     'include "image-scan"; unverified_report($repo; $date)' > "$pages/README.md"
   for image in "${IMAGES[@]}"; do
-    jq -n -L "$HERE" --arg name "$image" --argjson platforms "$platforms" --arg date "$(date -u +%F)" \
-      'include "image-scan"; unverified_badge($name; $platforms; $date)' > "$pages/badges/$image.json"
+    jq -nr -L "$HERE" --arg name "$image" --argjson platforms "$platforms" --arg date "$(date -u +%F)" \
+      'include "image-scan"; unverified_badge($name; $platforms; $date)' > "$pages/badges/$image.svg"
   done
   pages_commit "Mark the images unverified"
+}
+
+# The run's summary page, also on a pull request, which never publishes.
+cmd_report() {
+  [ "$#" -eq 1 ] || usage
+  local dir="$1" repo
+  repo="$(repository)"
+  [ -n "${GITHUB_STEP_SUMMARY:-}" ] || fail "GITHUB_STEP_SUMMARY is not set"
+  workdir
+  summary "$dir" > "$WORK/summary.json"
+  warn_incomplete "$WORK/summary.json" || true
+  jq -r -L "$HERE" --arg repo "$repo" 'include "image-scan"; report($repo)' "$WORK/summary.json" \
+    >> "$GITHUB_STEP_SUMMARY"
 }
 
 # A scan that could not finish is no finding, so it warns rather than fails; a critical
@@ -301,6 +321,7 @@ case "$command" in
   scan) cmd_scan "$@" ;;
   publish) cmd_publish "$@" ;;
   unverified) cmd_unverified "$@" ;;
+  report) cmd_report "$@" ;;
   alert) cmd_alert "$@" ;;
   *) usage ;;
 esac

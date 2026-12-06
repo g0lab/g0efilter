@@ -1,0 +1,33 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://example.invalid/vex",
+  "author": "test",
+  "timestamp": "2026-12-06T00:00:00Z",
+  "version": 1,
+  "statements": [
+    {
+      "vulnerability": {
+        "@id": "https://pkg.go.dev/vuln/GO-2026-6612",
+        "name": "GO-2026-6612",
+        "aliases": [
+          "CVE-2026-78663"
+        ]
+      },
+      "products": [
+        {
+          "@id": "pkg:oci/g0efilter@sha256%3A9bbc56a546916a0e9017041f83cc4106d161919d8d885635250b85f9eee99da0?repository_url=ghcr.io/g0lab/g0efilter",
+          "subcomponents": [
+            {
+              "@id": "pkg:golang/stdlib@1.27.1"
+            },
+            {
+              "@id": "pkg:golang/stdlib@v1.27.1"
+            }
+          ]
+        }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path"
+    }
+  ]
+}

@@ -117,12 +117,18 @@ release.
 Every day and after each release, the Image Scan workflow runs the same scans on
 the latest release's `linux/amd64` and `linux/arm64` images, with Grype and Trivy
 pinned by digest, and publishes the results to the
-[`image-scans` branch](https://github.com/g0lab/g0efilter/tree/image-scans). The
-README's vulnerability badges read from there, and count each vulnerability once,
-at the highest severity any scanner gives it on either platform. A finding
-published after the release shows until a new release ships its fix or a VEX
-statement for it. A badge reads `incomplete` when a scan did not finish or gave
-output that is not that scanner's result for that image and platform, and
-`unverified` when the release's VEX documents could not be verified, so no image
-was scanned. Each badge ends with the day it was scanned, so one the daily run has
-stopped updating shows its age.
+[`image-scans` branch](https://github.com/g0lab/g0efilter/tree/image-scans), and
+to each run's summary page, pull requests included.
+
+- The README's vulnerability badges are drawn from there: a section per severity,
+  each vulnerability counted once at the highest severity any scanner gives it on
+  either platform. A finding published after the release shows until a new release
+  ships its fix or a VEX statement for it.
+- A badge adds `incomplete` when a scan did not finish or gave output that is not
+  that scanner's result for that image and platform, and reads `unverified` when
+  the release's VEX documents could not be verified, so no image was scanned. It
+  ends with the day it was scanned, so one the daily run has stopped updating shows
+  its age.
+- The report links each vulnerability to its OSV entry and names the file in the
+  image it was found in. It lists each finding a VEX statement suppressed, with the
+  status and justification the image's signed VEX document gives it.

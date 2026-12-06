@@ -2,6 +2,7 @@ package repo_test
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"maps"
 	"os"
@@ -114,7 +115,7 @@ type scanFinding struct {
 
 type scanResult struct {
 	Findings   []scanFinding `json:"findings"`
-	Suppressed int           `json:"suppressed"`
+	Suppressed []scanFinding `json:"suppressed"`
 }
 
 func mustJSON(t *testing.T, v any) string {
@@ -142,13 +143,26 @@ func withCVE(match map[string]any, cve string) map[string]any {
 	return match
 }
 
+// suppressedID is the ID of the ith finding a VEX document suppressed in a test result.
+func suppressedID(i int) string {
+	return fmt.Sprintf("CVE-2026-9%03d", i)
+}
+
+// grypeResult lists ignored findings as Grype lists what VEX suppressed: with the
+// status, but not the justification.
 func grypeResult(t *testing.T, ignored int, matches ...map[string]any) string {
 	t.Helper()
 
 	// Grype writes an empty list, never null, when it finds nothing.
-	return mustJSON(t, map[string]any{
-		"matches": append([]map[string]any{}, matches...), "ignoredMatches": make([]map[string]any, ignored),
-	})
+	set := make([]map[string]any, 0, ignored)
+
+	for i := range ignored {
+		match := grypeMatch(suppressedID(i), "Medium", "stdlib", "go1.27.4")
+		match["appliedIgnoreRules"] = []map[string]string{{"namespace": "vex", "vex-status": "not_affected"}}
+		set = append(set, match)
+	}
+
+	return mustJSON(t, map[string]any{"matches": append([]map[string]any{}, matches...), "ignoredMatches": set})
 }
 
 func trivyVuln(id, severity, pkg, version, fixed string) map[string]any {
@@ -157,11 +171,22 @@ func trivyVuln(id, severity, pkg, version, fixed string) map[string]any {
 	}
 }
 
+// trivyResult lists suppressed findings as Trivy lists what VEX suppressed, its Statement
+// the justification.
 func trivyResult(t *testing.T, suppressed int, vulns ...map[string]any) string {
 	t.Helper()
 
+	modified := make([]map[string]any, 0, suppressed)
+
+	for i := range suppressed {
+		modified = append(modified, map[string]any{
+			"Type": "vulnerability", "Status": "not_affected", "Statement": "vulnerable_code_not_in_execute_path",
+			"Source": "/vex.json", "Finding": trivyVuln(suppressedID(i), "MEDIUM", "stdlib", "v1.27.4", ""),
+		})
+	}
+
 	return mustJSON(t, map[string]any{"Results": []map[string]any{{
-		"Vulnerabilities": vulns, "ExperimentalModifiedFindings": make([]map[string]any, suppressed),
+		"Vulnerabilities": vulns, "ExperimentalModifiedFindings": modified,
 	}}})
 }
 
@@ -267,11 +292,11 @@ func TestImageScanKeepsOnlyFindingFieldsOfAKnownShape(t *testing.T) {
 		name, input, filter string
 		want                scanResult
 	}{
-		{"grype", grype, "grype", scanResult{Suppressed: 1, Findings: []scanFinding{
+		{"grype", grype, "grype", scanResult{Suppressed: make([]scanFinding, 1), Findings: []scanFinding{
 			{"CVE-2026-0001", "low", "stdlib", "1.27.4", []string{"1.27.5"}},
 			{"?", "unknown", "?", "?", []string{"?"}},
 		}}},
-		{"trivy", trivy, "trivy", scanResult{Suppressed: 2, Findings: []scanFinding{
+		{"trivy", trivy, "trivy", scanResult{Suppressed: make([]scanFinding, 2), Findings: []scanFinding{
 			{"CVE-2026-0002", "high", "golang.org/x/net", "v0.1.0", []string{"0.2.0", "0.3.1"}},
 		}}},
 	}
@@ -287,7 +312,7 @@ func TestImageScanKeepsOnlyFindingFieldsOfAKnownShape(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			if got.Suppressed != tc.want.Suppressed || !slices.EqualFunc(got.Findings, tc.want.Findings,
+			if len(got.Suppressed) != len(tc.want.Suppressed) || !slices.EqualFunc(got.Findings, tc.want.Findings,
 				func(a, b scanFinding) bool {
 					return a.ID == b.ID && a.Severity == b.Severity && a.Package == b.Package &&
 						a.Installed == b.Installed && slices.Equal(a.Fixed, b.Fixed)
@@ -298,34 +323,157 @@ func TestImageScanKeepsOnlyFindingFieldsOfAKnownShape(t *testing.T) {
 	}
 }
 
-type shieldsBadge struct {
-	SchemaVersion int    `json:"schemaVersion"`
-	Label         string `json:"label"`
-	Message       string `json:"message"`
-	Color         string `json:"color"`
-}
+// A finding's file and package kind reach the report too, so they keep a known shape.
+func TestImageScanKeepsOnlyAFindingsFileAndKindOfAKnownShape(t *testing.T) {
+	t.Parallel()
 
-var badgeDate = regexp.MustCompile(` \(\d{4}-\d{2}-\d{2}\)$`)
-
-// badgeMessage is a badge's message without the scan date every badge ends with, and
-// whether that date was there.
-func badgeMessage(badge shieldsBadge) (string, bool) {
-	date := badgeDate.FindString(badge.Message)
-
-	return strings.TrimSuffix(badge.Message, date), date != ""
-}
-
-func scanBadge(t *testing.T, image string, files map[string]string) shieldsBadge {
-	t.Helper()
-
-	var badge shieldsBadge
-
-	err := json.Unmarshal([]byte(scanJQ(t, scanSummary(t, files), "badge($name)", "--arg", "name", image)), &badge)
-	if err != nil {
-		t.Fatal(err)
+	match := grypeMatch("CVE-2026-0001", "High", "stdlib", "go1.27.4")
+	match["artifact"] = map[string]any{
+		"name": "stdlib", "version": "go1.27.4", "type": "go-module",
+		"locations": []map[string]string{{"path": "/app/g0efilter"}, {"path": "/app/<b>|x"}},
 	}
 
-	return badge
+	type located struct {
+		Where []string `json:"where"`
+		Kind  string   `json:"kind"`
+	}
+
+	for name, tc := range map[string]struct {
+		input, filter string
+		want          []located
+	}{
+		"grype": {grypeResult(t, 0, match), "grype", []located{{[]string{"/?", "/app/g0efilter"}, "go"}}},
+		"trivy": {mustJSON(t, map[string]any{"Results": []map[string]any{
+			{
+				"Target": "app/g0efilter-grants", "Class": "lang-pkgs", "Type": "gobinary",
+				"Vulnerabilities": []map[string]any{trivyVuln("CVE-2026-0002", "HIGH", "a", "1", "")},
+			},
+			{
+				"Target": "ghcr.io/example/g0efilter (debian 13.8)", "Class": "os-pkgs", "Type": "debian",
+				"Vulnerabilities": []map[string]any{trivyVuln("CVE-2026-0003", "LOW", "b", "1", "")},
+			},
+			{
+				"Target": "x", "Class": "lang-pkgs", "Type": "evil|<i>",
+				"Vulnerabilities": []map[string]any{trivyVuln("CVE-2026-0004", "LOW", "c", "1", "")},
+			},
+		}}), "trivy", []located{{[]string{"/app/g0efilter-grants"}, "go"}, {[]string{}, "deb"}, {[]string{"/x"}, "?"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var got struct {
+				Findings []located `json:"findings"`
+			}
+
+			err := json.Unmarshal([]byte(scanJQ(t, tc.input, tc.filter)), &got)
+			if err != nil || !slices.EqualFunc(got.Findings, tc.want, func(a, b located) bool {
+				return slices.Equal(a.Where, b.Where) && a.Kind == b.Kind
+			}) {
+				t.Errorf("got %+v (%v), want %+v", got.Findings, err, tc.want)
+			}
+		})
+	}
+}
+
+// badgeSection is one colored section of a badge, as a reader sees it.
+type badgeSection struct{ Text, Fill string }
+
+const (
+	badgeGrey  = "#9f9f9f"
+	badgeLabel = "#555"
+)
+
+func severityFill(severity string) string {
+	return map[string]string{
+		"critical": "#e05d44", "high": "#fe7d37", "medium": "#dfb317", "low": "#a4a61d", "unknown": badgeGrey,
+	}[severity]
+}
+
+// counted are the sections a badge shows for these counts, critical to low, and unknown
+// only when it has any.
+func counted(critical, high, medium, low, unknown int) []badgeSection {
+	sections := []badgeSection{
+		{"critical " + strconv.Itoa(critical), severityFill("critical")},
+		{"high " + strconv.Itoa(high), severityFill("high")},
+		{"medium " + strconv.Itoa(medium), severityFill("medium")},
+		{"low " + strconv.Itoa(low), severityFill("low")},
+	}
+	if unknown > 0 {
+		sections = append(sections, badgeSection{"unknown " + strconv.Itoa(unknown), severityFill("unknown")})
+	}
+
+	return sections
+}
+
+type svgRect struct {
+	X     float64 `xml:"x,attr"`
+	Width string  `xml:"width,attr"`
+	Fill  string  `xml:"fill,attr"`
+}
+
+type svgText struct {
+	Y     string `xml:"y,attr"`
+	Value string `xml:",chardata"`
+}
+
+// parseBadge reads a badge's sections from its SVG: each section's rectangle and the
+// text drawn over it, which must sit side by side and fill the badge.
+func parseBadge(t *testing.T, doc string) []badgeSection {
+	t.Helper()
+
+	var svg struct {
+		Width  float64 `xml:"width,attr"`
+		Groups []struct {
+			Rects []svgRect `xml:"rect"`
+			Texts []svgText `xml:"text"`
+		} `xml:"g"`
+	}
+
+	err := xml.Unmarshal([]byte(doc), &svg)
+	if err != nil || len(svg.Groups) != 2 {
+		t.Fatalf("badge is not a two-group SVG (%v):\n%s", err, doc)
+	}
+
+	rects := slices.DeleteFunc(svg.Groups[0].Rects, func(r svgRect) bool { return r.Fill == "url(#s)" })
+	texts := slices.DeleteFunc(svg.Groups[1].Texts, func(text svgText) bool { return text.Y != "14" })
+
+	if len(rects) != len(texts) {
+		t.Fatalf("badge has %d sections but %d texts:\n%s", len(rects), len(texts), doc)
+	}
+
+	sections := make([]badgeSection, 0, len(rects))
+	end := 0.0
+
+	for i, rect := range rects {
+		width, err := strconv.ParseFloat(rect.Width, 64)
+		if err != nil || rect.X != end || width <= 0 {
+			t.Fatalf("section %d starts at %v with width %q, want it at %v:\n%s", i, rect.X, rect.Width, end, doc)
+		}
+
+		end += width
+
+		sections = append(sections, badgeSection{texts[i].Value, rect.Fill})
+	}
+
+	if end != svg.Width {
+		t.Fatalf("sections fill %v of the badge's %v:\n%s", end, svg.Width, doc)
+	}
+
+	return sections
+}
+
+func scanBadge(t *testing.T, image string, files map[string]string) []badgeSection {
+	t.Helper()
+
+	return parseBadge(t, scanJQ(t, scanSummary(t, files), "badge($name)", "-r", "--arg", "name", image))
+}
+
+// wantBadge is the badge for image with these count sections and its last section.
+func wantBadge(image string, counts []badgeSection, last string) []badgeSection {
+	label := map[string]string{"g0efilter": "agent", "g0efilter-controller": "controller"}[image] +
+		" vulns (amd64, arm64)"
+
+	return append(append([]badgeSection{{label, badgeLabel}}, counts...), badgeSection{last, badgeGrey})
 }
 
 func TestImageScanBadgeCountsEachVulnerabilityOnceAtItsHighestSeverity(t *testing.T) {
@@ -333,29 +481,29 @@ func TestImageScanBadgeCountsEachVulnerabilityOnceAtItsHighestSeverity(t *testin
 
 	tests := []struct {
 		name, image, grype, trivy string
-		message, color            string
+		counts                    []badgeSection
 	}{
-		{"a clean image", "g0efilter", grypeResult(t, 3), trivyResult(t, 3), "none", "brightgreen"},
+		{"a clean image", "g0efilter", grypeResult(t, 3), trivyResult(t, 3), counted(0, 0, 0, 0, 0)},
 		{
 			"one vulnerability the scanners name and rate differently", "g0efilter",
 			grypeResult(t, 0, withCVE(grypeMatch("GO-2026-0001", "Critical", "stdlib", "go1.27.4"), "CVE-2026-0001")),
 			trivyResult(t, 0, trivyVuln("CVE-2026-0001", "HIGH", "stdlib", "v1.27.4", "")),
-			"1 critical", "red",
+			counted(1, 0, 0, 0, 0),
 		},
 		{
 			"findings each scanner alone reports", "g0efilter",
 			grypeResult(t, 0, grypeMatch("CVE-2026-0002", "High", "a", "1"), grypeMatch("CVE-2026-0003", "Low", "b", "1")),
 			trivyResult(t, 0, trivyVuln("CVE-2026-0004", "MEDIUM", "c", "1", "")),
-			"1 high, 1 medium, 1 low", "orange",
+			counted(0, 1, 1, 1, 0),
 		},
 		{
 			"only a medium", "g0efilter-controller", grypeResult(t, 0, grypeMatch("CVE-2026-0005", "Medium", "a", "1")),
-			trivyResult(t, 0), "1 medium", "yellow",
+			trivyResult(t, 0), counted(0, 0, 1, 0, 0),
 		},
 		{
 			"only a severity no scanner knows", "g0efilter-controller",
 			grypeResult(t, 0, grypeMatch("CVE-2026-0006", "", "a", "1")), trivyResult(t, 0),
-			"1 unknown", "yellowgreen",
+			counted(0, 0, 0, 0, 1),
 		},
 	}
 
@@ -363,15 +511,9 @@ func TestImageScanBadgeCountsEachVulnerabilityOnceAtItsHighestSeverity(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			badge := scanBadge(t, tc.image, map[string]string{"grype-" + tc.image: tc.grype, "trivy-" + tc.image: tc.trivy})
-
-			label := map[string]string{"g0efilter": "agent", "g0efilter-controller": "controller"}[tc.image] +
-				" vulns (amd64, arm64)"
-
-			message, dated := badgeMessage(badge)
-			if badge.SchemaVersion != 1 || badge.Label != label || message != tc.message || !dated ||
-				badge.Color != tc.color {
-				t.Errorf("badge = %+v, want label %q, message %q, color %q", badge, label, tc.message, tc.color)
+			got := scanBadge(t, tc.image, map[string]string{"grype-" + tc.image: tc.grype, "trivy-" + tc.image: tc.trivy})
+			if want := wantBadge(tc.image, tc.counts, "2026-01-02"); !slices.Equal(got, want) {
+				t.Errorf("badge sections = %v, want %v", got, want)
 			}
 		})
 	}
@@ -384,42 +526,44 @@ func TestImageScanBadgeReadsIncompleteUnlessEveryScanGaveItsOwnResult(t *testing
 
 	critical := grypeResult(t, 0, grypeMatch("CVE-2026-0001", "Critical", "stdlib", "go1.27.4"))
 	controller := scanRef("g0efilter-controller")
+	incomplete := "incomplete 2026-01-02"
 
 	tests := []struct {
-		name           string
-		files          map[string]string
-		message, color string
+		name   string
+		files  map[string]string
+		counts []badgeSection
+		last   string
 	}{
 		{"a finding on one platform only", map[string]string{
 			"grype-g0efilter-amd64": grypeResult(t, 0), "trivy-g0efilter": trivyResult(t, 0),
 			"grype-g0efilter-arm64": grypeResult(t, 0, grypeMatch("CVE-2026-0002", "High", "a", "1")),
-		}, "1 high", "orange"},
+		}, counted(0, 1, 0, 0, 0), "2026-01-02"},
 		{"a scan that did not finish", map[string]string{
 			"grype-g0efilter": grypeResult(t, 0), "trivy-g0efilter-amd64": trivyResult(t, 0),
-		}, "incomplete", "lightgrey"},
+		}, counted(0, 0, 0, 0, 0), incomplete},
 		{"an empty object", map[string]string{
 			"grype-g0efilter": grypeResult(t, 0), "trivy-g0efilter-amd64": trivyResult(t, 0),
 			"trivy-g0efilter-arm64.json": `{}`,
-		}, "incomplete", "lightgrey"},
+		}, counted(0, 0, 0, 0, 0), incomplete},
 		{"another image's result", map[string]string{
 			"grype-g0efilter": grypeResult(t, 0), "trivy-g0efilter-amd64": trivyResult(t, 0),
 			"trivy-g0efilter-arm64.json": stamped(t, "trivy", trivyResult(t, 0), controller, "arm64"),
-		}, "incomplete", "lightgrey"},
+		}, counted(0, 0, 0, 0, 0), incomplete},
 		{"another platform's result", map[string]string{
 			"grype-g0efilter-amd64": grypeResult(t, 0), "trivy-g0efilter": trivyResult(t, 0),
 			"grype-g0efilter-arm64.json": stamped(t, "grype", grypeResult(t, 0), scanRef("g0efilter"), "amd64"),
-		}, "incomplete", "lightgrey"},
+		}, counted(0, 0, 0, 0, 0), incomplete},
 		{"another scanner's result", map[string]string{
 			"grype-g0efilter-amd64": grypeResult(t, 0), "trivy-g0efilter": trivyResult(t, 0),
 			"grype-g0efilter-arm64.json": stamped(t, "trivy", trivyResult(t, 0), scanRef("g0efilter"), "arm64"),
-		}, "incomplete", "lightgrey"},
+		}, counted(0, 0, 0, 0, 0), incomplete},
 		{"findings while a scan did not finish", map[string]string{
 			"grype-g0efilter": grypeResult(t, 0, grypeMatch("CVE-2026-0003", "Medium", "a", "1")),
-		}, "incomplete: 1 medium", "lightgrey"},
+		}, counted(0, 0, 1, 0, 0), incomplete},
 		{
 			"a critical while a scan did not finish",
 			map[string]string{"grype-g0efilter": critical},
-			"incomplete: 1 critical", "red",
+			counted(1, 0, 0, 0, 0), incomplete,
 		},
 	}
 
@@ -427,9 +571,9 @@ func TestImageScanBadgeReadsIncompleteUnlessEveryScanGaveItsOwnResult(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			badge := scanBadge(t, "g0efilter", tc.files)
-			if message, dated := badgeMessage(badge); message != tc.message || !dated || badge.Color != tc.color {
-				t.Errorf("badge = %+v, want message %q, color %q", badge, tc.message, tc.color)
+			got := scanBadge(t, "g0efilter", tc.files)
+			if want := wantBadge("g0efilter", tc.counts, tc.last); !slices.Equal(got, want) {
+				t.Errorf("badge sections = %v, want %v", got, want)
 			}
 		})
 	}
@@ -458,8 +602,14 @@ func TestImageScanReportListsEveryFindingWithTheScannersThatFoundIt(t *testing.T
 		"| Trivy 0.9.0 | amd64 | 0 | 1 | 0 | 0 | 0 | 1 |",
 		"| Trivy 0.9.0 | arm64 | did not finish | | | | | |",
 		"Incomplete: a scan above gave no result",
-		"| critical | `CVE-2026-0001` | `stdlib` | `1.27.4` | `1.27.5` | Grype, Trivy | amd64, arm64 |",
-		"| high | `?` | `?` | `?` |  | Grype | amd64, arm64 |",
+		"| critical | [`CVE-2026-0001`](https://osv.dev/vulnerability/CVE-2026-0001) | `stdlib` | `1.27.4` | `1.27.5` |  " +
+			"| Grype, Trivy | amd64, arm64 |",
+		"| high | `?` | `?` | `?` |  |  | Grype | amd64, arm64 |",
+		"### Suppressed by VEX",
+		"| medium | [`" + suppressedID(0) + "`](https://osv.dev/vulnerability/" + suppressedID(0) + ") | `stdlib` " +
+			"| `1.27.4` | not_affected | `vulnerable_code_not_in_execute_path` |  | Grype, Trivy | amd64, arm64 |",
+		"| medium | [`" + suppressedID(1) + "`](https://osv.dev/vulnerability/" + suppressedID(1) + ") | `stdlib` " +
+			"| `1.27.4` | not_affected |  |  | Grype | amd64, arm64 |",
 		"## g0efilter-controller",
 		"No known vulnerabilities in the scans that finished.",
 	} {
@@ -468,14 +618,104 @@ func TestImageScanReportListsEveryFindingWithTheScannersThatFoundIt(t *testing.T
 		}
 	}
 
-	if strings.Count(report, "Incomplete:") != 1 {
-		t.Errorf("report marks %d images incomplete, want only g0efilter:\n%s", strings.Count(report, "Incomplete:"), report)
+	for marker, want := range map[string]int{"Incomplete:": 1, "### Suppressed by VEX": 1} {
+		if got := strings.Count(report, marker); got != want {
+			t.Errorf("report holds %q %d times, want %d, for g0efilter alone:\n%s", marker, got, want, report)
+		}
 	}
 
 	for _, unsafe := range []string{"<script>", "{%", "1|2"} {
 		if strings.Contains(report, unsafe) {
 			t.Errorf("report carries scanner text %q verbatim", unsafe)
 		}
+	}
+}
+
+// Real output: Grype gives a suppressed finding's status, Trivy also its justification,
+// and the image's signed VEX document both; the report shows the document's verdict.
+func TestImageScanReportShowsWhatVEXSuppressedWithItsSignedVerdict(t *testing.T) {
+	t.Parallel()
+
+	fixture := func(name string) json.RawMessage {
+		return json.RawMessage(readFile(t, filepath.Join("testdata", "image-scan", name)))
+	}
+
+	for name, tc := range map[string]struct {
+		vex           json.RawMessage
+		justification string
+	}{
+		"the document the release signed": {fixture("v0.10.0-test.openvex.json"), "vulnerable_code_not_in_execute_path"},
+		"a document that differs from the scanner": {json.RawMessage(`{"statements":[{"vulnerability":` +
+			`{"name":"GO-2026-6612","aliases":["CVE-2026-78663"]},"status":"not_affected",` +
+			`"justification":"component_not_present"}]}`), "component_not_present"},
+		"no document, so Trivy's justification": {nil, "vulnerable_code_not_in_execute_path"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			files := map[string]json.RawMessage{
+				"release.json": json.RawMessage(`{"tag":"v0.10.0","images":[{"name":"g0efilter","ref":"` +
+					fixtureV0100 + `"}]}`),
+				"grype-g0efilter-amd64.json": fixture("grype-v0.10.0-amd64-vex.json"),
+				"trivy-g0efilter-amd64.json": fixture("trivy-v0.10.0-amd64-vex.json"),
+			}
+			if tc.vex != nil {
+				files["g0efilter.openvex.json"] = tc.vex
+			}
+
+			summary := scanJQ(t, mustJSON(t, files), "summary(.; $date; $grype; $trivy; $platforms)",
+				"--arg", "date", "2026-01-02", "--arg", "grype", scanGrype, "--arg", "trivy", scanTrivy,
+				"--argjson", "platforms", `["linux/amd64"]`)
+			report := scanJQ(t, summary, "report($repo)", "-r", "--arg", "repo", "example/app")
+
+			for _, want := range []string{
+				"| high | [`CVE-2026-78659`](https://osv.dev/vulnerability/CVE-2026-78659) | `stdlib` | `1.27.1` " +
+					"| `1.27.2` | `/app/g0efilter` (go) | Grype | amd64 |",
+				"| critical | [`CVE-2026-78663`](https://osv.dev/vulnerability/CVE-2026-78663) | `stdlib` | `1.27.1` " +
+					"| not_affected | `" + tc.justification + "` | `/app/g0efilter` (go) | Grype, Trivy | amd64 |",
+			} {
+				if !strings.Contains(report, want) {
+					t.Errorf("report lacks %q:\n%s", want, report)
+				}
+			}
+		})
+	}
+}
+
+// The run's summary page shows a pull request what publishing would, and the script
+// refuses a run with nowhere to write it.
+func TestImageScanWritesTheReportToTheRunsSummaryPage(t *testing.T) {
+	t.Parallel()
+
+	files := scanFiles(t, map[string]string{
+		"grype-g0efilter": grypeResult(t, 0, grypeMatch("CVE-2026-0001", "High", "stdlib", "go1.27.4")),
+		"trivy-g0efilter": trivyResult(t, 0), "grype-g0efilter-controller": grypeResult(t, 0),
+		"trivy-g0efilter-controller": trivyResult(t, 0),
+	})
+	files["release.json"] = scanRelease
+	dir := writeScanFiles(t, files)
+	page := filepath.Join(t.TempDir(), "summary.md")
+
+	env := append(scannerImages(), "GITHUB_REPOSITORY=example/app")
+
+	out, code := runScript(t, scanEnv(t, nil, append(env, "GITHUB_STEP_SUMMARY="+page)...), imageScan, "report", dir)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, out)
+	}
+
+	report := readFile(t, page)
+	for _, want := range []string{
+		"# Image vulnerability scans", "## g0efilter-controller",
+		"| high | [`CVE-2026-0001`](https://osv.dev/vulnerability/CVE-2026-0001) | `stdlib` |",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("summary page lacks %q:\n%s", want, report)
+		}
+	}
+
+	out, code = runScript(t, scanEnv(t, nil, env...), imageScan, "report", dir)
+	if code != 1 || !strings.Contains(out, "::error::image-scan: GITHUB_STEP_SUMMARY is not set") {
+		t.Errorf("exit %d, output %q; want a refusal with no summary page to write", code, out)
 	}
 }
 
@@ -568,17 +808,44 @@ func TestImageScanAlertFailsOnlyOnACriticalVulnerability(t *testing.T) {
 	}
 }
 
-// pagesGit stubs git for a first publish: no image-scans branch yet, and what is staged
-// copied to capture, which the test then reads. Nothing changes, so nothing commits.
+// pagesGit stubs git: an old shields.io badge in the worktree, which publishing must
+// clear, and what is staged copied to capture for the test to read. Nothing commits.
 func pagesGit(capture string) string {
 	return `case "$1" in
   ls-remote) exit 2 ;;
-  worktree) mkdir -p "${@: -1}" ;;
+  worktree) mkdir -p "${@: -1}/badges" && echo '{}' > "${@: -1}/badges/g0efilter.json" ;;
   add) cp -r . ` + capture + ` ;;
   diff) exit 0 ;;
   *) exit 99 ;;
 esac`
 }
+
+// publishedBadges reads each badge publishing staged, and fails on any other file there.
+func publishedBadges(t *testing.T, capture string) map[string][]badgeSection {
+	t.Helper()
+
+	entries, err := os.ReadDir(filepath.Join(capture, "badges"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	badges := map[string][]badgeSection{}
+
+	for _, entry := range entries {
+		image, ok := strings.CutSuffix(entry.Name(), ".svg")
+		if !ok {
+			t.Errorf("publishing left %s among the badges", entry.Name())
+
+			continue
+		}
+
+		badges[image] = parseBadge(t, readFile(t, filepath.Join(capture, "badges", entry.Name())))
+	}
+
+	return badges
+}
+
+var scanDay = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
 
 // A badge that kept an earlier count would look current, so a missing scan is
 // published as incomplete rather than leaving the previous results in place.
@@ -599,12 +866,17 @@ func TestImageScanPublishesIncompleteBadgesWhileAScanIsMissing(t *testing.T) {
 		t.Fatalf("exit %d, output %q; want a published run warning of the missing scan", code, out)
 	}
 
-	for image, want := range map[string]string{"g0efilter": "none", "g0efilter-controller": "incomplete"} {
-		var badge shieldsBadge
+	badges := publishedBadges(t, capture)
 
-		err := json.Unmarshal([]byte(readFile(t, filepath.Join(capture, "badges", image+".json"))), &badge)
-		if message, dated := badgeMessage(badge); err != nil || message != want || !dated {
-			t.Errorf("%s badge = %+v (%v), want message %q", image, badge, err, want)
+	for image, incomplete := range map[string]bool{"g0efilter": false, "g0efilter-controller": true} {
+		sections := badges[image]
+		if len(sections) != 6 || !slices.Equal(sections[1:5], counted(0, 0, 0, 0, 0)) {
+			t.Fatalf("%s badge = %v, want every count at 0 and the scan date", image, sections)
+		}
+
+		day, wasIncomplete := strings.CutPrefix(sections[5].Text, "incomplete ")
+		if !scanDay.MatchString(day) || wasIncomplete != incomplete {
+			t.Errorf("%s badge ends %q, want the scan date, marked incomplete: %v", image, sections[5].Text, incomplete)
 		}
 	}
 
@@ -625,14 +897,19 @@ func TestImageScanMarksTheBadgesUnverifiedWhenTheReleaseDidNotVerify(t *testing.
 		t.Fatalf("exit %d: %s", code, out)
 	}
 
-	for _, image := range []string{"g0efilter", "g0efilter-controller"} {
-		var badge shieldsBadge
+	badges := publishedBadges(t, capture)
 
-		err := json.Unmarshal([]byte(readFile(t, filepath.Join(capture, "badges", image+".json"))), &badge)
-		if message, dated := badgeMessage(badge); err != nil || message != "unverified" || !dated ||
-			badge.Color != "lightgrey" ||
-			!strings.HasSuffix(badge.Label, " vulns (amd64, arm64)") {
-			t.Errorf("%s badge = %+v (%v), want an unverified grey badge for both platforms", image, badge, err)
+	for _, image := range []string{"g0efilter", "g0efilter-controller"} {
+		sections := badges[image]
+
+		day, unverified := "", false
+		if len(sections) == 2 {
+			day, unverified = strings.CutPrefix(sections[1].Text, "unverified ")
+		}
+
+		if !unverified || !scanDay.MatchString(day) || sections[1].Fill != badgeGrey ||
+			!strings.HasSuffix(sections[0].Text, " vulns (amd64, arm64)") {
+			t.Errorf("%s badge = %v, want an unverified grey badge for both platforms", image, sections)
 		}
 	}
 
@@ -1120,6 +1397,8 @@ func scanFixtures() []scanFixture {
 		{"trivy", "trivy-v0.11.2-arm64.json", fixtureV0112, "arm64", 0},
 		{"grype", "grype-v0.10.0-amd64.json", fixtureV0100, "amd64", 3},
 		{"trivy", "trivy-v0.10.0-amd64.json", fixtureV0100, "amd64", 4},
+		{"grype", "grype-v0.10.0-amd64-vex.json", fixtureV0100, "amd64", 3},
+		{"trivy", "trivy-v0.10.0-amd64-vex.json", fixtureV0100, "amd64", 3},
 	}
 }
 
@@ -1140,11 +1419,9 @@ func TestImageScanMergesRealFindingsFromBothScanners(t *testing.T) {
 		"--arg", "date", "2026-01-02", "--arg", "grype", scanGrype, "--arg", "trivy", scanTrivy,
 		"--argjson", "platforms", `["linux/amd64"]`)
 
-	var badge shieldsBadge
-
-	err := json.Unmarshal([]byte(scanJQ(t, summary, `badge("g0efilter")`)), &badge)
-	if err != nil || badge.Message != "1 critical, 2 high, 2 medium, 1 unknown (2026-01-02)" || badge.Color != "red" {
-		t.Errorf("badge = %+v (%v), want 1 critical, 2 high, 2 medium, 1 unknown in red", badge, err)
+	badge := parseBadge(t, scanJQ(t, summary, `badge("g0efilter")`, "-r"))
+	if len(badge) != 7 || !slices.Equal(badge[1:6], counted(1, 2, 2, 0, 1)) || badge[6].Text != "2026-01-02" {
+		t.Errorf("badge = %v, want 1 critical, 2 high, 2 medium, 0 low and 1 unknown", badge)
 	}
 
 	criticals := scanJQ(t, summary, "criticals", "-r")

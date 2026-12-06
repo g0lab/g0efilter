@@ -1,0 +1,133 @@
+{
+  "descriptor": {
+    "name": "grype",
+    "version": "0.122.1"
+  },
+  "source": {
+    "type": "image",
+    "target": {
+      "userInput": "ghcr.io/g0lab/g0efilter@sha256:9bbc56a546916a0e9017041f83cc4106d161919d8d885635250b85f9eee99da0",
+      "architecture": "amd64",
+      "os": "linux"
+    }
+  },
+  "matches": [
+    {
+      "vulnerability": {
+        "id": "GO-2026-6603",
+        "severity": "High",
+        "fix": {
+          "versions": [
+            "1.27.2"
+          ],
+          "state": "fixed"
+        }
+      },
+      "relatedVulnerabilities": [
+        {
+          "id": "CVE-2026-78659"
+        }
+      ],
+      "artifact": {
+        "name": "stdlib",
+        "version": "go1.27.1",
+        "type": "go-module",
+        "locations": [
+          {
+            "path": "/app/g0efilter"
+          }
+        ]
+      }
+    },
+    {
+      "vulnerability": {
+        "id": "GO-2026-6611",
+        "severity": "High",
+        "fix": {
+          "versions": [
+            "1.27.2"
+          ],
+          "state": "fixed"
+        }
+      },
+      "relatedVulnerabilities": [
+        {
+          "id": "CVE-2026-78669"
+        }
+      ],
+      "artifact": {
+        "name": "stdlib",
+        "version": "go1.27.1",
+        "type": "go-module",
+        "locations": [
+          {
+            "path": "/app/g0efilter"
+          }
+        ]
+      }
+    },
+    {
+      "vulnerability": {
+        "id": "GO-2026-6607",
+        "severity": "High",
+        "fix": {
+          "versions": [
+            "1.26.9",
+            "1.27.2"
+          ],
+          "state": "fixed"
+        }
+      },
+      "relatedVulnerabilities": [
+        {
+          "id": "CVE-2026-97031"
+        }
+      ],
+      "artifact": {
+        "name": "stdlib",
+        "version": "go1.27.1",
+        "type": "go-module",
+        "locations": [
+          {
+            "path": "/app/g0efilter"
+          }
+        ]
+      }
+    }
+  ],
+  "ignoredMatches": [
+    {
+      "vulnerability": {
+        "id": "GO-2026-6612",
+        "severity": "Critical",
+        "fix": {
+          "versions": [
+            "1.27.2"
+          ],
+          "state": "fixed"
+        }
+      },
+      "relatedVulnerabilities": [
+        {
+          "id": "CVE-2026-78663"
+        }
+      ],
+      "artifact": {
+        "name": "stdlib",
+        "version": "go1.27.1",
+        "type": "go-module",
+        "locations": [
+          {
+            "path": "/app/g0efilter"
+          }
+        ]
+      },
+      "appliedIgnoreRules": [
+        {
+          "namespace": "vex",
+          "vex-status": "not_affected"
+        }
+      ]
+    }
+  ]
+}
