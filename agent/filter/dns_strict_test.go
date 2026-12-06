@@ -4,6 +4,7 @@ package filter
 import (
 	"bytes"
 	"log/slog"
+	"net/netip"
 	"strconv"
 	"strings"
 	"testing"
@@ -151,7 +152,10 @@ func TestDNSStrictRefusesSpecialPurposeAddressesUnlessAllowlisted(t *testing.T) 
 			t.Errorf("%s: opened %v refused %v, want refused as %s", ip, ips, got, reason)
 		}
 
-		allowed, _, _ := strictAnswerIPs(query, reply, newIPAllowlist([]string{ip}))
+		// The policy refuses a mapped entry, so a mapped answer is allowlisted by its IPv4 form.
+		entry := netip.MustParseAddr(ip).Unmap().String()
+
+		allowed, _, _ := strictAnswerIPs(query, reply, newIPAllowlist([]string{entry}))
 		if len(allowed) != 1 {
 			t.Errorf("%s: an allowlisted special address was not opened", ip)
 		}

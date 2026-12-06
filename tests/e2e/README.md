@@ -51,9 +51,9 @@ coverage means all three, which is how CI runs them:
 
 | Mode | Suites |
 | --- | --- |
-| every mode | shared phases, learning, resources, load, notifications, resilience, clean shutdown, production image |
-| `https` | adds IPv6, audit, images, IP port constraints |
-| `dns` | adds IP allowlist |
+| every mode | shared phases, learning, resources, load, notifications, resilience, clean shutdown, production image, DNS over TCP, metrics, throughput |
+| `https` | adds IPv6, audit, images, IP port constraints, proxy port guards, HTTPS evasion |
+| `dns` | adds IP allowlist, proxy port guards |
 | `dns-strict` | adds dns-strict enforcement, IP allowlist, IP/domain port constraints, grant requests, answer integrity |
 
 The suite builds `g0efilter:test` and `g0efilter:production` from the repository
@@ -106,6 +106,56 @@ loopback or link-local address unless the IP allowlist names it. It also checks
 that the DNS proxy drops a query sent straight to its port from another container,
 against a second fixture in the agent's namespace on an unguarded port.
 
+Last, it checks that a resolved address closes once its TTL lapses, which waits
+about a minute: the fixture answers with a 60-second TTL, the agent's floor.
+
+## Proxy edges
+
+- Phase 21 also writes policies the agent must refuse whole, one that does not
+  parse and one with a bad entry beside an allowed one, and asserts the previous
+  policy stays in force and the reload failures are counted.
+- Phase 27 sends traffic straight to the active proxies' ports from another host,
+  against a control listener in the agent's namespace; phase 25 covers dns-strict.
+- Phase 28, in `https`, pipelines a request for a denied host behind an allowed
+  one on one connection, expecting only the allowed one's answer, and sends HTTP/3
+  (UDP 443) to an allowed name's address.
+- Phase 29 resolves over TCP through the proxy, or in `https` past it to the IP
+  allowlist.
+- Phase 30 scrapes the Prometheus endpoint every stack serves on loopback
+  (`METRICS_ADDR` in `compose.test.yaml`) and checks its metric names and labels.
+
+## Throughput
+
+Phase 31 runs the candidate's production image beside the last release
+(`ReleaseImage` in `internal/harness/config.go`, which Renovate moves to each
+release), each with a bulk server on its own network that the policy allows by
+name. In alternating rounds it measures bulk HTTPS and HTTP downloads and new
+HTTPS connections a second, keeps each image's best, and fails when the candidate
+falls under `E2E_MIN_THROUGHPUT_RATIO` of the release. Measuring the release on the
+same host in the same run cancels out the host's speed; the floor leaves room for
+the noise left, which reached about 25% on a shared 4 vCPU VM. In `https` mode it also
+logs how the proxies compare with the kernel's direct path, an IP-allowlisted
+port on the same server. It needs no internet beyond pulling the release images.
+
+It then loads each image alike: 2,000 new HTTPS connections at a concurrency of 64
+while two bulk downloads run. Against the release it checks the rates, the agent's
+CPU time per connection (`E2E_MAX_CPU_RATIO`) and its peak memory
+(`E2E_MAX_MEMORY_RATIO`); Docker's stats API reads both from the host side, so
+they work for the distroless release image. Both agents run under the memory
+limit the sidecar ships with, as in a pod, and the candidate must come through
+the load without being killed for memory or restarting. Phases 11 and 12 use that
+limit as their ceiling too.
+
+- A miss is measured once more, for the candidate and the image it missed against,
+  and fails only if that misses too: a regression misses twice, where the host's
+  noise rarely does. Both measurements are logged. Surviving the load is never
+  measured again.
+- With `E2E_ANCHOR=true`, which only the weekly CI run sets, it also holds the
+  candidate to a fixed earlier release (`AnchorImage`), with looser limits
+  (the `anchor` constants in `throughput_test.go`), so regressions too small to
+  fail one release cannot stack up unseen. Only a person moves `AnchorImage`, when
+  accepting a slower release.
+
 ## Docker's resolver
 
 Phase 26 runs in every mode. It gives the agent its own resolver (`9.9.9.9`,
@@ -134,8 +184,11 @@ CRDs, the controller Deployment and its RBAC, rendering, cluster-policy merging
 and garbage collection. Phase 19 covers a filtered workload: Pod Security
 rejecting `NET_ADMIN` under `baseline`, sidecar ordering, real egress under
 containerd, denial Events, live policy reload, the example Helm chart, webhook
-injection, and the audit-to-block rollout. The controller image rebuilds on every
-run; the agent image comes from `G0EFILTER_IMAGE`.
+injection, and the audit-to-block rollout. Last, it checks the fail-closed path:
+a sidecar given a policy it refuses exits and its app never starts, and a
+workload stays filtered while no agent serves, its process frozen from the node.
+The controller image rebuilds on every run; the agent image comes from
+`G0EFILTER_IMAGE`.
 
 CI runs them from `.github/workflows/test.yaml` on relevant pull requests,
 nightly, and manual runs. The workflow loads the agent image; the harness builds
@@ -178,9 +231,14 @@ Each suite sets the policy it needs rather than inheriting the previous one's.
 | `E2E_K8S` | `0` | `true` runs the Kubernetes phases against a k3s container |
 | `G0EFILTER_IMAGE` | `g0efilter:test` | Agent image under test, with inspection tools |
 | `G0EFILTER_PRODUCTION_IMAGE` | `g0efilter:production` | The shipped image, for the image and grant request phases |
+| `E2E_TESTER_IMAGE` | `TesterImage` in `internal/harness/config.go` | Workload in every stack and cluster pod |
 | `E2E_NOTIFY_SINK_IMAGE` | pinned `busybox:stable` | gotify, ntfy and OTLP sink |
-| `E2E_MAX_MEMORY_MIB` | `256` | Memory ceiling |
-| `E2E_MAX_MEMORY_GROWTH_MIB` | `64` | Memory growth allowance |
+| `E2E_MIN_THROUGHPUT_RATIO` | `0.7` | Lowest share of the last release's throughput the candidate may reach |
+| `E2E_MAX_CPU_RATIO` | `1.3` | Highest share of the last release's CPU per connection under load |
+| `E2E_MAX_MEMORY_RATIO` | `1.2` | Highest share of the last release's peak memory under load, plus 8 MiB |
+| `E2E_ANCHOR` | `false` | `true` also holds the candidate to `AnchorImage`, a fixed earlier release |
+| `E2E_MAX_MEMORY_MIB` | the sidecar's shipped limit (`resources.limits.memory` in `deploy/helm/g0efilter/values.yaml`) | Memory ceiling |
+| `E2E_MAX_MEMORY_GROWTH_MIB` | half the shipped limit | Memory growth allowance |
 | `LOAD_TOTAL` | `500` | Blocked requests in the load phase |
 | `LOAD_TOTAL_HTTP` | `LOAD_TOTAL / 2` | Blocked HTTP requests |
 | `LOAD_CONCURRENCY` | `50` | Load concurrency |
@@ -192,4 +250,4 @@ Each suite sets the policy it needs rather than inheriting the previous one's.
 | `LOAD_ALLOWED_URLS` | `https://probe.g0lab.com https://1.1.1.1` | Round-robin allowed URLs |
 | `LOAD_BLOCKED_URL` | `https://denied.g0lab.com` | URL used for blocked HTTPS traffic |
 | `LOAD_BLOCKED_URL_HTTP` | `http://denied.g0lab.com` | URL used for blocked HTTP traffic |
-| `E2E_LOAD_MAX_MEMORY_MIB` | `384` | Memory ceiling after the load phase |
+| `E2E_LOAD_MAX_MEMORY_MIB` | the shipped limit | Memory ceiling after the load phase |

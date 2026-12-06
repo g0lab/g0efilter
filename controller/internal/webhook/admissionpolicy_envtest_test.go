@@ -7,6 +7,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -144,11 +145,13 @@ func refusedByThePolicy(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "g0efilter:")
 }
 
-// injectedPod is what the webhook makes of a plain pod, in namespace.
+// injectedPod is what the webhook makes of a plain pod in a mandatory namespace,
+// created in namespace.
 func injectedPod(t *testing.T, namespace string) *corev1.Pod {
 	t.Helper()
 
-	injector := newInjector(t, policy("web", map[string]string{"app": "web"}, v1alpha1.SidecarSpec{}))
+	injector := newInjectorIn(t, map[string]string{g0webhook.MandatoryLabel: "true"},
+		policy("web", map[string]string{"app": "web"}, v1alpha1.SidecarSpec{}))
 
 	response, patched := admit(t, injector, pod(map[string]string{"app": "web"}, nil))
 	if patched == nil {
@@ -181,6 +184,7 @@ func admittedInAMandatoryNamespace() map[string]func(*corev1.Pod) {
 	return map[string]func(*corev1.Pod){
 		"what the webhook injects":     func(*corev1.Pod) {},
 		"a container dropping ALL":     func(p *corev1.Pod) { app(p).SecurityContext = dropping("ALL") },
+		"a container dropping all":     func(p *corev1.Pod) { app(p).SecurityContext = dropping("all") },
 		"a baseline capability add":    appAdds("CHOWN"),
 		"the sidecar pinned by digest": sidecarImage("ghcr.io/g0lab/g0efilter@sha256:" + strings.Repeat("a", 64)),
 		"a shared process namespace":   func(p *corev1.Pod) { p.Spec.ShareProcessNamespace = new(true) },
@@ -206,6 +210,21 @@ func refusedSidecars() map[string]func(*corev1.Pod) {
 		"a sidecar with a second ENFORCE": func(p *corev1.Pod) {
 			sidecarOf(p).Env = append(sidecarOf(p).Env, corev1.EnvVar{Name: "ENFORCE", Value: "audit"})
 		},
+		"a sidecar without the enforcement floor": func(p *corev1.Pod) {
+			sidecarOf(p).Env = slices.DeleteFunc(sidecarOf(p).Env, func(e corev1.EnvVar) bool {
+				return e.Name == g0webhook.FloorEnv
+			})
+		},
+		"a sidecar with an audit floor": func(p *corev1.Pod) {
+			for idx := range sidecarOf(p).Env {
+				if sidecarOf(p).Env[idx].Name == g0webhook.FloorEnv {
+					sidecarOf(p).Env[idx].Value = "audit"
+				}
+			}
+		},
+		"a sidecar with a second, empty floor": func(p *corev1.Pod) {
+			sidecarOf(p).Env = append(sidecarOf(p).Env, corev1.EnvVar{Name: g0webhook.FloorEnv, Value: ""})
+		},
 		"a sidecar with its own policy volume": func(p *corev1.Pod) { p.Spec.Volumes[0].ConfigMap.Name = "my-policy" },
 	}
 }
@@ -214,6 +233,11 @@ func refusedPods() map[string]func(*corev1.Pod) {
 	return map[string]func(*corev1.Pod){
 		"a container keeping NET_RAW": func(p *corev1.Pod) {
 			app(p).SecurityContext.Capabilities.Drop = []corev1.Capability{"NET_ADMIN"}
+		},
+		// containerd prefixes CAP_ itself, so these drops may remove nothing.
+		"a container dropping only CAP_ALL": func(p *corev1.Pod) { app(p).SecurityContext = dropping("CAP_ALL") },
+		"a container dropping CAP_NET_RAW": func(p *corev1.Pod) {
+			app(p).SecurityContext = dropping("CAP_NET_ADMIN", "CAP_NET_RAW")
 		},
 		"a container adding NET_RAW":    appAdds("net_raw"),
 		"a container adding SYS_PTRACE": appAdds("SYS_PTRACE"),

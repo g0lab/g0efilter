@@ -18,6 +18,8 @@ services:
       LOG_LEVEL: DEBUG
       POLICY_PATH: /app/policy/policy.yaml
       DECISION_LOG_FILE: /tmp/decisions.jsonl
+      # harness.MetricsAddr: loopback, so only the stack's own containers scrape it.
+      METRICS_ADDR: 127.0.0.1:9095
       # The sink is never allow-listed, so export has to bypass the agent's own policy.
       OTEL_EXPORTER_OTLP_ENDPOINT: http://notify-sink:8080/cgi-bin/otlp
       NOTIFICATION_URLS: ${NOTIFICATION_URLS:-}
@@ -25,9 +27,10 @@ services:
       HEALTH_SOCKET_PATH: ${HEALTH_SOCKET_PATH:-}
     cap_add:
       - NET_ADMIN
+    mem_limit: ${E2E_AGENT_MEMORY_LIMIT:-0}
 
   tester:
-    image: ${E2E_TESTER_IMAGE:-alpine/curl:latest}
+    image: ${E2E_TESTER_IMAGE}
     command: 'sh -c "sleep infinity"'
     depends_on:
       - g0efilter

@@ -3,17 +3,21 @@ package g0efilter
 import (
 	"errors"
 	"fmt"
-	"net"
 	"slices"
-	"strconv"
 
 	"github.com/g0lab/g0efilter/agent/actions"
 	"github.com/g0lab/g0efilter/agent/policy"
 )
 
-const enforcementAudit = "audit"
+const (
+	enforcementAudit = "audit"
+	enforcementBlock = "block"
+)
 
-var errRuntimeConfig = errors.New("invalid runtime configuration")
+var (
+	errRuntimeConfig = errors.New("invalid runtime configuration")
+	errBelowFloor    = errors.New("below the enforcement floor")
+)
 
 // datapath is the set of settings the policy document's runtime block replaces as a unit.
 type datapath struct {
@@ -72,8 +76,44 @@ func cloneUpstreams(upstreams []string) []string {
 	return out
 }
 
-// withRuntime overlays the runtime block, replacing the environment as a unit rather than field by field.
+// withRuntime overlays the runtime block, replacing the environment as a unit rather
+// than field by field, and refuses a result below the enforcement floor.
 func withRuntime(cfg config, pol *policy.Policy) (config, error) {
+	next, err := overlayRuntime(cfg, pol)
+	if err != nil {
+		return cfg, err
+	}
+
+	err = checkEnforcementFloor(next, pol)
+	if err != nil {
+		return cfg, err
+	}
+
+	return next, nil
+}
+
+// SECURITY: checkEnforcementFloor holds a sidecar given ENFORCE_FLOOR=block to
+// blocking what no rule allows. Where filtering is mandatory, a policy edited after
+// admission must not switch it to audit, default_action: allow or learning mode.
+func checkEnforcementFloor(cfg config, pol *policy.Policy) error {
+	switch {
+	case cfg.enforceFloor == "":
+		return nil
+	case cfg.enforceFloor != enforcementBlock:
+		return fmt.Errorf("%w: ENFORCE_FLOOR must be %s or unset, not %q", errRuntimeConfig, enforcementBlock,
+			cfg.enforceFloor)
+	case cfg.auditMode:
+		return fmt.Errorf("%w: enforcement audit with ENFORCE_FLOOR=%s", errBelowFloor, enforcementBlock)
+	case effectiveDefaultAllow(cfg, pol):
+		return fmt.Errorf("%w: default_action allow with ENFORCE_FLOOR=%s", errBelowFloor, enforcementBlock)
+	case cfg.learningMode:
+		return fmt.Errorf("%w: learning mode with ENFORCE_FLOOR=%s", errBelowFloor, enforcementBlock)
+	}
+
+	return nil
+}
+
+func overlayRuntime(cfg config, pol *policy.Policy) (config, error) {
 	settings := pol.Runtime
 	if settings == nil {
 		// The block is declarative, so dropping it reverts to the environment rather
@@ -96,9 +136,9 @@ func withRuntime(cfg config, pol *policy.Policy) (config, error) {
 		return cfg, err
 	}
 
-	err = validateUpstreams(settings.DNSUpstreams)
+	err = policy.ValidateDNSUpstreams(settings.DNSUpstreams)
 	if err != nil {
-		return cfg, err
+		return cfg, fmt.Errorf("%w: %w", errRuntimeConfig, err)
 	}
 
 	return withDatapath(cfg, datapath{
@@ -124,7 +164,7 @@ func runtimeMode(mode string) (string, error) {
 }
 
 func validateEnforcement(enforcement string) error {
-	if enforcement != "" && enforcement != "block" && enforcement != enforcementAudit {
+	if enforcement != "" && enforcement != enforcementBlock && enforcement != enforcementAudit {
 		return fmt.Errorf("%w: enforcement %q", errRuntimeConfig, enforcement)
 	}
 
@@ -134,22 +174,6 @@ func validateEnforcement(enforcement string) error {
 func validateRates(qps, burst int) error {
 	if qps < 0 || burst < 0 {
 		return fmt.Errorf("%w: DNS rate limits must not be negative", errRuntimeConfig)
-	}
-
-	return nil
-}
-
-func validateUpstreams(upstreams []string) error {
-	for _, upstream := range upstreams {
-		host, port, err := net.SplitHostPort(upstream)
-		if err != nil || host == "" {
-			return fmt.Errorf("%w: DNS upstream %q must be host:port", errRuntimeConfig, upstream)
-		}
-
-		number, convErr := strconv.Atoi(port)
-		if convErr != nil || number < 1 || number > 65535 {
-			return fmt.Errorf("%w: DNS upstream %q must be host:port", errRuntimeConfig, upstream)
-		}
 	}
 
 	return nil

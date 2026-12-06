@@ -147,6 +147,13 @@ test("escapeCell neutralises markdown-table-breaking characters", () => {
   assert.equal(escapeCell("&|"), "&amp;&#124;");
 });
 
+test("the report names the digest of the image that ran beside its tag", () => {
+  const digest = "g0lab/g0efilter@sha256:" + "a".repeat(64);
+  const md = buildSummary("", { manifest: { ...MANIFEST, image: "docker.io/g0lab/g0efilter:latest", digest } });
+
+  assert.ok(md.includes("**Image:** `docker.io/g0lab/g0efilter:latest` (`" + digest + "`)"), md);
+});
+
 test("readManifest returns null when the file is missing or malformed", () => {
   assert.equal(readManifest(path.join(os.tmpdir(), "g0efilter-absent.json")), null);
   assert.equal(readManifest(writeManifest("{not json")), null);
@@ -158,6 +165,7 @@ test("readManifest keeps only string entries and defaults missing fields", () =>
 
   assert.equal(m.mode, "dns");
   assert.equal(m.image, "");
+  assert.equal(m.digest, "");
   assert.deepEqual(m.baseDomains, ["a.test"]);
   assert.deepEqual(m.inputDomains, []);
 });

@@ -56,6 +56,19 @@
     },
     {
       "customType": "regex",
+      "description": "The filter image each workflow's g0efilter step runs, pinned by tag and digest beside the action's own ref. tests/repo/workflow_actions_test.go checks every such step pins one.",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.ya?ml$/"],
+      "matchStrings": ["image:\\s*'(?<depName>docker\\.io/g0lab/g0efilter):(?<currentValue>v[^'@]+)@(?<currentDigest>sha256:[0-9a-f]{64})'"],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Images the E2E harness runs, such as the tester and k3s: a renovate comment above a Go const holding image:tag@digest, so the tag and digest move together.",
+      "managerFilePatterns": ["/^tests/e2e/.+\\.go$/"],
+      "matchStrings": ["// renovate: datasource=(?<datasource>docker)\\s+const \\w+ = \"(?<depName>[^\":@]+):(?<currentValue>[^\"@]+)@(?<currentDigest>sha256:[0-9a-f]{64})\""]
+    },
+    {
+      "customType": "regex",
       "description": "scripts/install-tools.sh pins each tool under a renovate comment that names it. A release download also pins the SHA-256 of the release's checksums file, which github-release-attachments recomputes for the new release; a go install needs no digest, as Go's checksum database verifies it.",
       "managerFilePatterns": ["/^scripts/install-tools\\.sh$/"],
       "matchStrings": [
@@ -111,10 +124,17 @@
       "groupName": "{{manager}} digests"
     },
     {
-      "description": "image-scan.yaml runs Grype and Trivy on every release. A new digest under the same tag is how a hijacked scanner would arrive (Trivy's tags were moved to malware in March 2026), so those bumps wait for a person, in their own branch so they hold back no other digest. Their version bumps still soak two days first.",
+      "description": "image-scan.yaml runs Grype and Trivy on every release. A new digest under the same tag is how a hijacked scanner would arrive (Trivy's tags were moved to malware in March 2026), so those bumps wait for a person, in their own branch so they hold back no other digest.",
       "matchPackageNames": ["ghcr.io/anchore/grype", "ghcr.io/aquasecurity/trivy"],
       "matchUpdateTypes": ["digest"],
       "groupName": "image scanner digests",
+      "automerge": false
+    },
+    {
+      "description": "A scanner's new version runs third-party code on every scan and changes what it reports, so it waits for a person as its digests do, after the two-day soak, in its own branch.",
+      "matchPackageNames": ["ghcr.io/anchore/grype", "ghcr.io/aquasecurity/trivy"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "image scanners",
       "automerge": false
     },
     {
@@ -173,10 +193,16 @@
       "minimumReleaseAgeBehaviour": "timestamp-optional"
     },
     {
-      "description": "curl and k3s are throwaway test and demo peers, wanted at whatever latest is rather than at a recorded version. Un-ignoring examples/ would otherwise start pinning them. Images only: the bare regexes also froze testcontainers-go/modules/k3s.",
+      "description": "curl and k3s in examples/ are throwaway demo peers, wanted at whatever latest is rather than at a recorded version; un-ignoring examples/ would otherwise start pinning them. The E2E harness pins its own by digest (tests/e2e/internal/harness), which Renovate moves. Images only: the bare regexes also froze testcontainers-go/modules/k3s.",
       "matchDatasources": ["docker"],
+      "matchFileNames": ["examples/**"],
       "matchPackageNames": ["/curl/", "/k3s/"],
       "enabled": false
+    },
+    {
+      "description": "A workflow's g0efilter step runs the action and its filter image at one release, so both move in one pull request. Last, so it overrides the per-manager groups.",
+      "matchPackageNames": ["g0lab/g0efilter", "docker.io/g0lab/g0efilter"],
+      "groupName": "g0efilter workflow filter"
     }
   ],
   "lockFileMaintenance": {

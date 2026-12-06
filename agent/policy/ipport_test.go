@@ -1,7 +1,10 @@
 //nolint:testpackage // exercises unexported parser details
 package policy
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestParseIPPortRule(t *testing.T) {
 	t.Parallel()
@@ -77,6 +80,31 @@ func TestParseIPPortRuleRejects(t *testing.T) {
 	}
 }
 
+// The kernel keys IPv4 sets by four bytes, so an IPv4-mapped entry would leave the
+// whole ruleset unapplied; it is refused, naming the IPv4 form to write instead.
+func TestAnIPv4MappedEntryIsRefusedNamingItsIPv4Form(t *testing.T) {
+	t.Parallel()
+
+	for entry, ipv4 := range map[string]string{
+		"::ffff:192.0.2.1":           "192.0.2.1",
+		"::ffff:c000:201":            "192.0.2.1",
+		"::ffff:192.0.2.0/120":       "192.0.2.0",
+		"tcp/[::ffff:192.0.2.1]:443": "192.0.2.1",
+	} {
+		_, err := ParseIPPortRule(entry)
+		if err == nil || !strings.Contains(err.Error(), "write it as IPv4, "+ipv4) {
+			t.Errorf("ParseIPPortRule(%q) = %v, want a refusal naming %s", entry, err, ipv4)
+		}
+	}
+
+	for _, entry := range []string{"192.0.2.1", "2001:db8::1", "::/0", "::1", "64:ff9b::192.0.2.1"} {
+		_, err := ParseIPPortRule(entry)
+		if err != nil {
+			t.Errorf("ParseIPPortRule(%q) = %v, want it accepted", entry, err)
+		}
+	}
+}
+
 func TestParseDomainRule(t *testing.T) {
 	t.Parallel()
 
@@ -92,7 +120,6 @@ func TestParseDomainRule(t *testing.T) {
 		{"wildcard with port", "*.example.com:443", DomainRule{Pattern: "*.example.com", Proto: "tcp", Port: 443}},
 		{"bare wildcard", "*.example.com", DomainRule{Pattern: "*.example.com"}},
 		{"regex with port", `/^api\..*\.com$/:443`, DomainRule{Pattern: `/^api\..*\.com$/`, Proto: "tcp", Port: 443}},
-		{"match all", "*", DomainRule{Pattern: "*"}},
 	}
 
 	for _, tt := range tests {
@@ -127,6 +154,26 @@ func TestParseDomainRuleRejects(t *testing.T) {
 		_, err := ParseDomainRule(bad)
 		if err == nil {
 			t.Errorf("ParseDomainRule(%q) = nil error, want rejection", bad)
+		}
+	}
+}
+
+// A wildcard that matches every name would leave a default-deny policy open, so it is
+// refused, pointing at the explicit ways to allow or observe everything.
+func TestAWildcardMatchingEveryNameIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, entry := range []string{"*", "*.*", "*.*.*.", "tcp/*:443", "*.*:443"} {
+		_, err := ParseDomainRule(entry)
+		if err == nil || !strings.Contains(err.Error(), "default_action: allow") {
+			t.Errorf("ParseDomainRule(%q) = %v, want a refusal naming default_action: allow", entry, err)
+		}
+	}
+
+	for _, entry := range []string{"*.example.com", "*.*.example.com", "api.*.example.com"} {
+		_, err := ParseDomainRule(entry)
+		if err != nil {
+			t.Errorf("ParseDomainRule(%q) = %v, want it accepted", entry, err)
 		}
 	}
 }

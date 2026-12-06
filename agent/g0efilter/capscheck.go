@@ -95,8 +95,11 @@ func verifyCapabilities(lg *slog.Logger) error {
 	return nil
 }
 
-// preflight rejects a configuration that cannot filter before any traffic flows.
+// preflight sets the memory limit and rejects a configuration that cannot filter,
+// before any traffic flows.
 func preflight(cfg config, lg *slog.Logger) error {
+	applyMemoryLimit(lg, os.ReadFile)
+
 	return preflightWith(cfg, lg, verifyCapabilities)
 }
 

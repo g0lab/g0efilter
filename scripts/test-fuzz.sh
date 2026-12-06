@@ -3,7 +3,11 @@
 #
 #   scripts/test-fuzz.sh                     # short smoke run, 20s per target
 #   FUZZTIME=5m scripts/test-fuzz.sh         # 5m per target
-#   FUZZ_BUDGET=25m scripts/test-fuzz.sh     # 25m in all, split evenly across the targets
+#   FUZZ_BUDGET=25m scripts/test-fuzz.sh     # 25m of fuzzing in all, split evenly across the targets
+#
+# A budget counts fuzzing only: each target also builds first, and a failure then
+# minimises its input (up to Go's -fuzzminimizetime), so a caller's own timeout
+# must leave room for both.
 #   FUZZTIME=2m scripts/test-fuzz.sh filter  # only packages matching "filter"
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,20 +30,30 @@ FUZZTIME="${FUZZTIME:-20s}"
 # walked twice.
 MODULES=("agent" "controller" "grants")
 
-# Each entry is MODULE<TAB>IMPORTPATH<TAB>TARGET.
+# Each entry is MODULE<TAB>IMPORTPATH<TAB>TARGET. go list runs on its own, not in a
+# process substitution, so a module it cannot list stops the run instead of
+# quietly contributing no targets.
 targets=()
 for module in "${MODULES[@]}"; do
+  if ! packages="$(cd "$module" && GOWORK=off go list -f '{{.Dir}}	{{.ImportPath}}' ./...)"; then
+    echo "::error::go list failed in $module, so its fuzz targets cannot be found"
+    exit 1
+  fi
   while IFS=$'\t' read -r dir importpath; do
-    if [ -n "$FILTER" ] && [[ "$importpath" != *"$FILTER"* ]]; then
+    if [ -z "$dir" ] || { [ -n "$FILTER" ] && [[ "$importpath" != *"$FILTER"* ]]; }; then
       continue
     fi
     for target in $(grep -ho '^func Fuzz[A-Za-z0-9_]*' "$dir"/*_test.go 2>/dev/null | sed 's/^func //' | sort -u || true); do
       targets+=("$module"$'\t'"$importpath"$'\t'"$target")
     done
-  done < <(cd "$module" && GOWORK=off go list -f '{{.Dir}}	{{.ImportPath}}' ./...)
+  done <<< "$packages"
 done
 
 if [ "${#targets[@]}" -eq 0 ]; then
+  if [ -z "$FILTER" ]; then
+    echo "::error::found no fuzz targets in ${MODULES[*]}"
+    exit 1
+  fi
   echo "no fuzz targets match '$FILTER'"
   exit 0
 fi

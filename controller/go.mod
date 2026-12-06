@@ -1,12 +1,13 @@
 // Separate module: controller-runtime and client-go pull in a large dependency
-// tree that the agent binary must not carry.
+// tree that the agent binary must not carry. It reads rules with the agent's own
+// parser through the replace below, so it never renders an entry the agent refuses.
 module github.com/g0lab/g0efilter/controller
 
 go 1.27.0
 
 require (
 	github.com/evanphx/json-patch/v5 v5.9.11
-	golang.org/x/net v0.63.0
+	github.com/g0lab/g0efilter/agent v0.0.0
 	k8s.io/api v0.37.3
 	k8s.io/apimachinery v0.37.3
 	k8s.io/client-go v0.37.3
@@ -61,7 +62,9 @@ require (
 	go.uber.org/zap v1.27.1 // indirect
 	go.yaml.in/yaml/v2 v2.4.4 // indirect
 	go.yaml.in/yaml/v3 v3.0.5 // indirect
+	go.yaml.in/yaml/v4 v4.0.0 // indirect
 	golang.org/x/mod v0.42.0 // indirect
+	golang.org/x/net v0.63.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
@@ -90,3 +93,5 @@ tool (
 	sigs.k8s.io/controller-runtime/tools/setup-envtest
 	sigs.k8s.io/controller-tools/cmd/controller-gen
 )
+
+replace github.com/g0lab/g0efilter/agent => ../agent

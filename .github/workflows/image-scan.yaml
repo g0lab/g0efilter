@@ -2,9 +2,11 @@
 name: Image Scan
 run-name: Scan the latest release's images
 
-# Scans the latest release's images daily and after each release with Grype and Trivy,
-# each image's signed OpenVEX document applied, and commits badges and a report to the
-# image-scans branch (.github/scripts/image-scan.sh). A pull request that changes the
+# Scans the latest release's images, on every platform it publishes, daily and after each
+# release with Grype and Trivy, each image's signed OpenVEX document applied, and commits
+# badges and a report to the image-scans branch (.github/scripts/image-scan.sh). A scan
+# that gave no result shows as incomplete, and a release that did not verify as
+# unverified, so a badge never keeps an earlier count. A pull request that changes the
 # scan runs it without publishing.
 on:
   schedule:
@@ -44,6 +46,7 @@ jobs:
       - name: Filter egress
         uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
         with:
+          image: 'docker.io/g0lab/g0efilter:v0.11.0@sha256:60296c903d3fbf9d9fadac5200541932af9060c0cbfabd54596b8e84a99e373e'
           egress-policy: block
           allowed-domains: |
             ghcr.io
@@ -72,7 +75,7 @@ jobs:
     name: Scan with ${{ matrix.scanner }}
     needs: release
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read  # Check out the scripts.
     strategy:
@@ -93,6 +96,7 @@ jobs:
       - name: Filter egress
         uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
         with:
+          image: 'docker.io/g0lab/g0efilter:v0.11.0@sha256:60296c903d3fbf9d9fadac5200541932af9060c0cbfabd54596b8e84a99e373e'
           egress-policy: block
           allowed-domains: ${{ matrix.allowed-domains }}
 
@@ -120,7 +124,8 @@ jobs:
   publish:
     name: Publish the results
     needs: [release, scan]
-    if: ${{ !cancelled() && needs.release.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    # Also when the release failed to verify, to mark the badges unverified.
+    if: ${{ !cancelled() && needs.release.result != 'skipped' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -129,6 +134,7 @@ jobs:
       - name: Filter egress
         uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
         with:
+          image: 'docker.io/g0lab/g0efilter:v0.11.0@sha256:60296c903d3fbf9d9fadac5200541932af9060c0cbfabd54596b8e84a99e373e'
           egress-policy: block
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -136,14 +142,22 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: ${{ needs.release.result == 'success' }}
         with:
           path: ${{ runner.temp }}/scan
           merge-multiple: true
 
       - name: Publish the badges and report
+        if: ${{ needs.release.result == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/image-scan.sh publish "$RUNNER_TEMP/scan"
+
+      - name: Mark the badges unverified
+        if: ${{ needs.release.result == 'failure' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/image-scan.sh unverified
 
   # Runs after publishing, so a critical finding fails the run without holding back the
   # results. GitHub emails whoever started the run: on the schedule, the cron's last editor.
@@ -159,6 +173,7 @@ jobs:
       - name: Filter egress
         uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
         with:
+          image: 'docker.io/g0lab/g0efilter:v0.11.0@sha256:60296c903d3fbf9d9fadac5200541932af9060c0cbfabd54596b8e84a99e373e'
           egress-policy: block
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

@@ -2,12 +2,10 @@ package webhook
 
 import (
 	"context"
-	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"strconv"
 
+	"github.com/g0lab/g0efilter/agent/policy"
 	"github.com/g0lab/g0efilter/controller/api/v1alpha1"
 	"github.com/g0lab/g0efilter/controller/internal/render"
 	corev1 "k8s.io/api/core/v1"
@@ -18,9 +16,6 @@ import (
 )
 
 const clusterPolicyKind = "ClusterEgressPolicy"
-
-// ErrInvalidUpstream means a DNS upstream is not a usable `host:port`.
-var ErrInvalidUpstream = errors.New("invalid DNS upstream")
 
 // Validator rejects bad edits before they replace a working spec, reading uncached to see commits.
 type Validator struct {
@@ -54,6 +49,11 @@ func (v *Validator) Handle(ctx context.Context, req admission.Request) admission
 		}
 
 		err = validateCandidate(candidate, labels, clusters.Items)
+		if err == nil && req.Kind.Kind != clusterPolicyKind {
+			// Only the policy's own edit: a baseline edit cannot change its enforcement.
+			err = CheckMandatoryEnforcement(labels, candidate.Spec.Sidecar)
+		}
+
 		if err != nil {
 			return admission.Denied(fmt.Sprintf("policy %s/%s: %s", candidate.Namespace, candidate.Name, err))
 		}
@@ -150,21 +150,10 @@ func validateCandidate(
 		return fmt.Errorf("render rules: %w", err)
 	}
 
-	return ValidateUpstreams(candidate.Spec.Sidecar.DNS.Upstreams)
-}
-
-// ValidateUpstreams checks each resolver is a usable `host:port`.
-func ValidateUpstreams(upstreams []string) error {
-	for _, upstream := range upstreams {
-		host, port, err := net.SplitHostPort(upstream)
-		if err != nil || host == "" {
-			return fmt.Errorf("%w: %q must be host:port", ErrInvalidUpstream, upstream)
-		}
-
-		number, convErr := strconv.Atoi(port)
-		if convErr != nil || number < 1 || number > 65535 {
-			return fmt.Errorf("%w: %q must be host:port", ErrInvalidUpstream, upstream)
-		}
+	// The agent's own check, so admission refuses exactly the upstreams the sidecar would.
+	err = policy.ValidateDNSUpstreams(candidate.Spec.Sidecar.DNS.Upstreams)
+	if err != nil {
+		return fmt.Errorf("sidecar: %w", err)
 	}
 
 	return nil

@@ -11,9 +11,12 @@ import (
 func TestPhase11Resources(t *testing.T) {
 	t.Parallel()
 
+	// The sidecar ships with this limit; a build over it passes here but is killed in a pod.
+	shipped := int(harness.MiB(harness.PackagedMemoryLimit(t)))
+
 	var (
-		maxMemoryMiB = int64(harness.EnvInt("E2E_MAX_MEMORY_MIB", 256))
-		maxGrowthMiB = int64(harness.EnvInt("E2E_MAX_MEMORY_GROWTH_MIB", 64))
+		maxMemoryMiB = int64(harness.EnvInt("E2E_MAX_MEMORY_MIB", shipped))
+		maxGrowthMiB = int64(harness.EnvInt("E2E_MAX_MEMORY_GROWTH_MIB", shipped/2))
 	)
 
 	mode := harness.ModeFromEnv(t)
@@ -58,7 +61,7 @@ func TestPhase12Load(t *testing.T) {
 		allowedTotal   = harness.EnvInt("LOAD_ALLOWED", 25)
 		requestTimeout = time.Duration(harness.EnvInt("LOAD_MAX_TIME", 8)) * time.Second
 		maxLatency     = time.Duration(harness.EnvInt("LOAD_MAX_LATENCY_MS", 2000)) * time.Millisecond
-		maxMemoryMi    = int64(harness.EnvInt("E2E_LOAD_MAX_MEMORY_MIB", 384))
+		maxMemoryMi    = int64(harness.EnvInt("E2E_LOAD_MAX_MEMORY_MIB", int(harness.MiB(harness.PackagedMemoryLimit(t)))))
 		allowedMin     = harness.EnvInt("LOAD_MIN_ALLOWED_PERCENT", 100)
 		blockedURL     = harness.Env("LOAD_BLOCKED_URL", "https://denied.g0lab.com")
 		blockedHTTPURL = harness.Env("LOAD_BLOCKED_URL_HTTP", "http://denied.g0lab.com")

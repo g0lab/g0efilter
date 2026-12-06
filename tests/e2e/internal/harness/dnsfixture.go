@@ -62,6 +62,90 @@ func (f *DNSFixture) ServeInAgent(t *testing.T, s *Stack, port string) {
 	f.start(t, s, true, ":"+port)
 }
 
+// ServeHTTPInAgent runs a second fixture in the agent's network namespace, serving
+// HTTP on httpPort, a listener no rule of the agent's guards.
+func (f *DNSFixture) ServeHTTPInAgent(t *testing.T, s *Stack, dnsPort, httpPort string) {
+	t.Helper()
+
+	f.start(t, s, true, ":"+dnsPort, ":"+httpPort)
+}
+
+// Dial reports whether a TCP connection to addr opens from the fixture's own network
+// namespace, another host on the stack's network.
+func (f *DNSFixture) Dial(t *testing.T, addr string) (bool, string) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
+	defer cancel()
+
+	res := Exec(ctx, f.container, dnsFixtureDir+"/dnsfixture", "dial", addr)
+	if res.Err != nil {
+		t.Fatalf("exec %v: %v (output: %s)", res.Command, res.Err, res.Output)
+	}
+
+	return res.ExitCode == 0, res.Output
+}
+
+// testerFixture copies the fixture's binary into the workload, for checks that must
+// run as the workload's own traffic, and returns its path there.
+func (s *Stack) testerFixture(t *testing.T) string {
+	t.Helper()
+
+	const inTester = "/tmp/dnsfixture"
+
+	binary := filepath.Join(t.TempDir(), "dnsfixture")
+	buildDNSFixture(t, binary)
+
+	ctx, cancel := context.WithTimeout(context.Background(), execTimeout)
+	defer cancel()
+
+	err := s.Tester.CopyFileToContainer(ctx, binary, inTester, 0o755)
+	if err != nil {
+		t.Fatalf("copy the DNS fixture into the tester: %v", err)
+	}
+
+	return inTester
+}
+
+// PipelinedResponses sends one GET per host on a single connection to addr from the
+// workload, and returns the status of each response that came back.
+func (s *Stack) PipelinedResponses(t *testing.T, addr string, hosts ...string) ([]string, string) {
+	t.Helper()
+
+	res := s.ExecTester(t, append([]string{s.testerFixture(t), "pipeline", addr}, hosts...)...)
+	if res.ExitCode != 0 {
+		t.Fatalf("pipelined requests to %s: exit %d: %s", addr, res.ExitCode, res.Output)
+	}
+
+	var statuses []string
+
+	for line := range strings.SplitSeq(res.Output, "\n") {
+		if status, ok := strings.CutPrefix(strings.TrimSpace(line), "response "); ok {
+			statuses = append(statuses, status)
+		}
+	}
+
+	return statuses, res.Output
+}
+
+// TCPDNSAnswers asks server for qname's A records over TCP from the workload, and
+// returns the addresses answered; ok is false when no reply came back.
+func (s *Stack) TCPDNSAnswers(t *testing.T, server, qname string) (bool, []string, string) {
+	t.Helper()
+
+	res := s.ExecTester(t, s.testerFixture(t), "query-tcp", server, qname)
+
+	var addrs []string
+
+	for line := range strings.SplitSeq(res.Output, "\n") {
+		if addr, ok := strings.CutPrefix(strings.TrimSpace(line), "A "); ok {
+			addrs = append(addrs, addr)
+		}
+	}
+
+	return res.ExitCode == 0, addrs, res.Output
+}
+
 // Upstream is the fixture's DNS address, for a policy's runtime dnsUpstreams.
 func (f *DNSFixture) Upstream() string {
 	return net.JoinHostPort(f.IP, dnsFixturePort)

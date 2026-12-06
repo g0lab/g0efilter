@@ -4,7 +4,7 @@ g0efilter is a Go egress-filtering sidecar with Kubernetes packaging, a controll
 
 ## Repository
 
-* `agent/` and `controller/` are separate Go modules joined by the committed root `go.work`. The split keeps `controller-runtime` out of the agent's production dependency tree.
+* `agent/` and `controller/` are separate Go modules joined by the committed root `go.work`. The split keeps `controller-runtime` out of the agent's production dependency tree. The controller reads rules and DNS upstreams with `agent/policy` through a local `replace`, so it never renders an entry the agent refuses; never give it a validator of its own for what the agent already checks.
 * `grants/` is the grant approval service, relay and MCP server (`g0efilter-grants`), a separate module for its OIDC and JOSE dependencies. It imports the agent's grant rules through a local `replace`, so both always agree on what a grant may name; `grants/api/` specifies its HTTP APIs, and tests check every documented operation is served.
 * Releases publish one agent image holding both `/app/g0efilter` and `/app/g0efilter-grants`. Never give the grants binary a file capability: the approver and relay run it with none, and E2E phase 15 checks it starts that way.
 * `deploy/` contains the Kustomize, Helm, and Helm post-renderer implementations. They must inject the same sidecar configuration. `deploy/mandatory` is the opt-in admission policy for mandatory filtering; the controller chart renders the same objects, and `tests/manifests/mandatory_test.go` checks they match.

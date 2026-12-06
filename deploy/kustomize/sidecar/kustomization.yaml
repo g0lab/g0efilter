@@ -83,7 +83,7 @@ patches:
                     cpu: 25m
                     memory: 32Mi
                   limits:
-                    memory: 64Mi
+                    memory: 128Mi
             volumes:
               - name: g0efilter-policy
                 configMap:
@@ -155,7 +155,7 @@ patches:
                         cpu: 25m
                         memory: 32Mi
                       limits:
-                        memory: 64Mi
+                        memory: 128Mi
                 volumes:
                   - name: g0efilter-policy
                     configMap:

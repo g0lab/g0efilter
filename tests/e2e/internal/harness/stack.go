@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -210,6 +211,8 @@ func (c StackConfig) composeEnv() map[string]string {
 		"E2E_AGENT_DNS":      c.AgentDNS,
 		"G0EFILTER_IMAGE":    c.AgentImage,
 		"E2E_TESTER_IMAGE":   c.TesterImage,
+		// Docker reads a limit of 0 as none.
+		"E2E_AGENT_MEMORY_LIMIT": cmp.Or(c.AgentMemoryLimit, "0"),
 	}
 }
 

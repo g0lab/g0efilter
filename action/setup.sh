@@ -150,15 +150,20 @@ json_array() {
 
 # The post step reports the exact allowlist that was loaded; it reads this rather
 # than re-parsing the YAML, so baseline and workflow entries stay distinguishable.
-{
-  printf '{"mode":"%s",' "$(json_escape "$MODE")"
-  printf '"policy":"%s",' "$(json_escape "$POLICY")"
-  printf '"image":"%s",' "$(json_escape "$IMAGE")"
-  printf '"baseDomains":%s,' "$(json_array "${BASE_DOMAINS[@]}")"
-  printf '"inputDomains":%s,' "$(json_array "${INPUT_DOMAINS[@]}")"
-  printf '"baseIPs":%s,' "$(json_array "${BASE_IPS[@]}")"
-  printf '"inputIPs":%s}\n' "$(json_array "${INPUT_IPS[@]}")"
-} > "$MANIFEST_FILE"
+# write_manifest DIGEST: rewritten once the container starts, to name what ran.
+write_manifest() {
+  {
+    printf '{"mode":"%s",' "$(json_escape "$MODE")"
+    printf '"policy":"%s",' "$(json_escape "$POLICY")"
+    printf '"image":"%s",' "$(json_escape "$IMAGE")"
+    printf '"digest":"%s",' "$(json_escape "$1")"
+    printf '"baseDomains":%s,' "$(json_array "${BASE_DOMAINS[@]}")"
+    printf '"inputDomains":%s,' "$(json_array "${INPUT_DOMAINS[@]}")"
+    printf '"baseIPs":%s,' "$(json_array "${BASE_IPS[@]}")"
+    printf '"inputIPs":%s}\n' "$(json_array "${INPUT_IPS[@]}")"
+  } > "$MANIFEST_FILE"
+}
+write_manifest ""
 
 echo "::group::g0efilter allowlist (${#BASE_DOMAINS[@]}+${#INPUT_DOMAINS[@]} domains, ${#BASE_IPS[@]}+${#INPUT_IPS[@]} IPs)"
 echo "Domains from this workflow (${#INPUT_DOMAINS[@]}):"
@@ -248,12 +253,67 @@ if [ "$DEFAULT_IMAGE" = true ] && ! docker image inspect "$IMAGE" > /dev/null 2>
   fi
 fi
 
+# follows_latest REF: true when REF names :latest, said or implied, and no digest.
+follows_latest() {
+  local name="${1##*/}"
+  [[ "$1" != *@sha256:* ]] && [[ "$name" != *:* || "${name##*:}" == latest ]]
+}
+
+if follows_latest "$IMAGE"; then
+  echo "::warning::$IMAGE follows :latest, which moves to each new release, so this job may run a different filter from one run to the next; pin a digest (docker.io/g0lab/g0efilter:vX.Y.Z@sha256:...) for reproducible runs"
+fi
+
 docker run "${DOCKER_ARGS[@]}" "$IMAGE"
 
-# A floating tag or a commit pin does not say which release is filtering, so name the
-# version the agent reports and the digest its image came from.
-report_running() {
-  local reported digest
+# repository REF: REF without its tag, digest or the registry and namespace Docker implies.
+repository() {
+  local ref="${1%@*}" name
+  name="${ref##*/}"
+  [[ "$name" == *:* ]] && ref="${ref%:*}"
+  ref="${ref#docker.io/}"
+  ref="${ref#index.docker.io/}"
+  printf '%s' "${ref#library/}"
+}
+
+# started_digest: what the container runs, by content, since a tag can move and the
+# fallback above can change IMAGE. A repo digest of IMAGE's repository, else any,
+# else the image ID of a local build.
+started_digest() {
+  local id digests digest
+  id="$(docker inspect --format '{{.Image}}' g0efilter 2> /dev/null)" || id=""
+  digests="$(docker image inspect --format '{{join .RepoDigests " "}}' "${id:-$IMAGE}" 2> /dev/null)" || digests=""
+  for digest in $digests; do
+    if [ "$(repository "$digest")" = "$(repository "$IMAGE")" ]; then
+      printf '%s' "$digest"
+      return
+    fi
+  done
+  digest="${digests%% *}"
+  printf '%s' "${digest:-$id}"
+}
+
+DIGEST="$(started_digest)"
+write_manifest "$DIGEST"
+
+# The agent's healthcheck passes only once the policy is applied and every proxy
+# listens, at any log level. An image declaring none (before v0.7.0) logs a marker.
+HEALTHCHECK=false
+if docker inspect --format '{{json .Config.Healthcheck}}' g0efilter 2> /dev/null | grep '"healthcheck"' > /dev/null; then
+  HEALTHCHECK=true
+fi
+
+ready() {
+  if [ "$HEALTHCHECK" = true ]; then
+    docker exec g0efilter /app/g0efilter healthcheck > /dev/null 2>&1
+  else
+    # grep reads every line, never -q: under pipefail an early exit fails the pipeline.
+    docker logs g0efilter 2>&1 | grep -E "startup\.ready|policy\.applied" > /dev/null
+  fi
+}
+
+# Best effort: the startup line is logged at INFO, so a quieter agent is asked instead.
+running_version() {
+  local reported=""
   reported="$(docker logs g0efilter 2>&1 | awk '/ startup\.info / && !seen {
     seen = 1
     for (i = 1; i <= NF; i++) {
@@ -269,16 +329,18 @@ report_running() {
     printf "%s", version
     if (commit != "") printf " (commit %s)", commit
   }')" || reported=""
-  digest="$(docker image inspect --format '{{join .RepoDigests ", "}}' "$IMAGE" 2> /dev/null)" || digest=""
-  echo "Running g0efilter ${reported:-(version not reported)} from $IMAGE${digest:+, $digest}"
+  if [ -z "$reported" ] && [ "$HEALTHCHECK" = true ]; then
+    reported="$(docker exec g0efilter /app/g0efilter --version 2> /dev/null |
+      awk 'NR == 1 && $2 != "" { printf "%s", $2; if ($3 != "") printf " (commit %s)", $3 }')" || reported=""
+  fi
+  printf '%s' "$reported"
 }
 
 echo "Waiting for the filter to become ready..."
 for _ in $(seq 1 60); do
-  # startup.ready covers all released versions; policy.applied is the reload marker.
-  # grep reads every line, never -q: under pipefail an early exit fails the pipeline.
-  if docker logs g0efilter 2>&1 | grep -E "startup\.ready|policy\.applied" > /dev/null; then
-    report_running
+  if ready; then
+    version="$(running_version)" || version=""
+    echo "Running g0efilter ${version:-(version not reported)} from $IMAGE${DIGEST:+ ($DIGEST)}"
     echo "g0efilter is active - egress is now filtered ($POLICY mode)"
     apply_lockdown
     exit 0

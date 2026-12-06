@@ -16,7 +16,7 @@ func revisionOf(t *testing.T, spec v1alpha1.SidecarSpec) string {
 func revisionFor(t *testing.T, spec v1alpha1.SidecarSpec, defaults g0webhook.Defaults, configMap string) string {
 	t.Helper()
 
-	revision, err := g0webhook.StartupRevision(spec, defaults, configMap)
+	revision, err := g0webhook.StartupRevision(spec, defaults, configMap, false)
 	if err != nil {
 		t.Fatalf("StartupRevision() = %v", err)
 	}
@@ -71,6 +71,28 @@ func TestStartupSettingsChangeTheStartupRevision(t *testing.T) {
 				t.Errorf("changing %s left the startup revision at %s", name, base)
 			}
 		})
+	}
+}
+
+// A pod started before its namespace required filtering has no floor, so it must read
+// as out of date there rather than as current.
+func TestTheEnforcementFloorChangesTheStartupRevision(t *testing.T) {
+	t.Parallel()
+
+	defaults := g0webhook.Defaults{Image: testImage}
+
+	plain, err := g0webhook.StartupRevision(v1alpha1.SidecarSpec{}, defaults, "g0efilter-web", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mandatory, err := g0webhook.StartupRevision(v1alpha1.SidecarSpec{}, defaults, "g0efilter-web", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if plain == mandatory {
+		t.Errorf("the floor left the startup revision at %s", plain)
 	}
 }
 

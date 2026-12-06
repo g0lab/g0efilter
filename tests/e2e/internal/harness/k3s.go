@@ -17,9 +17,10 @@ import (
 	"github.com/testcontainers/testcontainers-go/modules/k3s"
 )
 
-const (
-	k3sImage = "docker.io/rancher/k3s:latest"
+// renovate: datasource=docker
+const k3sImage = "rancher/k3s:v1.37.3-k3s1@sha256:80bfd663457d6bab8f12c97a6023bd681ceca2a3e9de8279e995665a33a2b956"
 
+const (
 	controllerImage = "g0efilter-controller:e2e"
 
 	podsResource = "pods"

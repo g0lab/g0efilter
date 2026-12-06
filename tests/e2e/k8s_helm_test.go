@@ -29,6 +29,7 @@ metadata:
 	chart = cluster.HelmDependencyUpdate(t, chart)
 
 	cluster.HelmInstall(t, helmNamespace, "demo", chart,
+		"--set", "image="+harness.TesterImage,
 		"--set", "g0efilter.image.repository=g0efilter",
 		"--set", "g0efilter.image.tag=e2e",
 		"--set", "g0efilter.metrics.enabled=true",

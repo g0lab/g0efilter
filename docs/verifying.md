@@ -90,28 +90,39 @@ govulncheck at release time. It marks each known vulnerability in the image's Go
 dependencies `affected` or `not_affected`, with the reason, so scanners can
 suppress the ones that do not apply. The g0efilter image's document covers both
 its binaries, `g0efilter` and `g0efilter-grants`: a vulnerability either can
-reach is `affected`. Take it from the signed attestation:
+reach is `affected`. It is attached to the GitHub release as
+`g0efilter.openvex.json` and `g0efilter-controller.openvex.json`; check it is one
+the release's workflow signed for the image, from the release's own tag, before
+using it (a rerun of the release may have signed more than one):
 
 ```sh
+TAG="${IMAGE##*:}"
+gh release download "$TAG" --repo g0lab/g0efilter --pattern g0efilter.openvex.json
 gh attestation verify "oci://$IMAGE" \
   --repo g0lab/g0efilter \
+  --source-ref "refs/tags/$TAG" \
   --signer-workflow g0lab/g0efilter/.github/workflows/release-build.yaml \
   --predicate-type https://openvex.dev/ns/v0.2.0 \
-  --format json | jq '.[0].verificationResult.statement.predicate' > g0efilter.openvex.json
+  --format json |
+  jq -e --slurpfile vex g0efilter.openvex.json 'any(.[].verificationResult.statement.predicate; . == $vex[0])'
 
 trivy image --vex g0efilter.openvex.json "$IMAGE"
 grype "$IMAGE" --vex g0efilter.openvex.json
 ```
 
-The same file is also attached to the GitHub release as `g0efilter.openvex.json`
-and `g0efilter-controller.openvex.json`. It describes the vulnerabilities known
-when the release was built. Vulnerabilities published later are caught by the
-weekly scan and fixed in a new release.
+It describes the vulnerabilities known when the release was built.
+Vulnerabilities published later are caught by the daily scan and fixed in a new
+release.
 
 Every day and after each release, the Image Scan workflow runs the same scans on
-the latest release's `linux/amd64` images, with Grype and Trivy pinned by digest,
-and publishes the results to the
+the latest release's `linux/amd64` and `linux/arm64` images, with Grype and Trivy
+pinned by digest, and publishes the results to the
 [`image-scans` branch](https://github.com/g0lab/g0efilter/tree/image-scans). The
 README's vulnerability badges read from there, and count each vulnerability once,
-at the higher severity of the two scanners. A finding published after the release
-shows until a new release ships its fix or a VEX statement for it.
+at the highest severity any scanner gives it on either platform. A finding
+published after the release shows until a new release ships its fix or a VEX
+statement for it. A badge reads `incomplete` when a scan did not finish or gave
+output that is not that scanner's result for that image and platform, and
+`unverified` when the release's VEX documents could not be verified, so no image
+was scanned. Each badge ends with the day it was scanned, so one the daily run has
+stopped updating shows its age.

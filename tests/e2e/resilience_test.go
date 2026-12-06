@@ -8,7 +8,10 @@ import (
 	"github.com/g0lab/g0efilter/tests/e2e/internal/harness"
 )
 
-const reloadChurnRounds = 4
+const (
+	reloadChurnRounds = 4
+	refusalTimeout    = 45 * time.Second
+)
 
 func churnPolicy(round int) string {
 	return `---
@@ -31,6 +34,7 @@ func TestPhase21Resilience(t *testing.T) {
 
 	sendHostileInput(t, s)
 	churnPolicyReloads(t, s)
+	refusePolicies(t, s)
 
 	s.AssertAllowed(t, "https://probe.g0lab.com")
 	s.AssertBlocked(t, "https://denied.g0lab.com")
@@ -92,6 +96,43 @@ func churnPolicyReloads(t *testing.T, s *harness.Stack) {
 	}
 
 	s.ResetPolicy(t)
+}
+
+// refusePolicies writes policies the agent must refuse whole: one that does not
+// parse, and one where a bad entry sits beside an allowed one it must not apply.
+func refusePolicies(t *testing.T, s *harness.Stack) {
+	t.Helper()
+
+	refused := []string{
+		"allowlist: [\n",
+		"---\nallowlist:\n  domains:\n    - 'probe.g0lab.com'\n    - 'denied.g0lab.com'\n    - 'exa mple.com'\n",
+	}
+
+	for _, policy := range refused {
+		mark := s.AgentLogMark(t)
+
+		s.WritePolicy(t, policy)
+		s.WaitForAgentEvent(t, mark, harness.EventMatcher{Event: "policy.reload_failed"}, refusalTimeout)
+
+		s.AssertBlocked(t, "https://denied.g0lab.com")
+		s.AssertAllowed(t, "https://probe.g0lab.com")
+	}
+
+	failures, _ := harness.MetricValue(s.Metrics(t), "g0efilter_policy_reloads_total",
+		map[string]string{"result": "failure"})
+	if failures < float64(len(refused)) {
+		t.Errorf("g0efilter_policy_reloads_total{result=\"failure\"} = %v after %d refused policies",
+			failures, len(refused))
+	}
+
+	// The agent never applied a refused policy, so the baseline still in force would
+	// not reload; a policy it has not applied yet shows it recovers.
+	s.WritePolicyAndWait(t, harness.BaselinePolicy+"# recovered\n")
+
+	if applied, _ := harness.MetricValue(s.Metrics(t), "g0efilter_policy_reloads_total",
+		map[string]string{"result": "success"}); applied < 1 {
+		t.Errorf("g0efilter_policy_reloads_total{result=\"success\"} = %v after a policy applied", applied)
+	}
 }
 
 func assertProcessSurvived(t *testing.T, s *harness.Stack, mark harness.LogMark) {

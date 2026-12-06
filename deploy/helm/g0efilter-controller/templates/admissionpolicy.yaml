@@ -88,20 +88,23 @@ spec:
         s.?securityContext.?capabilities.?add.orValue([]).all(a, a == 'NET_ADMIN') &&
         s.?env.orValue([]).exists(e, e.name == 'ENFORCE') &&
         s.?env.orValue([]).all(e, e.name != 'ENFORCE' || e.?value.orValue('') == 'block') &&
+        s.?env.orValue([]).exists(e, e.name == 'ENFORCE_FLOOR') &&
+        s.?env.orValue([]).all(e, e.name != 'ENFORCE_FLOOR' || e.?value.orValue('') == 'block') &&
         object.spec.?volumes.orValue([]).exists(v, v.name == 'g0efilter-policy' &&
         v.?configMap.?name.orValue('').startsWith('g0efilter-')))
       reason: Forbidden
       message: >-
         g0efilter: the namespace requires filtering, so the sidecar must block (not
-        audit), add only NET_ADMIN and mount the controller's policy ConfigMap
+        audit), carry ENFORCE_FLOOR=block so no policy can switch it to audit, add only
+        NET_ADMIN and mount the controller's policy ConfigMap
     - expression: >-
         !variables.creating || variables.workloads.all(c,
         !c.?securityContext.?privileged.orValue(false) &&
         c.?securityContext.?capabilities.?add.orValue([]).all(a,
         variables.allowedCapabilities.exists(k, a.upperAscii() in [k, 'CAP_' + k])) &&
-        (c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d.upperAscii() in ['ALL', 'CAP_ALL']) ||
+        (c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d.upperAscii() == 'ALL') ||
         variables.dropped.all(n, c.?securityContext.?capabilities.?drop.orValue([]).exists(d,
-        d.upperAscii() in [n, 'CAP_' + n]))))
+        d.upperAscii() == n))))
       reason: Forbidden
       message: >-
         g0efilter: the namespace requires filtering, so every other container must
@@ -113,9 +116,9 @@ spec:
         !c.?securityContext.?privileged.orValue(false) &&
         c.?securityContext.?capabilities.?add.orValue([]).all(a,
         variables.allowedCapabilities.exists(k, a.upperAscii() in [k, 'CAP_' + k])) &&
-        (c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d.upperAscii() in ['ALL', 'CAP_ALL']) ||
+        (c.?securityContext.?capabilities.?drop.orValue([]).exists(d, d.upperAscii() == 'ALL') ||
         variables.dropped.all(n, c.?securityContext.?capabilities.?drop.orValue([]).exists(d,
-        d.upperAscii() in [n, 'CAP_' + n]))))
+        d.upperAscii() == n))))
       reason: Forbidden
       message: >-
         g0efilter: the namespace requires filtering, so a debug container must not

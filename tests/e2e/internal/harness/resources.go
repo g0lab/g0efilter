@@ -41,6 +41,21 @@ func (s *Stack) AgentHealth(t *testing.T) (bool, int) {
 	return info.State.Running, info.RestartCount
 }
 
+// AgentOOMKilled reports whether the kernel killed the agent for exceeding its memory limit.
+func (s *Stack) AgentOOMKilled(t *testing.T) bool {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	info, err := s.Agent.Inspect(ctx)
+	if err != nil {
+		t.Fatalf("inspect agent: %v", err)
+	}
+
+	return info.State.OOMKilled
+}
+
 // AgentContainerState reports the image the agent container runs and Docker's
 // verdict from that image's HEALTHCHECK, empty when the image declares none.
 func (s *Stack) AgentContainerState(t *testing.T) (string, string) {

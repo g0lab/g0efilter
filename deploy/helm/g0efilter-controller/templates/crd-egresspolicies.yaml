@@ -266,9 +266,10 @@ spec:
                       ExtraEnv sets sidecar environment variables this API does not model yet.
 
                       It cannot set anything the injector already derives from this spec, and it
-                      cannot set the inline allow/deny lists, DEFAULT_ACTION or LEARNING_MODE: each of
-                      those makes the sidecar stop enforcing the policy the controller rendered, so a
-                      pod would silently pass traffic this EgressPolicy does not allow.
+                      cannot set the inline allow/deny lists, DEFAULT_ACTION, LEARNING_MODE or
+                      ENFORCE_FLOOR: each of those makes the sidecar stop enforcing the policy the
+                      controller rendered, so a pod would silently pass traffic this EgressPolicy
+                      does not allow.
                     items:
                       description: EnvVar represents an environment variable present
                         in a Container.
@@ -433,9 +434,9 @@ spec:
                     x-kubernetes-list-type: map
                     x-kubernetes-validations:
                     - message: 'extraEnv must not set ALLOWLIST_*, DENYLIST_*, DEFAULT_ACTION,
-                        LEARNING_MODE, POLICY_PATH or POLICY_CONFIGMAP: they would
-                        stop the sidecar enforcing this policy'
-                      rule: self.all(e, !(e.name in ['ALLOWLIST_IPS','ALLOWLIST_DOMAINS','DENYLIST_IPS','DENYLIST_DOMAINS','DEFAULT_ACTION','LEARNING_MODE','POLICY_PATH','POLICY_CONFIGMAP']))
+                        LEARNING_MODE, ENFORCE_FLOOR, POLICY_PATH or POLICY_CONFIGMAP:
+                        they would stop the sidecar enforcing this policy'
+                      rule: self.all(e, !(e.name in ['ALLOWLIST_IPS','ALLOWLIST_DOMAINS','DENYLIST_IPS','DENYLIST_DOMAINS','DEFAULT_ACTION','LEARNING_MODE','ENFORCE_FLOOR','POLICY_PATH','POLICY_CONFIGMAP']))
                     - message: extraEnv must not set a variable this spec already
                         controls; use the matching field instead
                       rule: self.all(e, !(e.name in ['FILTER_MODE','ENFORCE','LOG_LEVEL','TENANT_ID','KUBE_EVENTS','KUBE_EVENTS_MAX','METRICS_ADDR','OTEL_EXPORTER_OTLP_ENDPOINT','OTEL_EXPORTER_OTLP_HEADERS','OTEL_EXPORTER_OTLP_LOGS_ENDPOINT','OTEL_EXPORTER_OTLP_LOGS_HEADERS','NOTIFICATION_URLS','NOTIFICATION_BACKOFF_SECONDS','NOTIFICATION_IGNORE_DOMAINS','DNS_UPSTREAMS','DNS_HARDENING','DNS_RATE_QPS','DNS_RATE_BURST','HTTP_PORT','HTTPS_PORT','DNS_PORT','MAX_CONNECTIONS','CONN_MAX_LIFETIME_MS','NFLOG_BUFSIZE','NFLOG_QTHRESH','POD_NAME','POD_NAMESPACE','POD_UID']))

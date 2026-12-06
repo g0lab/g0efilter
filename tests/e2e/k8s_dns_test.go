@@ -70,7 +70,7 @@ spec:
     spec:
       containers:
         - name: app
-          image: docker.io/alpine/curl:latest
+          image: `+harness.TesterImage+`
           command: ['sh', '-c', 'sleep infinity']
 `, dnsStrictNamespace))
 

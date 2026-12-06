@@ -1,5 +1,6 @@
 # Build the Kubernetes controller. It is a separate Go module, so the build runs
-# from the controller directory.
+# from the controller directory; it reads rules with the agent's parser through a
+# local replace, so the agent module comes too.
 FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 
 ARG VERSION=dev
@@ -8,15 +9,16 @@ ARG DATE=unknown
 
 WORKDIR /build
 
+COPY agent/go.mod agent/go.sum ./agent/
 COPY controller/go.mod controller/go.sum ./controller/
 WORKDIR /build/controller
-RUN go mod download
+RUN GOWORK=off go mod download
 
 WORKDIR /build
 COPY . .
 
 WORKDIR /build/controller
-ENV CGO_ENABLED=0 GOOS=linux
+ENV CGO_ENABLED=0 GOOS=linux GOWORK=off
 RUN go build -trimpath \
     -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
     -o /build/g0efilter-controller .

@@ -8,6 +8,7 @@ import (
 
 	"github.com/g0lab/g0efilter/controller/api/v1alpha1"
 	"github.com/g0lab/g0efilter/controller/internal/render"
+	"github.com/g0lab/g0efilter/controller/internal/webhook"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -490,5 +491,51 @@ func TestClusterPolicyChangeEnqueuesEveryPolicy(t *testing.T) {
 		if !want[request.NamespacedName] {
 			t.Errorf("unexpected request %v", request.NamespacedName)
 		}
+	}
+}
+
+// SECURITY: a namespace labeled mandatory after an audit policy was admitted must
+// still block: the running pods reload block, and the policy says why it is not Ready.
+func TestANamespaceMadeMandatoryLaterGetsBlockInPlaceOfAudit(t *testing.T) {
+	t.Parallel()
+
+	audit := egressPolicy("web", rule("apis", []string{"api.example.com"}, nil))
+	audit.Spec.Sidecar.Enforcement = "audit"
+
+	r, c := newReconciler(t, namespace(nil), audit)
+
+	reconcile(t, r, "web")
+
+	if got := getConfigMap(t, c, "g0efilter-web").Data[PolicyKey]; !strings.Contains(got, `"enforcement":"audit"`) {
+		t.Fatalf("outside a mandatory namespace audit was not rendered:\n%s", got)
+	}
+
+	var ns corev1.Namespace
+
+	err := c.Get(context.Background(), client.ObjectKey{Name: testNS}, &ns)
+	if err != nil {
+		t.Fatalf("get namespace: %v", err)
+	}
+
+	ns.Labels = map[string]string{webhook.MandatoryLabel: "true"}
+
+	err = c.Update(context.Background(), &ns)
+	if err != nil {
+		t.Fatalf("label the namespace mandatory: %v", err)
+	}
+
+	reconcile(t, r, "web")
+
+	got := getConfigMap(t, c, "g0efilter-web").Data[PolicyKey]
+	if !strings.Contains(got, `"enforcement":"block"`) || !strings.Contains(got, "api.example.com") {
+		t.Errorf("a mandatory namespace's ConfigMap does not carry the rules with block:\n%s", got)
+	}
+
+	policy := getPolicy(t, c, "web")
+	assertReadyCondition(t, policy, metav1.ConditionFalse, reasonEnforcementRefused)
+
+	if message := meta.FindStatusCondition(policy.Status.Conditions, conditionReady).Message; !strings.Contains(
+		message, webhook.ErrAuditWhereFilteringIsMandatory.Error()) {
+		t.Errorf("the condition does not say why: %s", message)
 	}
 }

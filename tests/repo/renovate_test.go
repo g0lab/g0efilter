@@ -2,6 +2,8 @@ package repo_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"io/fs"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -12,7 +14,7 @@ import (
 
 var (
 	goRequire       = regexp.MustCompile(`(?m)^\s*(?:require\s+)?([a-z0-9.-]+\.[a-z]+/\S+)\s+v\S+`)
-	renovateComment = regexp.MustCompile(`(?m)^\s*# renovate: `)
+	renovateComment = regexp.MustCompile(`(?m)^\s*(?:#|//) renovate: `)
 	ciLintVersion   = regexp.MustCompile(`(?m)^\s*GOLANGCI_LINT_VERSION:\s*'([^']+)'`)
 )
 
@@ -49,7 +51,7 @@ func readRenovateConfig(t *testing.T) renovateConfig {
 }
 
 // commentPins is what Renovate reads from name through the customManagers keyed on a
-// "# renovate:" comment, so a pin it cannot parse shows up as a missing one.
+// "# renovate:" or "// renovate:" comment, so a pin it cannot parse shows up as a missing one.
 func commentPins(t *testing.T, name string) []renovatePin {
 	t.Helper()
 
@@ -65,7 +67,7 @@ func commentPins(t *testing.T, name string) []renovatePin {
 		}
 
 		for _, s := range manager.MatchStrings {
-			if !strings.HasPrefix(s, "# renovate: ") {
+			if !strings.HasPrefix(s, "# renovate: ") && !strings.HasPrefix(s, "// renovate: ") {
 				continue
 			}
 
@@ -107,6 +109,7 @@ func TestRenovateReadsEveryPinACommentMarks(t *testing.T) {
 	workflows := workflowFiles(t)
 	names := make([]string, 0, len(workflows)+1)
 	names = append(names, "scripts/install-tools.sh")
+	names = append(names, e2eGoFiles(t)...)
 
 	for _, workflow := range workflows {
 		rel, err := filepath.Rel(filepath.Join("..", ".."), workflow)
@@ -123,6 +126,37 @@ func TestRenovateReadsEveryPinACommentMarks(t *testing.T) {
 			t.Errorf("%s has %d renovate comments but Renovate reads %d pins: %+v", name, comments, len(pins), pins)
 		}
 	}
+}
+
+// e2eGoFiles lists the E2E module's Go files, where the harness pins the images it runs.
+func e2eGoFiles(t *testing.T) []string {
+	t.Helper()
+
+	root := filepath.Join("..", "..")
+
+	var names []string
+
+	err := filepath.WalkDir(filepath.Join(root, "tests", "e2e"), func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+
+		if entry.Type().IsRegular() && strings.HasSuffix(name, ".go") {
+			rel, relErr := filepath.Rel(root, name)
+			if relErr != nil {
+				return fmt.Errorf("relative path of %s: %w", name, relErr)
+			}
+
+			names = append(names, filepath.ToSlash(rel))
+		}
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk tests/e2e: %v", err)
+	}
+
+	return names
 }
 
 // The dev container installs golangci-lint through install-tools.sh, so it must be

@@ -16,11 +16,27 @@ pass through directly. Other traffic is handled by `FILTER_MODE`.
 > connection sent straight to one of those ports from another host is dropped,
 > in audit mode too.
 
+## What each mode guarantees
+
+- Only `dns-strict` ties connections to the addresses allowed names resolved to,
+  so use it for untrusted workloads, with a resolver you control: whatever it
+  answers for an allowed name opens, special-purpose addresses aside.
+- No mode closes internal ranges on its own: an allowed name that resolves to a
+  private address opens it. Where internal ranges must stay closed whatever the
+  policy says, add a CNI network policy or an upstream firewall.
+- On Kubernetes, [mandatory filtering](kubernetes.md#mandatory-filtering)
+  ensures every pod has the sidecar. What a pod may reach still depends on the
+  mode, the resolver, and who can change its policy.
+
 ## HTTPS mode
 
 g0efilter redirects outbound traffic on ports 80 and 443 to local proxies. It
-checks the HTTP `Host` header or TLS SNI against the policy. TLS is not
-decrypted.
+checks TLS SNI, or the host each HTTP request names, against the policy: the
+`Host` header, or the request-target's host where a server routes by that (an
+absolute URI or `CONNECT`). Every request on a kept-alive connection is checked.
+Refusing one ends the connection once the requests ahead of it are answered, so
+a client that pipelined it behind allowed requests still gets their answers.
+TLS is not decrypted.
 
 Allowed connections continue to the original destination. Blocked connections
 are reset. Other destination ports are blocked unless their IP is allowed.
@@ -32,6 +48,10 @@ HTTPS mode checks the name a client presents, not the address it connects to: a
 workload can send an allowed `Host` or SNI to any address on those ports. Use
 `dns-strict` where workloads are untrusted, which allows only addresses that
 allowed names resolved to.
+
+No mode sees inside TLS. Once a connection to an allowed name is open, a request
+in it can name another site the same CDN or shared host serves (domain
+fronting). Only decrypting the traffic could stop that, and g0efilter does not.
 
 ## DNS mode
 

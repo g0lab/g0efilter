@@ -26,7 +26,7 @@ func selectedPolicy() *v1alpha1.EgressPolicy {
 func currentPod(t *testing.T, policy *v1alpha1.EgressPolicy, ready bool) *corev1.Pod {
 	t.Helper()
 
-	revision, err := webhook.StartupRevision(policy.Spec.Sidecar, webhook.Defaults{}, ConfigMapNameFor(policy.Name))
+	revision, err := webhook.StartupRevision(policy.Spec.Sidecar, webhook.Defaults{}, ConfigMapNameFor(policy.Name), false)
 	if err != nil {
 		t.Fatalf("startup revision: %v", err)
 	}

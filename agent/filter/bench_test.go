@@ -176,7 +176,7 @@ func BenchmarkPeekClientHello(b *testing.B) {
 	}
 }
 
-func BenchmarkReadHeadWithTextproto(b *testing.B) {
+func BenchmarkReadFirstRequest(b *testing.B) {
 	const req = "GET /path/to/resource HTTP/1.1\r\n" +
 		"Host: api.example.com\r\n" +
 		"User-Agent: bench/1.0\r\n" +
@@ -189,7 +189,7 @@ func BenchmarkReadHeadWithTextproto(b *testing.B) {
 	for range b.N {
 		br := bufio.NewReader(strings.NewReader(req))
 
-		_, _, err := readHeadWithTextproto(br)
+		_, _, err := readRawHTTPRequestHead(br)
 		if err != nil {
 			b.Fatal(err)
 		}

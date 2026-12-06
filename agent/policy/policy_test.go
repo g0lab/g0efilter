@@ -113,7 +113,9 @@ func getValidateDomainTests() []struct {
 		wantErr bool
 	}{
 		// Valid cases
-		{"wildcard all", "*", false},
+		{"wildcard all", "*", true},
+		{"wildcard every label", "*.*", true},
+		{"wildcard every label with a trailing dot", "*.*.*.", true},
 		{"simple domain", "example.com", false},
 		{"subdomain", "sub.example.com", false},
 		{"wildcard subdomain", "*.example.com", false},

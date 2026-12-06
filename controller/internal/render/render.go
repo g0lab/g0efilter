@@ -11,23 +11,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
-	"net/netip"
-	"regexp"
 	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/g0lab/g0efilter/agent/policy"
 	"github.com/g0lab/g0efilter/controller/api/v1alpha1"
-	"golang.org/x/net/idna"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
-)
-
-const (
-	maxDomainLength = 253
-	maxRegexLength  = 1024
 )
 
 var (
@@ -48,8 +40,6 @@ var (
 	// ErrUnsupportedConstraint means the selected filter mode cannot enforce a
 	// rule's protocol and port without widening it.
 	ErrUnsupportedConstraint = errors.New("port constraint is not supported by the filter mode")
-
-	hostnameLabel = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 )
 
 // Policy is the document the agent loads from its policy ConfigMap.
@@ -231,14 +221,14 @@ func renderRule(rule v1alpha1.EgressRule, domains, networks *orderedSet) error {
 		}
 
 		for _, domain := range peer.DomainNames {
-			err = addEntries(domains, domain, constraints, validateDomain)
+			err = addEntries(domains, domain, constraints, domainEntries())
 			if err != nil {
 				return err
 			}
 		}
 
 		for _, network := range peer.Networks {
-			err = addEntries(networks, network, constraints, validateNetwork)
+			err = addEntries(networks, network, constraints, networkEntries())
 			if err != nil {
 				return err
 			}
@@ -248,60 +238,112 @@ func renderRule(rule v1alpha1.EgressRule, domains, networks *orderedSet) error {
 	return nil
 }
 
+// portConstraint is one protocol and port; the zero value constrains nothing.
+type portConstraint struct {
+	proto string
+	port  int
+}
+
+// entryKind reads a rendered entry back with the agent's own policy parser, so the
+// controller never renders an entry the agent would refuse or read differently.
+type entryKind struct {
+	invalid  error
+	noun     string
+	check    func(string) error
+	parse    func(string) (string, portConstraint, error)
+	brackets bool
+}
+
+func domainEntries() entryKind {
+	return entryKind{
+		invalid: ErrInvalidDomain, noun: "domain", check: checkDomain, parse: parseDomainEntry, brackets: false,
+	}
+}
+
+func networkEntries() entryKind {
+	return entryKind{
+		invalid: ErrInvalidNetwork, noun: "address or CIDR", check: nil, parse: parseNetworkEntry, brackets: true,
+	}
+}
+
+func parseDomainEntry(rendered string) (string, portConstraint, error) {
+	rule, err := policy.ParseDomainRule(rendered)
+	if err != nil {
+		return "", portConstraint{}, fmt.Errorf("agent refuses %q: %w", rendered, err)
+	}
+
+	return rule.Pattern, portConstraint{proto: rule.Proto, port: rule.Port}, nil
+}
+
+func parseNetworkEntry(rendered string) (string, portConstraint, error) {
+	rule, err := policy.ParseIPPortRule(rendered)
+	if err != nil {
+		return "", portConstraint{}, fmt.Errorf("agent refuses %q: %w", rendered, err)
+	}
+
+	return rule.Addr, portConstraint{proto: rule.Proto, port: rule.Port}, nil
+}
+
 // addEntries writes one allowlist entry per port constraint, or a single
 // unconstrained entry when the rule names no ports.
-func addEntries(into *orderedSet, host string, constraints []string, validate func(string) error) error {
+func addEntries(into *orderedSet, host string, constraints []portConstraint, kind entryKind) error {
 	host = strings.TrimSpace(host)
 
-	err := validate(host)
-	if err != nil {
-		return err
+	if kind.check != nil {
+		err := kind.check(host)
+		if err != nil {
+			return err
+		}
 	}
 
 	if len(constraints) == 0 {
-		into.add(host)
-
-		return nil
+		constraints = []portConstraint{{proto: "", port: 0}}
 	}
 
-	for _, constraint := range constraints {
-		into.add(entry(host, constraint))
+	for _, want := range constraints {
+		rendered := entry(host, want, kind.brackets)
+
+		target, got, err := kind.parse(rendered)
+		if err != nil {
+			return fmt.Errorf("%w: %w", kind.invalid, err)
+		}
+
+		// SECURITY: the agent must enforce exactly the host and port the rule names. A
+		// port or protocol inside the host would change what it enforces.
+		if target != host || got != want {
+			return fmt.Errorf("%w: %q must be the %s alone; put ports and protocols under ports",
+				kind.invalid, host, kind.noun)
+		}
+
+		into.add(rendered)
 	}
 
 	return nil
 }
 
-// entry formats "proto/host:port". An IPv6 literal is bracketed so the port is not
-// mistaken for part of the address.
-func entry(host, constraint string) string {
-	proto, port, _ := strings.Cut(constraint, "/")
-
-	if isIPv6Literal(host) {
-		return fmt.Sprintf("%s/[%s]:%s", proto, host, port)
+// entry formats "proto/host:port". An address with a colon, IPv6 or IPv4-mapped, is
+// bracketed so the agent does not read the port as part of it.
+func entry(host string, constraint portConstraint, brackets bool) string {
+	if constraint.port == 0 {
+		return host
 	}
 
-	return fmt.Sprintf("%s/%s:%s", proto, host, port)
-}
-
-func isIPv6Literal(host string) bool {
-	addr, _, err := net.ParseCIDR(host)
-	if err == nil {
-		return addr.To4() == nil
+	if brackets && strings.Contains(host, ":") {
+		host = "[" + host + "]"
 	}
 
-	parsed := net.ParseIP(host)
-
-	return parsed != nil && parsed.To4() == nil
+	return fmt.Sprintf("%s/%s:%d", constraint.proto, host, constraint.port)
 }
 
-// portConstraints renders each port as "proto/port", deduplicated and ordered so a
-// spec change that only reorders ports does not rewrite the ConfigMap.
-func portConstraints(ports []v1alpha1.EgressPort) ([]string, error) {
+// portConstraints renders each port once; the rendered entries are sorted later,
+// so a spec change that only reorders ports does not rewrite the ConfigMap.
+func portConstraints(ports []v1alpha1.EgressPort) ([]portConstraint, error) {
 	if len(ports) == 0 {
 		return nil, nil
 	}
 
-	seen := newOrderedSet()
+	seen := make(map[portConstraint]bool, len(ports))
+	constraints := make([]portConstraint, 0, len(ports))
 
 	for _, port := range ports {
 		if port.Port < 1 || port.Port > 65535 {
@@ -317,180 +359,24 @@ func portConstraints(ports []v1alpha1.EgressPort) ([]string, error) {
 			return nil, fmt.Errorf("%w: protocol %q", ErrInvalidPort, port.Protocol)
 		}
 
-		seen.add(fmt.Sprintf("%s/%d", proto, port.Port))
-	}
-
-	return seen.sorted(), nil
-}
-
-func validateNetwork(value string) error {
-	if value == "" {
-		return fmt.Errorf("%w: empty", ErrInvalidNetwork)
-	}
-
-	if strings.Contains(value, "/") {
-		_, err := netip.ParsePrefix(value)
-		if err != nil {
-			return fmt.Errorf("%w: %q", ErrInvalidNetwork, value)
-		}
-
-		return nil
-	}
-
-	if net.ParseIP(value) == nil {
-		return fmt.Errorf("%w: %q", ErrInvalidNetwork, value)
-	}
-
-	return nil
-}
-
-// validateDomain rejects entries that would silently widen the policy: a bare "*"
-// allows everything, and whitespace or a port would not parse as a domain.
-func validateDomain(value string) error {
-	err := checkNotWidening(value)
-	if err != nil {
-		return err
-	}
-
-	err = checkRenderable(value)
-	if err != nil {
-		return err
-	}
-
-	if strings.HasPrefix(value, "/") && strings.HasSuffix(value, "/") && len(value) > 2 {
-		return validateRegex(value)
-	}
-
-	if strings.Contains(value, ":") {
-		return fmt.Errorf("%w: %q has a port; use ports instead", ErrInvalidDomain, value)
-	}
-
-	if strings.Contains(value, "/") {
-		return fmt.Errorf("%w: %q contains a path", ErrInvalidDomain, value)
-	}
-
-	return validateHostname(value)
-}
-
-func validateRegex(value string) error {
-	inner := value[1 : len(value)-1]
-	if len(inner) > maxRegexLength {
-		return fmt.Errorf("%w: regex is too long", ErrInvalidDomain)
-	}
-
-	_, err := regexp.Compile(`\A(?i:` + inner + `)\z`)
-	if err != nil {
-		return fmt.Errorf("%w: regex %q: %w", ErrInvalidDomain, value, err)
-	}
-
-	return nil
-}
-
-func validateHostname(value string) error {
-	original := value
-
-	value, wildcard := trimLeadingWildcard(value)
-	if wildcard {
-		return validateWildcard(value)
-	}
-
-	value = strings.TrimSuffix(value, ".")
-
-	ascii, err := idna.Lookup.ToASCII(value)
-	if err != nil || ascii == "" || len(ascii) > maxDomainLength || net.ParseIP(ascii) != nil {
-		return fmt.Errorf("%w: %q", ErrInvalidDomain, original)
-	}
-
-	if !validDomainLabels(ascii) {
-		return fmt.Errorf("%w: %q", ErrInvalidDomain, original)
-	}
-
-	return nil
-}
-
-func trimLeadingWildcard(value string) (string, bool) {
-	suffix, leading := strings.CutPrefix(value, "*.")
-	if leading && !strings.Contains(suffix, "*") {
-		return suffix, false
-	}
-
-	return value, strings.Contains(value, "*")
-}
-
-func validDomainLabels(value string) bool {
-	parts := strings.Split(value, ".")
-	if len(parts) < 2 || allDigits(parts[len(parts)-1]) {
-		return false
-	}
-
-	for _, part := range parts {
-		if !validLabel(part) {
-			return false
+		constraint := portConstraint{proto: proto, port: int(port.Port)}
+		if !seen[constraint] {
+			seen[constraint] = true
+			constraints = append(constraints, constraint)
 		}
 	}
 
-	return true
+	return constraints, nil
 }
 
-func validateWildcard(value string) error {
-	value = strings.TrimSuffix(value, ".")
-	if !validWildcardStructure(value) {
-		return fmt.Errorf("%w: wildcard %q", ErrInvalidDomain, value)
-	}
-
-	for part := range strings.SplitSeq(value, "*") {
-		for _, r := range part {
-			if !wildcardCharacter(r) {
-				return fmt.Errorf("%w: wildcard %q", ErrInvalidDomain, value)
-			}
-		}
-	}
-
-	return nil
-}
-
-func validWildcardStructure(value string) bool {
-	return len(value) <= maxDomainLength &&
-		!strings.Contains(value, "**") &&
-		!strings.Contains(value, "..") &&
-		!strings.HasPrefix(value, ".") &&
-		!strings.HasSuffix(value, ".") &&
-		strings.Contains(value, ".")
-}
-
-func wildcardCharacter(r rune) bool {
-	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' ||
-		r >= '0' && r <= '9' || r == '.' || r == '-'
-}
-
-func validLabel(value string) bool {
-	return hostnameLabel.MatchString(value)
-}
-
-func allDigits(value string) bool {
-	for _, r := range value {
-		if r < '0' || r > '9' {
-			return false
-		}
-	}
-
-	return true
-}
-
-func checkNotWidening(value string) error {
-	if value == "" {
-		return fmt.Errorf("%w: empty", ErrInvalidDomain)
-	}
-
-	if value == "*" || value == "*." {
-		return fmt.Errorf("%w: %q matches every destination", ErrInvalidDomain, value)
-	}
-
+// checkDomain refuses what the agent would accept but the controller must not render:
+// whitespace, which the agent trims or reads into a regex, or what would break YAML.
+func checkDomain(value string) error {
 	if strings.ContainsAny(value, " \t\n") {
 		return fmt.Errorf("%w: %q contains whitespace", ErrInvalidDomain, value)
 	}
 
-	return nil
+	return checkRenderable(value)
 }
 
 // checkRenderable rejects values that would break the YAML the domain is written

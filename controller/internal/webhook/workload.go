@@ -152,12 +152,14 @@ func refuseUncontainable(sc *corev1.SecurityContext, refused []corev1.Capability
 	return nil
 }
 
-// withBypassDropped appends whichever of workloadDroppedCapabilities drop lacks,
-// leaving a drop of ALL as it is.
+// SECURITY: withBypassDropped appends whichever of workloadDroppedCapabilities drop
+// lacks, leaving a drop of ALL as it is. A drop counts only as the plain name, in
+// any case: Kubernetes takes names without CAP_ and containerd prefixes it, so a
+// "CAP_NET_RAW" or "CAP_ALL" drop may remove nothing.
 func withBypassDropped(drop []corev1.Capability) []corev1.Capability {
 	dropped := make(map[corev1.Capability]bool, len(drop))
 	for _, capability := range drop {
-		dropped[canonicalCapability(capability)] = true
+		dropped[corev1.Capability(strings.ToUpper(string(capability)))] = true
 	}
 
 	if dropped["ALL"] {
@@ -173,8 +175,8 @@ func withBypassDropped(drop []corev1.Capability) []corev1.Capability {
 	return drop
 }
 
-// canonicalCapability matches the runtimes, which take "net_raw" and "CAP_NET_RAW"
-// as the same capability.
+// canonicalCapability reads an added capability as permissively as any runtime
+// might, so "net_raw" and "CAP_NET_RAW" are both refused.
 func canonicalCapability(capability corev1.Capability) corev1.Capability {
 	return corev1.Capability(strings.TrimPrefix(strings.ToUpper(string(capability)), "CAP_"))
 }
