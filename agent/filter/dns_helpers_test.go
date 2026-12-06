@@ -4,10 +4,12 @@ package filter
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net"
 	"net/netip"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"golang.org/x/net/dns/dnsmessage"
@@ -236,29 +238,56 @@ func startTestUpstream(t *testing.T, records map[string][]dnsmessage.Resource) s
 func startUpstream(t *testing.T, udp, tcp func([]byte) []byte) string {
 	t.Helper()
 
-	var lc net.ListenConfig
-
-	pc, err := lc.ListenPacket(context.Background(), "udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("listen upstream: %v", err)
-	}
+	pc, ln := listenUpstream(t, tcp != nil)
 
 	t.Cleanup(func() { _ = pc.Close() })
 
 	go serveUpstreamUDP(pc, udp)
 
-	if tcp != nil {
-		ln, err := lc.Listen(context.Background(), "tcp", pc.LocalAddr().String())
-		if err != nil {
-			t.Fatalf("listen upstream tcp: %v", err)
-		}
-
+	if ln != nil {
 		t.Cleanup(func() { _ = ln.Close() })
 
 		go serveUpstreamTCP(ln, tcp)
 	}
 
 	return pc.LocalAddr().String()
+}
+
+// upstreamBindAttempts bounds the draws for a port free for both UDP and TCP.
+const upstreamBindAttempts = 10
+
+// listenUpstream binds UDP on a free port and, withTCP, TCP on the same number. Another
+// socket may already hold that number for TCP, so a clash draws a new port.
+func listenUpstream(t *testing.T, withTCP bool) (net.PacketConn, net.Listener) {
+	t.Helper()
+
+	var lc net.ListenConfig
+
+	for range upstreamBindAttempts {
+		pc, err := lc.ListenPacket(context.Background(), "udp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("listen upstream: %v", err)
+		}
+
+		if !withTCP {
+			return pc, nil
+		}
+
+		ln, err := lc.Listen(context.Background(), "tcp", pc.LocalAddr().String())
+		if err == nil {
+			return pc, ln
+		}
+
+		_ = pc.Close()
+
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			t.Fatalf("listen upstream tcp: %v", err)
+		}
+	}
+
+	t.Fatalf("no port was free for both UDP and TCP in %d draws", upstreamBindAttempts)
+
+	return nil, nil
 }
 
 func serveUpstreamUDP(pc net.PacketConn, reply func([]byte) []byte) {
