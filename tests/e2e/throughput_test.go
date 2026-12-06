@@ -2,6 +2,8 @@ package e2e_test
 
 import (
 	"fmt"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -56,7 +58,7 @@ type bench struct {
 }
 
 // TestPhase31Throughput holds the candidate's throughput to the last release's on the
-// same host, best of alternating rounds; the README's Throughput section says what.
+// same host, round by round; the README's Throughput section says what.
 func TestPhase31Throughput(t *testing.T) {
 	t.Parallel()
 
@@ -89,18 +91,23 @@ func TestPhase31Throughput(t *testing.T) {
 
 	for _, metric := range throughputMetrics() {
 		confirmed(t, baselines,
-			func(indexes []int) []float64 { return b.bestThroughput(t, metric, indexes) },
-			func(candidate, base float64, against baseline) []miss {
-				if candidate >= against.throughput*base {
+			func(indexes []int) [][]float64 { return b.roundThroughput(t, metric, indexes) },
+			func(candidate, base []float64, against baseline) []miss {
+				ratios := pairedRatios(candidate, base)
+				ratio := median(ratios)
+				t.Logf("%s against %s: rounds %s, median %.0f%%", metric.name, against.name,
+					percentages(ratios), 100*ratio)
+
+				if ratio >= against.throughput {
 					return nil
 				}
 
-				return []miss{{metric.name, fmt.Sprintf("%.0f%% of %s's, under the %.0f%% floor",
-					100*candidate/base, against.name, 100*against.throughput)}}
+				return []miss{{metric.name, fmt.Sprintf("median %.0f%% of %s's, under the %.0f%% floor",
+					100*ratio, against.name, 100*against.throughput)}}
 			})
 	}
 
-	confirmed(t, baselines, func(indexes []int) []stressSample { return b.stressed(t, indexes) }, stressMisses)
+	confirmed(t, baselines, func(indexes []int) [][]stressSample { return b.stressed(t, indexes) }, stressMisses(t))
 
 	// Running out of memory is no noise, so it is never measured again.
 	if running, restarts := b.stacks[0].AgentHealth(t); !running || restarts > 0 || b.stacks[0].AgentOOMKilled(t) {
@@ -206,28 +213,71 @@ func interleaved(rounds int, indexes []int, each func(round, i int)) {
 	}
 }
 
-// bestThroughput returns each indexed image's best of throughputRounds; indexes
-// starts with the candidate's.
-func (b bench) bestThroughput(t *testing.T, metric throughputMetric, indexes []int) []float64 {
+// roundThroughput returns each indexed image's value in every round; indexes starts with
+// the candidate's.
+func (b bench) roundThroughput(t *testing.T, metric throughputMetric, indexes []int) [][]float64 {
 	t.Helper()
 
-	best := make([]float64, len(b.stacks))
-
-	interleaved(throughputRounds, indexes, func(_, i int) {
-		best[i] = max(best[i], metric.measure(t, b.stacks[i], b.servers[i]))
-	})
-
-	var line strings.Builder
-
-	fmt.Fprintf(&line, "%s: candidate %.4g", metric.name, best[0])
-
-	for _, i := range indexes[1:] {
-		fmt.Fprintf(&line, ", %s %.4g (%.0f%%)", b.names[i], best[i], 100*best[0]/best[i])
+	rounds := make([][]float64, len(b.stacks))
+	for _, i := range indexes {
+		rounds[i] = make([]float64, throughputRounds)
 	}
 
-	t.Log(line.String())
+	interleaved(throughputRounds, indexes, func(round, i int) {
+		rounds[i][round] = metric.measure(t, b.stacks[i], b.servers[i])
+	})
 
-	return best
+	for _, i := range indexes {
+		t.Logf("%s, %s: %s", metric.name, b.names[i], formatted(rounds[i], "%.4g"))
+	}
+
+	return rounds
+}
+
+// pairedRatios divides each round's candidate value by the baseline's from the same
+// round, which ran just before or after it, so drift on the host cancels within a pair.
+func pairedRatios(candidate, base []float64) []float64 {
+	ratios := make([]float64, 0, len(candidate))
+
+	for round := range min(len(candidate), len(base)) {
+		if base[round] > 0 {
+			ratios = append(ratios, candidate[round]/base[round])
+		}
+	}
+
+	return ratios
+}
+
+// median is the middle value, so one round the host disturbed cannot carry the verdict.
+func median(values []float64) float64 {
+	if len(values) == 0 {
+		return math.NaN()
+	}
+
+	sorted := slices.Sorted(slices.Values(values))
+	if len(sorted)%2 == 1 {
+		return sorted[len(sorted)/2]
+	}
+
+	return (sorted[len(sorted)/2-1] + sorted[len(sorted)/2]) / 2
+}
+
+func percentages(ratios []float64) string {
+	scaled := make([]float64, len(ratios))
+	for i, ratio := range ratios {
+		scaled[i] = 100 * ratio
+	}
+
+	return formatted(scaled, "%.0f%%")
+}
+
+func formatted(values []float64, format string) string {
+	parts := make([]string, len(values))
+	for i, value := range values {
+		parts[i] = fmt.Sprintf(format, value)
+	}
+
+	return strings.Join(parts, ", ")
 }
 
 func throughputMetrics() []throughputMetric {
@@ -269,70 +319,104 @@ type stressSample struct {
 }
 
 // stressed loads each indexed stack alike, under the memory limit the sidecar ships
-// with, and returns each one's best rounds; the README's Throughput section says what.
-func (b bench) stressed(t *testing.T, indexes []int) []stressSample {
+// with, and returns every round of each; the README's Throughput section says what.
+func (b bench) stressed(t *testing.T, indexes []int) [][]stressSample {
 	t.Helper()
 
-	best := make([]stressSample, len(b.stacks))
-	worst := make([]harness.Usage, len(b.stacks))
+	rounds := make([][]stressSample, len(b.stacks))
+	for _, i := range indexes {
+		rounds[i] = make([]stressSample, stressRounds)
+	}
 
 	interleaved(stressRounds, indexes, func(round, i int) {
 		sample := stressRound(t, b.stacks[i], b.servers[i])
-		if sample.peak > worst[i].Memory {
-			worst[i] = sample.peakUsage
-		}
+		rounds[i][round] = sample
 
-		if round == 0 {
-			best[i] = sample
-
-			return
-		}
-
-		best[i].requests = max(best[i].requests, sample.requests)
-		best[i].bytes = max(best[i].bytes, sample.bytes)
-		best[i].cpuPerThousand = min(best[i].cpuPerThousand, sample.cpuPerThousand)
-		best[i].peak = min(best[i].peak, sample.peak)
+		t.Logf("under load, round %d, %s: %.4g conn/s, %.4g bytes/s, %.3g CPU s per 1000 conn, "+
+			"peak %d MiB (process %d MiB, socket buffers %d MiB)", round+1, b.names[i], sample.requests,
+			sample.bytes, sample.cpuPerThousand, harness.MiB(sample.peak), harness.MiB(sample.peakUsage.Anon),
+			harness.MiB(sample.peakUsage.Sock))
 	})
 
-	for _, i := range indexes {
-		t.Logf("under load, %s: %.4g conn/s, %.4g bytes/s, %.3g CPU s per 1000 conn, peak %d MiB, "+
-			"worst %d MiB (process %d MiB, socket buffers %d MiB)",
-			b.names[i], best[i].requests, best[i].bytes, best[i].cpuPerThousand, harness.MiB(best[i].peak),
-			harness.MiB(worst[i].Memory), harness.MiB(worst[i].Anon), harness.MiB(worst[i].Sock))
-	}
-
-	return best
+	return rounds
 }
 
-func stressMisses(candidate, base stressSample, against baseline) []miss {
-	var misses []miss
+// pairedBy is pairedRatios of one field of each stressed round.
+func pairedBy(candidate, base []stressSample, field func(stressSample) float64) []float64 {
+	values := func(samples []stressSample) []float64 {
+		out := make([]float64, len(samples))
+		for i, sample := range samples {
+			out[i] = field(sample)
+		}
 
-	for _, rate := range []struct {
-		name            string
-		candidate, base float64
-	}{
-		{"new HTTPS connections/s under load", candidate.requests, base.requests},
-		{"bulk bytes/s under load", candidate.bytes, base.bytes},
-	} {
-		if rate.candidate < against.throughput*rate.base {
-			misses = append(misses, miss{rate.name, fmt.Sprintf("%.0f%% of %s's, under the %.0f%% floor",
-				100*rate.candidate/rate.base, against.name, 100*against.throughput)})
+		return out
+	}
+
+	return pairedRatios(values(candidate), values(base))
+}
+
+// stressMisses checks the median of each round's ratios, every ratio from one round, so
+// rates, CPU and memory always describe the same load.
+func stressMisses(t *testing.T) func(candidate, base []stressSample, against baseline) []miss {
+	t.Helper()
+
+	return func(candidate, base []stressSample, against baseline) []miss {
+		var misses []miss
+
+		// check fails a metric whose median ratio passes limit, upward when over is set.
+		check := func(name string, ratios []float64, limit float64, over bool, of string) {
+			ratio := median(ratios)
+			t.Logf("%s against %s: rounds %s, median %.0f%%", name, against.name, percentages(ratios), 100*ratio)
+
+			if (over && ratio > limit) || (!over && ratio < limit) {
+				misses = append(misses, miss{name, fmt.Sprintf("median %.0f%% of %s, past the %.0f%% limit",
+					100*ratio, of, 100*limit)})
+			}
+		}
+
+		releases := against.name + "'s"
+		check("new HTTPS connections/s under load",
+			pairedBy(candidate, base, func(s stressSample) float64 { return s.requests }), against.throughput, false, releases)
+		check("bulk bytes/s under load",
+			pairedBy(candidate, base, func(s stressSample) float64 { return s.bytes }), against.throughput, false, releases)
+
+		// Where the agent is not on the data path it spends too little to compare.
+		if cpu := cpuRatios(candidate, base); len(cpu) > 0 {
+			check("CPU per 1000 connections", cpu, against.cpu, true, releases)
+		}
+
+		check("peak memory under load", memoryRatios(candidate, base, against.memory), 1, true,
+			fmt.Sprintf("the allowance, %.0f%% of %s peak plus %d MiB", 100*against.memory, releases,
+				harness.MiB(memorySlack)))
+
+		return misses
+	}
+}
+
+// cpuRatios pairs the rounds whose baseline spent enough CPU to compare.
+func cpuRatios(candidate, base []stressSample) []float64 {
+	var ratios []float64
+
+	for round := range min(len(candidate), len(base)) {
+		if base[round].cpuPerThousand >= minComparableCPU {
+			ratios = append(ratios, candidate[round].cpuPerThousand/base[round].cpuPerThousand)
 		}
 	}
 
-	// Where the agent is not on the data path it spends too little to compare.
-	if base.cpuPerThousand >= minComparableCPU && candidate.cpuPerThousand > against.cpu*base.cpuPerThousand {
-		misses = append(misses, miss{"CPU per 1000 connections", fmt.Sprintf("%.0f%% of %s's, over the %.0f%% ceiling",
-			100*candidate.cpuPerThousand/base.cpuPerThousand, against.name, 100*against.cpu)})
+	return ratios
+}
+
+// memoryRatios is each round's candidate peak over that round's allowance: the
+// baseline's peak scaled by limit, plus memorySlack for garbage-collection timing.
+func memoryRatios(candidate, base []stressSample, limit float64) []float64 {
+	ratios := make([]float64, 0, len(candidate))
+
+	for round := range min(len(candidate), len(base)) {
+		allowed := limit*float64(base[round].peak) + memorySlack
+		ratios = append(ratios, float64(candidate[round].peak)/allowed)
 	}
 
-	if allowed := int64(against.memory*float64(base.peak)) + memorySlack; candidate.peak > allowed {
-		misses = append(misses, miss{"peak memory under load", fmt.Sprintf(
-			"%d MiB, over %d MiB (%.0f%% of %s's %d MiB, plus %d MiB)", harness.MiB(candidate.peak),
-			harness.MiB(allowed), 100*against.memory, against.name, harness.MiB(base.peak), harness.MiB(memorySlack))})
-	}
-
-	return misses
+	return ratios
 }
 
 func stressRound(t *testing.T, s *harness.Stack, b *harness.BulkServer) stressSample {

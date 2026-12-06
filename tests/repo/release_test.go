@@ -492,13 +492,20 @@ esac
 func runRelease(t *testing.T, bin, root string, args ...string) ([]byte, error) {
 	t.Helper()
 
+	return runReleaseWith(t, bin, root, nil, args...)
+}
+
+// runReleaseWith is runRelease with env added to the script's environment.
+func runReleaseWith(t *testing.T, bin, root string, env []string, args ...string) ([]byte, error) {
+	t.Helper()
+
 	//nolint:gosec // the copied release script with test-chosen arguments
 	cmd := exec.CommandContext(t.Context(), "bash", append([]string{filepath.Join(root, "scripts", "release.sh")},
 		args...)...)
-	cmd.Env = []string{
+	cmd.Env = append([]string{
 		"PATH=" + bin + ":" + filepath.Dir(requireJQ(t)) + ":/usr/bin:/bin", "HOME=" + root,
 		"GIT_CONFIG_NOSYSTEM=1", "GITHUB_REPOSITORY=example/app", "TMPDIR=" + t.TempDir(),
-	}
+	}, env...)
 
 	return cmd.CombinedOutput() //nolint:wrapcheck // the test reads the exit as it is
 }
@@ -789,4 +796,96 @@ func TestReleaseAttachesTheSBOMEachImageCarries(t *testing.T) {
 			t.Errorf("sboms = %v; want a refusal naming the image without one:\n%s", err, out)
 		}
 	})
+}
+
+const releaseSBOMGenerator = "SBOM_GENERATOR=docker.io/docker/buildkit-syft-scanner:1.13.0@sha256:" +
+	"a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430"
+
+// releaseBuildStubs stubs gh to report the release as state, and docker, cosign and go
+// to record any call in the returned file, so a test sees whether a build began.
+func releaseBuildStubs(t *testing.T, state string) (string, string) {
+	t.Helper()
+
+	bin := t.TempDir()
+	calls := filepath.Join(t.TempDir(), "calls")
+
+	stubs := map[string]string{
+		"gh": `[ "$1 $2" = "api --paginate" ] && echo ` + state + ` && exit 0
+exit 1`,
+	}
+	for _, tool := range []string{"docker", "cosign", "go"} {
+		stubs[tool] = `echo "` + tool + ` $*" >> ` + calls
+	}
+
+	for name, body := range stubs {
+		writeTreeFile(t, filepath.Join(bin, name), "#!/usr/bin/env bash\n"+body+"\n")
+
+		err := os.Chmod(filepath.Join(bin, name), 0o700) //nolint:gosec // an executable test stub
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return bin, calls
+}
+
+// SECURITY: a published release's attached evidence describes the digests it shipped,
+// so a rerun must refuse before it builds, signs or pushes over vX.Y.Z.
+func TestReleaseBuildsRefuseAReleaseAlreadyPublished(t *testing.T) {
+	t.Parallel()
+
+	for _, step := range []string{"artifacts", "images"} {
+		t.Run(step, func(t *testing.T) {
+			t.Parallel()
+
+			bin, calls := releaseBuildStubs(t, "false")
+
+			out, err := runReleaseWith(t, bin, releaseCheckout(t), []string{releaseSBOMGenerator}, step, "v1.2.3")
+			if err == nil || !bytes.Contains(out, []byte("::error::release: v1.2.3 is already published")) {
+				t.Errorf("%s = %v; want a refusal of the published release:\n%s", step, err, out)
+			}
+
+			if exists(calls) {
+				t.Errorf("%s ran %s before refusing", step, readFile(t, calls))
+			}
+		})
+	}
+
+	t.Run("a draft is refreshed, so the build goes on", func(t *testing.T) {
+		t.Parallel()
+
+		bin, _ := releaseBuildStubs(t, "true")
+
+		// The checkout holds no Containerfile, so reaching for one shows the build began.
+		out, _ := runReleaseWith(t, bin, releaseCheckout(t), []string{releaseSBOMGenerator}, "images", "v1.2.3")
+		if bytes.Contains(out, []byte("already published")) || !bytes.Contains(out, []byte("agent/Containerfile")) {
+			t.Errorf("images refused a draft or never began its build:\n%s", out)
+		}
+	})
+}
+
+// The attached SBOMs are release evidence, so the generator BuildKit runs must be pinned.
+func TestReleaseImagesRefuseAnUnpinnedSBOMGenerator(t *testing.T) {
+	t.Parallel()
+
+	for name, env := range map[string][]string{
+		"unset":          nil,
+		"a tag only":     {"SBOM_GENERATOR=docker.io/docker/buildkit-syft-scanner:stable-1"},
+		"a short digest": {"SBOM_GENERATOR=docker.io/docker/buildkit-syft-scanner:1.13.0@sha256:a1903793"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			bin, calls := releaseBuildStubs(t, "true")
+
+			out, err := runReleaseWith(t, bin, releaseCheckout(t), env, "images", "v1.2.3")
+			if err == nil || !bytes.Contains(out, []byte("is not pinned as image:tag@sha256:digest")) {
+				t.Errorf("images = %v; want the generator refused:\n%s", err, out)
+			}
+
+			if exists(calls) {
+				t.Errorf("images ran %s before refusing", readFile(t, calls))
+			}
+		})
+	}
 }

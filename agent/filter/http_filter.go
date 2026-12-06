@@ -364,6 +364,7 @@ func forwardHTTPRequests(
 	conn net.Conn, backend net.Conn, first firstRequest, br *bufio.Reader,
 	allowlist *hostMatcher, target string, opts Options,
 ) {
+	start := time.Now()
 	done := make(chan struct{})
 	upgraded := make(chan bool, 1)
 	pending := newPendingResponses()
@@ -382,7 +383,7 @@ func forwardHTTPRequests(
 	}()
 
 	if filterRequestStream(conn, backend, first, br, allowlist, target, upgraded, pending, opts) {
-		awaitAnswers(backend, pending, done)
+		awaitAnswers(backend, pending, done, drainDeadline(opts, start))
 	}
 }
 

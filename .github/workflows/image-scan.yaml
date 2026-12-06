@@ -11,7 +11,8 @@ run-name: Scan the latest release's images
 on:
   schedule:
     - cron: '0 20 * * *'
-  # Release publishes with GITHUB_TOKEN, which starts no release event, so follow its run.
+  # Release publishes with GITHUB_TOKEN, which starts no release event, so follow its run,
+  # however it ended: a release can publish and a later step still fail.
   workflow_run:
     workflows: [Release]
     types: [completed]
@@ -36,7 +37,6 @@ env:
 jobs:
   release:
     name: Verify the release's VEX documents
-    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

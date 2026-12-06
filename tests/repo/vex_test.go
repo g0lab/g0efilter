@@ -3,9 +3,11 @@ package repo_test
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -200,5 +202,112 @@ func TestTheImageVEXNamesTheImageInEveryRepository(t *testing.T) {
 
 	if !slices.Equal(products, want) {
 		t.Errorf("products = %v, want %v", products, want)
+	}
+}
+
+// Reachability can differ between the release's builds, so a vulnerability one
+// platform's build can reach is affected, whatever the other platform says.
+func TestTheImageVEXIsAffectedWhereAnyPlatformCanReachIt(t *testing.T) {
+	t.Parallel()
+
+	amd64 := []map[string]any{govulncheckStatement("GO-1", "not_affected", notExecuted, "pkg:golang/example.com/a@v1.0.0")}
+	arm64 := []map[string]any{govulncheckStatement("GO-1", "affected", "", "pkg:golang/example.com/a@v1.0.0")}
+
+	if got := mergeVEX(t, amd64, arm64)["GO-1"]; got.Status != "affected" {
+		t.Errorf("GO-1 is %s (%s) on the image; arm64's build can reach it", got.Status, got.Justification)
+	}
+}
+
+// vexCalls runs scripts/vex.sh from a copy whose govulncheck.sh records each call's
+// target and module, and calls GO-1 reachable only from the agent's arm64 build.
+func vexCalls(t *testing.T) (string, map[string]vexStatement) {
+	t.Helper()
+
+	root := t.TempDir()
+	calls := filepath.Join(t.TempDir(), "calls")
+
+	for _, name := range []string{"vex.sh", "vex.jq"} {
+		writeTreeFile(t, filepath.Join(root, "scripts", name), readFile(t, filepath.Join("..", "..", "scripts", name)))
+	}
+
+	writeTreeFile(t, filepath.Join(root, "scripts", "govulncheck.sh"), `#!/usr/bin/env bash
+module="$(basename "$2")"
+echo "$GOOS/$GOARCH CGO_ENABLED=$CGO_ENABLED $module $*" >> `+calls+`
+status=not_affected
+[ "$GOARCH/$module" != arm64/agent ] || status=affected
+printf '{"@id":"x","statements":[{"vulnerability":{"@id":"https://pkg.go.dev/vuln/GO-1","name":"GO-1"},`+
+		`"products":[{"@id":"x","subcomponents":[{"@id":"pkg:golang/example.com/a@v1.0.0"}]}],"status":"%s"}]}' "$status"
+`)
+
+	err := os.Chmod(filepath.Join(root, "scripts", "govulncheck.sh"), 0o700) //nolint:gosec // an executable test stub
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	//nolint:gosec // the copied script with test-chosen arguments
+	cmd := exec.CommandContext(t.Context(), "bash", filepath.Join(root, "scripts", "vex.sh"),
+		"agent,grants", vexDigest, "docker.io/example/g0efilter")
+	cmd.Env = []string{"PATH=" + filepath.Dir(requireJQ(t)) + ":/usr/bin:/bin"}
+
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("vex.sh: %v", err)
+	}
+
+	var doc struct {
+		Statements []vexStatement `json:"statements"`
+	}
+
+	err = json.Unmarshal(out, &doc)
+	if err != nil {
+		t.Fatalf("decode %s: %v", out, err)
+	}
+
+	merged := map[string]vexStatement{}
+	for _, s := range doc.Statements {
+		merged[filepath.Base(s.Vulnerability.ID)] = s
+	}
+
+	return readFile(t, calls), merged
+}
+
+// vex.sh analyzes every module once per platform the release builds, as release.sh
+// builds it, and the image is affected where any of those builds can reach a finding.
+func TestTheImageVEXAnalysesEveryModuleOnEveryReleasePlatform(t *testing.T) {
+	t.Parallel()
+
+	calls, merged := vexCalls(t)
+
+	for _, want := range []string{
+		"linux/amd64 CGO_ENABLED=0 agent", "linux/amd64 CGO_ENABLED=0 grants",
+		"linux/arm64 CGO_ENABLED=0 agent", "linux/arm64 CGO_ENABLED=0 grants",
+	} {
+		if !strings.Contains(calls, want+" ") {
+			t.Errorf("vex.sh never analyzed %s:\n%s", want, calls)
+		}
+	}
+
+	if got := merged["GO-1"]; got.Status != "affected" {
+		t.Errorf("GO-1 is %s on the image; the agent's arm64 build can reach it", got.Status)
+	}
+}
+
+// vex.sh's platforms must be the ones release.sh builds, or a platform's reachability
+// goes unexamined.
+func TestTheImageVEXCoversEveryPlatformAReleaseBuilds(t *testing.T) {
+	t.Parallel()
+
+	platforms := func(path string) []string {
+		match := shellPlatforms.FindStringSubmatch(readFile(t, filepath.Join("..", "..", path)))
+		if match == nil {
+			t.Fatalf("%s has no PLATFORMS=(...) list", path)
+		}
+
+		return strings.Fields(match[1])
+	}
+
+	if covered, built := platforms("scripts/vex.sh"), platforms("scripts/release.sh"); len(built) == 0 ||
+		!slices.Equal(covered, built) {
+		t.Errorf("vex.sh covers %v; release.sh builds %v", covered, built)
 	}
 }

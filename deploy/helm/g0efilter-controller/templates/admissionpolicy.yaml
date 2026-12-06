@@ -28,6 +28,10 @@ spec:
         'NET_BIND_SERVICE', 'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT']
     - name: images
       expression: {{ include "g0efilter-controller.celList" .Values.mandatory.allowedImages | quote }}
+    # The first release whose agent enforces ENFORCE_FLOOR, as [major, minor, patch];
+    # tests/repo keeps it at or below the next release.
+    - name: minimumVersion
+      expression: "[0, 11, 3]"
     - name: creating
       expression: "request.operation == 'CREATE'"
     - name: debugging
@@ -40,10 +44,22 @@ spec:
       expression: "variables.inits.filter(c, c.name != 'g0efilter') + object.spec.containers"
     - name: sidecarImage
       expression: "size(variables.sidecars) == 1 ? variables.sidecars[0].image : ''"
+    # The sidecar names its release as repo:vX.Y.Z, optionally pinned @sha256, so an
+    # agent that predates the floor is refused; a bare digest cannot show its release.
+    - name: sidecarVersion
+      expression: >-
+        variables.sidecarImage.matches('^[^@]+:v[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}(@sha256:[0-9a-f]{64})?$') ?
+        variables.sidecarImage.split('@')[0].split(':v')[1].split('.').map(n, int(n)) : [-1, 0, 0]
     - name: imageAllowed
       expression: >-
-        variables.images.exists(r, variables.sidecarImage.startsWith(r + ':') ||
-        variables.sidecarImage.startsWith(r + '@'))
+        variables.images.exists(r, variables.sidecarImage.startsWith(r + ':v')) &&
+        (variables.sidecarVersion[0] > variables.minimumVersion[0] ||
+        (variables.sidecarVersion[0] == variables.minimumVersion[0] &&
+        (variables.sidecarVersion[1] > variables.minimumVersion[1] ||
+        (variables.sidecarVersion[1] == variables.minimumVersion[1] &&
+        variables.sidecarVersion[2] >= variables.minimumVersion[2]))))
+    - name: minimumTag
+      expression: "'v' + variables.minimumVersion.map(n, string(n)).join('.')"
   validations:
     - expression: >-
         !variables.creating ||
@@ -72,15 +88,18 @@ spec:
         (size(variables.sidecars) == 1 && variables.inits[0].name == 'g0efilter' &&
         variables.imageAllowed)
       reason: Forbidden
-      message: >-
-        g0efilter: the namespace requires filtering, so the pod needs the injected
-        g0efilter sidecar, first among its init containers, from an allowed image
+      messageExpression: >-
+        'g0efilter: the namespace requires filtering, so the pod needs the injected
+        g0efilter sidecar, first among its init containers, from an allowed image tagged ' +
+        variables.minimumTag + ' or later (optionally with @sha256), which enforces ENFORCE_FLOOR'
     - expression: >-
         variables.creating || size(variables.sidecars) == 0 || variables.imageAllowed ||
         oldObject.spec.?initContainers.orValue([]).exists(c, c.name == 'g0efilter' &&
         c.image == variables.sidecarImage)
       reason: Forbidden
-      message: 'g0efilter: the namespace requires filtering, so the sidecar image can change only to an allowed one'
+      messageExpression: >-
+        'g0efilter: the namespace requires filtering, so the sidecar image can change only
+        to an allowed one tagged ' + variables.minimumTag + ' or later'
     - expression: >-
         !variables.creating || variables.sidecars.all(s,
         s.?restartPolicy.orValue('') == 'Always' &&

@@ -334,3 +334,65 @@ func FuzzTheRelayDeliversEveryByteTheBackendSends(f *testing.F) {
 		}
 	})
 }
+
+// A backend that never answers must not hold a refused connection open: the drain gives
+// up at its limit and closes both sides.
+func TestARefusalStopsWaitingForABackendThatNeverAnswers(t *testing.T) {
+	t.Parallel()
+
+	backendConn, originConn := tcpPair(t)
+	proxyConn, clientConn := tcpPair(t)
+
+	go func() { _, _ = io.Copy(io.Discard, clientConn) }()
+
+	go func() {
+		obr := bufio.NewReader(originConn)
+		_, _ = readRawHTTPHeadBytes(obr)
+		_, _ = io.Copy(io.Discard, obr)
+	}()
+
+	t.Cleanup(func() { _ = originConn.Close() })
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		forwardStream(proxyConn, backendConn, bufio.NewReader(strings.NewReader(allowedGet+deniedGet)),
+			[]string{"allowed.example.com"},
+			Options{Logger: slog.New(slog.DiscardHandler), drainLimit: 100 * time.Millisecond})
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refused connection waited past its drain limit for a backend that never answered")
+	}
+}
+
+func TestTheDrainNeverOutlastsTheConnectionsLifetime(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		opts   Options
+		within time.Duration
+	}{
+		"no lifetime set":               {Options{drainLimit: time.Minute}, time.Minute},
+		"a lifetime ending sooner":      {Options{drainLimit: time.Minute, IdleTimeout: 2000}, time.Second},
+		"a lifetime ending later":       {Options{drainLimit: time.Second, IdleTimeout: 600000}, time.Second},
+		"the default limit, no options": {Options{}, defaultDrainLimit},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			// The connection was accepted a second ago, timed here: a parallel subtest
+			// may start long after its parent.
+			start := time.Now().Add(-time.Second)
+
+			left := time.Until(drainDeadline(tc.opts, start))
+			if left > tc.within || left < tc.within-time.Second {
+				t.Errorf("the drain ends in %v, want about %v", left, tc.within)
+			}
+		})
+	}
+}

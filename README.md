@@ -1,11 +1,13 @@
 [![agent pulls](https://img.shields.io/docker/pulls/g0lab/g0efilter.svg?label=agent%20pulls)](https://hub.docker.com/r/g0lab/g0efilter)
 [![controller pulls](https://img.shields.io/docker/pulls/g0lab/g0efilter-controller.svg?label=controller%20pulls)](https://hub.docker.com/r/g0lab/g0efilter-controller)
-[![agent vulns](https://raw.githubusercontent.com/g0lab/g0efilter/image-scans/badges/g0efilter.svg)](https://github.com/g0lab/g0efilter/tree/image-scans)
-[![controller vulns](https://raw.githubusercontent.com/g0lab/g0efilter/image-scans/badges/g0efilter-controller.svg)](https://github.com/g0lab/g0efilter/tree/image-scans)
 [![CI (Go)](https://github.com/g0lab/g0efilter/actions/workflows/ci-go.yaml/badge.svg)](https://github.com/g0lab/g0efilter/actions/workflows/ci-go.yaml)
 [![Tests](https://github.com/g0lab/g0efilter/actions/workflows/test.yaml/badge.svg)](https://github.com/g0lab/g0efilter/actions/workflows/test.yaml)
 [![codecov](https://codecov.io/gh/g0lab/g0efilter/graph/badge.svg?token=owO27TfE79)](https://codecov.io/gh/g0lab/g0efilter)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/g0lab/g0efilter/badge)](https://scorecard.dev/viewer/?uri=github.com/g0lab/g0efilter)
+
+[![agent vulns](https://raw.githubusercontent.com/g0lab/g0efilter/image-scans/badges/g0efilter.svg)](https://github.com/g0lab/g0efilter/tree/image-scans)
+
+[![controller vulns](https://raw.githubusercontent.com/g0lab/g0efilter/image-scans/badges/g0efilter-controller.svg)](https://github.com/g0lab/g0efilter/tree/image-scans)
 
 > [!NOTE]
 > Portions of this project were developed with the assistance of AI tools.

@@ -34,8 +34,9 @@ g0efilter redirects outbound traffic on ports 80 and 443 to local proxies. It
 checks TLS SNI, or the host each HTTP request names, against the policy: the
 `Host` header, or the request-target's host where a server routes by that (an
 absolute URI or `CONNECT`). Every request on a kept-alive connection is checked.
-Refusing one ends the connection once the requests ahead of it are answered, so
-a client that pipelined it behind allowed requests still gets their answers.
+Refusing one ends the connection once the requests ahead of it are answered, or
+after 30 seconds, so a client that pipelined it behind allowed requests still
+gets their answers.
 TLS is not decrypted.
 
 Allowed connections continue to the original destination. Blocked connections

@@ -1,7 +1,8 @@
-# Merges govulncheck's OpenVEX documents, one per Go module an image ships, into
-# the image's document (jq -s, --arg digest, --args REPOSITORY...). A vulnerability
-# is not_affected only if every module that has it says so, giving the weakest
-# justification any does: one binary that can reach it makes the image affected.
+# Merges govulncheck's OpenVEX documents, one per Go module an image ships on each
+# platform, into the image's document (jq -s, --arg digest, --args REPOSITORY...). A
+# vulnerability is not_affected only if every document that has it says so, giving the
+# weakest justification any does: one binary on one platform that can reach it makes
+# the image affected.
 def rank:
   if .status != "not_affected" then 0
   elif .justification == "vulnerable_code_not_present" then 2

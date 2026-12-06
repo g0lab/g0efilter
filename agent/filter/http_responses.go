@@ -108,9 +108,36 @@ func (p *pendingResponses) settleLocked() {
 	}
 }
 
+// defaultDrainLimit bounds how long a refused connection waits for the answers it owes,
+// so a backend that stops responding cannot hold it for its whole lifetime.
+const defaultDrainLimit = 30 * time.Second
+
+// drainDeadline is when a refused connection stops waiting: the drain limit from now,
+// or the connection's lifetime deadline, set when it was accepted at start, if sooner.
+func drainDeadline(opts Options, start time.Time) time.Time {
+	limit := opts.drainLimit
+	if limit <= 0 {
+		limit = defaultDrainLimit
+	}
+
+	deadline := time.Now().Add(limit)
+
+	if opts.IdleTimeout > 0 {
+		if end := start.Add(time.Duration(opts.IdleTimeout) * time.Millisecond); end.Before(deadline) {
+			return end
+		}
+	}
+
+	return deadline
+}
+
 // awaitAnswers holds a refused connection open until the backend has answered every
 // request forwarded before the refusal: a server may drop them once it sees a FIN.
-func awaitAnswers(backend net.Conn, pending *pendingResponses, relayDone <-chan struct{}) {
+func awaitAnswers(backend net.Conn, pending *pendingResponses, relayDone <-chan struct{}, deadline time.Time) {
+	// The relay's reads fail at the deadline, which also bounds the raw relay that
+	// carries on when tracking was lost.
+	_ = backend.SetReadDeadline(deadline)
+
 	select {
 	case <-pending.finish():
 	case <-relayDone:

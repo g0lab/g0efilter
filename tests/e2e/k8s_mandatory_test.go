@@ -10,8 +10,10 @@ import (
 )
 
 const (
-	mandatoryNamespace    = "required"
-	mandatorySidecarImage = "docker.io/g0lab/g0efilter:e2e"
+	mandatoryNamespace = "required"
+	// The build under test, tagged as a release above any minimum the policy requires,
+	// since a mandatory namespace admits only a sidecar whose tag names its release.
+	mandatorySidecarImage = "docker.io/g0lab/g0efilter:v999.0.0"
 )
 
 // mandatoryNamespaceAdmitsAnInjectedPod installs deploy/mandatory and returns a pod

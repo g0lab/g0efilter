@@ -113,8 +113,10 @@ generated deepcopy methods, CRDs, controller RBAC, and Helm CRD templates.
 
 1. Run the **Prepare Release** workflow (blank for the next patch). It opens a pull
    request that runs `scripts/set-version.sh`. That changes `VERSION`, so the
-   pull request runs every suite, not only those its paths touch. Merge it once
-   they pass; if GitHub says the branch is out of date, update it first.
+   pull request runs every suite, not only those its paths touch. The workflow
+   opens it with `GITHUB_TOKEN`, so GitHub holds those runs until someone with write
+   access selects **Approve workflows to run** in its merge box. Merge it once they
+   pass; if GitHub says the branch is out of date, update it first.
 2. Run **Tag Release** with that version. It tags the latest `main` as `vX.Y.Z`
    only if that is exactly the tree the release pull request's checks passed on.
    If something merged in between, it refuses: run **CI (Go)**, **Tests** and
@@ -126,11 +128,18 @@ generated deepcopy methods, CRDs, controller RBAC, and Helm CRD templates.
    `vMAJOR` and `latest` tags, updates the Helm index on `gh-pages`, and moves the
    `vMAJOR` git tag.
 
-If a job fails, nothing users follow has moved: the release is still a draft and
-the images exist only under `vX.Y.Z`. Fix the cause and re-run the failed jobs; the
-draft step refreshes the existing draft rather than adding another. To abandon the
-release, delete the draft (`gh release delete vX.Y.Z`) and cut the next patch.
-Never move or reuse a `vX.Y.Z` tag.
+If a job fails before **Verify and publish** has published the release, nothing
+users follow has moved: the release is still a draft and the images exist only
+under `vX.Y.Z`. Fix the cause and re-run the failed jobs; the draft step refreshes
+the existing draft rather than adding another. To abandon the release, delete the
+draft (`gh release delete vX.Y.Z`) and cut the next patch.
+
+Once the release is published, its assets describe the digests it shipped, and the
+build steps refuse to run again. If moving `vMAJOR` and `latest` or updating the
+Helm index failed, re-run only the failed jobs: they reuse the verified digests, and
+publishing an already published release is skipped. Never re-run the whole
+workflow, and never move or reuse a `vX.Y.Z` tag; to change a published release,
+cut the next patch.
 
 ## Security
 

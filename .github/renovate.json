@@ -159,8 +159,8 @@
       "enabled": false
     },
     {
-      "description": "set-version.sh rewrites deploy, docs, examples, controller and the README, never .github, so the workflows that run g0efilter on itself are the one g0efilter pin Renovate has to own. Scoped to the manager rather than loosening the rule above, which still has to hold for the Kustomize ?ref= pins.",
-      "matchManagers": ["github-actions"],
+      "description": "set-version.sh rewrites deploy, docs, examples, controller and the README, never .github or tests/e2e, so Renovate owns the g0efilter pins there: each workflow's action and filter image, and the E2E harness's last-release baseline. Scoped by file rather than loosening the rule above, which still has to hold for the Kustomize ?ref= pins; every manager, so the custom ones for images move too.",
+      "matchFileNames": [".github/workflows/**", "tests/e2e/**"],
       "matchPackageNames": ["/g0efilter/"],
       "enabled": true
     },
@@ -179,6 +179,12 @@
       "matchManagers": ["gomod"],
       "matchDatasources": ["golang-version"],
       "enabled": false
+    },
+    {
+      "description": "Renovate skips indirect requirements by default, so a vulnerable one stays until a direct bump drags it up; OSV and Scorecard count it either way. They join the gomod group.",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["indirect"],
+      "enabled": true
     },
     {
       "description": "The release toolchain lives in the workflow setup-go pins and the E2E builder images. Group them so one PR moves every copy; tests/repo fails a bump that misses one.",

@@ -17,7 +17,8 @@ artifact's signature.
 
 Each release also attaches each image's SBOM for each platform, such as
 `g0efilter_linux_amd64.spdx.json`: the document the signed image carries, which
-the release checks before it publishes.
+the release checks before it publishes. BuildKit writes it with
+`docker/buildkit-syft-scanner`, pinned by digest in `release-build.yaml`.
 
 The images build on a digest-pinned
 [distroless](https://github.com/GoogleContainerTools/distroless) `static` base,
@@ -103,8 +104,9 @@ release attaches an [OpenVEX](https://openvex.dev) document per image, generated
 govulncheck at release time. It marks each known vulnerability in the image's Go
 dependencies `affected` or `not_affected`, with the reason, so scanners can
 suppress the ones that do not apply. The g0efilter image's document covers both
-its binaries, `g0efilter` and `g0efilter-grants`: a vulnerability either can
-reach is `affected`. It is attached to the GitHub release as
+its binaries, `g0efilter` and `g0efilter-grants`, analysed for every platform the
+release builds: a vulnerability any of them can reach on any platform is
+`affected`. It is attached to the GitHub release as
 `g0efilter.openvex.json` and `g0efilter-controller.openvex.json`; check it is one
 the release's workflow signed for the image, from the release's own tag, before
 using it (a rerun of the release may have signed more than one):
@@ -128,7 +130,8 @@ It describes the vulnerabilities known when the release was built.
 Vulnerabilities published later are caught by the daily scan and fixed in a new
 release.
 
-Every day and after each release, the Image Scan workflow runs the same scans on
+Every day and after each run of the Release workflow, however it ended, the Image
+Scan workflow runs the same scans on
 the latest release's `linux/amd64` and `linux/arm64` images, with Grype and Trivy
 pinned by digest, and publishes the results to the
 [`image-scans` branch](https://github.com/g0lab/g0efilter/tree/image-scans), and
@@ -138,8 +141,9 @@ to each run's summary page, pull requests included.
   each vulnerability counted once at the highest severity any scanner gives it on
   either platform. A finding published after the release shows until a new release
   ships its fix or a VEX statement for it.
-- A badge adds `incomplete` when a scan did not finish or gave output that is not
-  that scanner's result for that image and platform, and reads `unverified` when
+- A badge adds `incomplete` when a scan did not finish, gave output that is not
+  that scanner's complete result for that image and platform, or gave output that
+  could not be read, and reads `unverified` when
   the release's VEX documents could not be verified, so no image was scanned. It
   ends with the day it was scanned, so one the daily run has stopped updating shows
   its age.

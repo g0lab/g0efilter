@@ -118,6 +118,9 @@ type Options struct {
 	// path, so a test can drive handleHTTP over a connection no REDIRECT produced.
 	originalDst func(*net.TCPConn) (string, error)
 	dial        func(target string) (net.Conn, error)
+
+	// drainLimit replaces defaultDrainLimit, so a test need not wait out the real bound.
+	drainLimit time.Duration
 }
 
 // audited reports whether a non-permitted host should pass anyway under audit mode.

@@ -186,6 +186,7 @@ func trivyResult(t *testing.T, suppressed int, vulns ...map[string]any) string {
 	}
 
 	return mustJSON(t, map[string]any{"Results": []map[string]any{{
+		"Target": "app/g0efilter", "Class": "lang-pkgs", "Type": "gobinary",
 		"Vulnerabilities": vulns, "ExperimentalModifiedFindings": modified,
 	}}})
 }
@@ -602,12 +603,13 @@ func TestImageScanReportListsEveryFindingWithTheScannersThatFoundIt(t *testing.T
 		"| Trivy 0.9.0 | amd64 | 0 | 1 | 0 | 0 | 0 | 1 |",
 		"| Trivy 0.9.0 | arm64 | did not finish | | | | | |",
 		"Incomplete: a scan above gave no result",
-		"| critical | [`CVE-2026-0001`](https://osv.dev/vulnerability/CVE-2026-0001) | `stdlib` | `1.27.4` | `1.27.5` |  " +
-			"| Grype, Trivy | amd64, arm64 |",
+		"| critical | [`CVE-2026-0001`](https://osv.dev/vulnerability/CVE-2026-0001) | `stdlib` | `1.27.4` | `1.27.5` " +
+			"| `/app/g0efilter` (go) | Grype, Trivy | amd64, arm64 |",
 		"| high | `?` | `?` | `?` |  |  | Grype | amd64, arm64 |",
 		"### Suppressed by VEX",
 		"| medium | [`" + suppressedID(0) + "`](https://osv.dev/vulnerability/" + suppressedID(0) + ") | `stdlib` " +
-			"| `1.27.4` | not_affected | `vulnerable_code_not_in_execute_path` |  | Grype, Trivy | amd64, arm64 |",
+			"| `1.27.4` | not_affected | `vulnerable_code_not_in_execute_path` | `/app/g0efilter` (go) | Grype, Trivy " +
+			"| amd64, arm64 |",
 		"| medium | [`" + suppressedID(1) + "`](https://osv.dev/vulnerability/" + suppressedID(1) + ") | `stdlib` " +
 			"| `1.27.4` | not_affected |  |  | Grype | amd64, arm64 |",
 		"## g0efilter-controller",
@@ -1014,7 +1016,8 @@ case "$scanner" in
   grype) jq -n --arg ref "$ref" --arg arch "$platform" '{matches: [], descriptor: {name: "grype"},
     source: {type: "image", target: {userInput: $ref, architecture: $arch}}}' ;;
   trivy) jq -n --arg ref "$ref" --arg arch "$platform" '{SchemaVersion: 2, ArtifactType: "container_image",
-    ArtifactName: $ref, Results: [], Metadata: {ImageConfig: {architecture: $arch}}}' ;;
+    ArtifactName: $ref, Results: [{Target: "app/g0efilter", Class: "lang-pkgs", Type: "gobinary"}],
+    Metadata: {ImageConfig: {architecture: $arch}}}' ;;
 esac`
 }
 
@@ -1513,5 +1516,100 @@ func TestImageScanKeepsRealScannerOutputOnlyForThePlatformItCovers(t *testing.T)
 				t.Errorf("the %s output was kept for %s too: %s", fx.arch, otherArch, log)
 			}
 		})
+	}
+}
+
+// An entry that is empty, truncated or of the wrong type would otherwise read as a
+// clean scan, so a result counts only when every entry has the shape its scanner writes.
+func TestImageScanRefusesAResultWhoseEntriesAreNotTheScannersShape(t *testing.T) {
+	t.Parallel()
+
+	type doc = map[string]any
+
+	const modified = "ExperimentalModifiedFindings"
+
+	ref := scanRef("g0efilter")
+	results := func(entries ...any) doc { return doc{"Results": entries} }
+	matches := func(found ...any) doc { return doc{"matches": found} }
+	entry := func(field string, value any) doc {
+		out := doc{"Target": "app/g0efilter", "Class": "lang-pkgs", "Type": "gobinary"}
+		if field != "" {
+			out[field] = value
+		}
+
+		return out
+	}
+
+	for name, tc := range map[string]struct {
+		scanner string
+		doc     doc
+		valid   bool
+	}{
+		"Trivy, an entry for each target":            {"trivy", results(entry("", nil)), true},
+		"Trivy, an empty entry":                      {"trivy", results(doc{}), false},
+		"Trivy, an entry without its target":         {"trivy", results(entry("Target", "")), false},
+		"Trivy, findings that are not a list":        {"trivy", results(entry("Vulnerabilities", doc{})), false},
+		"Trivy, suppressions not of its shape":       {"trivy", results(entry(modified, []any{"x"})), false},
+		"Trivy, no results at all":                   {"trivy", doc{"Results": []any{}}, false},
+		"Trivy, no results key":                      {"trivy", doc{}, false},
+		"Grype, matches of its shape":                {"grype", matches(grypeMatch("CVE-2026-0001", "High", "a", "1")), true},
+		"Grype, a match that is not an object":       {"grype", matches("x"), false},
+		"Grype, a match without its artifact":        {"grype", matches(doc{"vulnerability": doc{}}), false},
+		"Grype, ignored matches that are not a list": {"grype", doc{"matches": []any{}, "ignoredMatches": doc{}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			doc := stamped(t, tc.scanner, mustJSON(t, tc.doc), ref, "amd64")
+
+			got := strings.TrimSpace(scanJQ(t, doc, "valid($scanner; $ref; $platform)",
+				"--arg", "scanner", tc.scanner, "--arg", "ref", ref, "--arg", "platform", "linux/amd64"))
+			if got != strconv.FormatBool(tc.valid) {
+				t.Errorf("valid = %s, want %v", got, tc.valid)
+			}
+		})
+	}
+}
+
+// One scan that cannot be read must not take the others down: its scan reads as giving
+// no result, and a critical another scanner found still fails the alert.
+func TestImageScanKeepsTheOtherScansWhenOneCannotBeRead(t *testing.T) {
+	t.Parallel()
+
+	// Of Grype's shape, but a fix that is not an object breaks reading its findings.
+	unreadable := mustJSON(t, map[string]any{"matches": []any{map[string]any{
+		"vulnerability": map[string]any{"id": "CVE-2026-0007", "severity": "High", "fix": "1.0"},
+		"artifact":      map[string]any{"name": "a", "version": "1"},
+	}}})
+
+	files := scanFiles(t, map[string]string{
+		"grype-g0efilter-amd64": unreadable, "grype-g0efilter-arm64": grypeResult(t, 0),
+		"trivy-g0efilter":            trivyResult(t, 0, trivyVuln("CVE-2026-0001", "CRITICAL", "stdlib", "v1.27.4", "")),
+		"grype-g0efilter-controller": grypeResult(t, 0), "trivy-g0efilter-controller": trivyResult(t, 0),
+	})
+	files["release.json"] = scanRelease
+
+	out, code := runScript(t, scanEnv(t, nil), imageScan, "alert", writeScanFiles(t, files))
+
+	for _, want := range []string{
+		"::warning::image-scan: incomplete coverage: g0efilter: grype amd64 gave no result for this image and platform",
+		"::error::image-scan: critical: g0efilter: CVE-2026-0001 in stdlib 1.27.4 on amd64 and arm64, found by Trivy",
+	} {
+		if code != 1 || !strings.Contains(out, want) {
+			t.Errorf("exit %d, want 1 with %q:\n%s", code, want, out)
+		}
+	}
+
+	raw := map[string]string{}
+
+	for name, content := range files {
+		if name != "release.json" {
+			raw[name] = content
+		}
+	}
+
+	badge := scanBadge(t, "g0efilter", raw)
+	if want := wantBadge("g0efilter", counted(1, 0, 0, 0, 0), "incomplete 2026-01-02"); !slices.Equal(badge, want) {
+		t.Errorf("badge sections = %v, want %v", badge, want)
 	}
 }

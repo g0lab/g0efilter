@@ -246,3 +246,108 @@ func renovateNameMatches(t *testing.T, pattern, name string) bool {
 
 	return matched
 }
+
+// renovateDep is one dependency as Renovate sees it, for evaluating its package rules.
+type renovateDep struct {
+	manager, datasource, name, file, depType string
+}
+
+// renovateMatcher reads one match key's entries for dep, or nil for a key the test does
+// not model.
+func renovateMatcher(t *testing.T, key string, dep renovateDep) func(entry string) bool {
+	t.Helper()
+
+	switch key {
+	case "matchPackageNames":
+		return func(pattern string) bool { return renovateNameMatches(t, pattern, dep.name) }
+	case "matchFileNames":
+		return func(pattern string) bool {
+			if prefix, recursive := strings.CutSuffix(pattern, "**"); recursive {
+				return strings.HasPrefix(dep.file, prefix)
+			}
+
+			matched, _ := path.Match(pattern, dep.file)
+
+			return matched
+		}
+	case "matchManagers":
+		return func(manager string) bool { return manager == dep.manager }
+	case "matchDatasources":
+		return func(datasource string) bool { return datasource == dep.datasource }
+	case "matchDepTypes":
+		return func(depType string) bool { return depType == dep.depType }
+	}
+
+	return nil
+}
+
+// renovateMatches reports whether a rule's match keys all hold for dep. A match key the
+// test does not model fails it, so a new kind of rule cannot be misjudged silently.
+func renovateMatches(t *testing.T, rule map[string]any, dep renovateDep) bool {
+	t.Helper()
+
+	for key, value := range rule {
+		if !strings.HasPrefix(key, "match") {
+			continue
+		}
+
+		hit := renovateMatcher(t, key, dep)
+		if hit == nil {
+			t.Fatalf("the rule %v uses %s, which this test does not model", rule["description"], key)
+		}
+
+		if !slices.ContainsFunc(asList(value), func(v any) bool { return hit(fmt.Sprint(v)) }) {
+			return false
+		}
+	}
+
+	return true
+}
+
+// renovateEnabled applies the rules in order, as Renovate does: the last match setting
+// enabled wins.
+func renovateEnabled(t *testing.T, rules []map[string]any, dep renovateDep) bool {
+	t.Helper()
+
+	enabled := true
+
+	for _, rule := range rules {
+		if on, set := rule["enabled"].(bool); set && renovateMatches(t, rule, dep) {
+			enabled = on
+		}
+	}
+
+	return enabled
+}
+
+// Renovate owns the g0efilter pins set-version.sh never rewrites: each workflow's action
+// and the filter image beside it, which must move together, and the E2E baseline release.
+func TestRenovateMovesTheG0efilterPinsSetVersionLeavesToIt(t *testing.T) {
+	t.Parallel()
+
+	var config struct {
+		PackageRules []map[string]any `json:"packageRules"`
+	}
+
+	err := json.Unmarshal([]byte(readFile(t, filepath.Join("..", "..", ".github", "renovate.json"))), &config)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		dep  renovateDep
+		want bool
+	}{
+		{renovateDep{"github-actions", "github-tags", "g0lab/g0efilter", ".github/workflows/test.yaml", "action"}, true},
+		{renovateDep{"custom.regex", "docker", "docker.io/g0lab/g0efilter", ".github/workflows/test.yaml", ""}, true},
+		{renovateDep{"custom.regex", "docker", "g0lab/g0efilter", "tests/e2e/internal/harness/config.go", ""}, true},
+		{renovateDep{
+			"kustomize", "github-tags", "g0lab/g0efilter", "deploy/kustomize/sidecar/kustomization.yaml", "",
+		}, false},
+		{renovateDep{"helm-values", "docker", "docker.io/g0lab/g0efilter", "deploy/helm/g0efilter/values.yaml", ""}, false},
+	} {
+		if got := renovateEnabled(t, config.PackageRules, tc.dep); got != tc.want {
+			t.Errorf("%s pin of %s in %s: enabled = %v, want %v", tc.dep.manager, tc.dep.name, tc.dep.file, got, tc.want)
+		}
+	}
+}

@@ -129,22 +129,26 @@ about a minute: the fixture answers with a 60-second TTL, the agent's floor.
 Phase 31 runs the candidate's production image beside the last release
 (`ReleaseImage` in `internal/harness/config.go`, which Renovate moves to each
 release), each with a bulk server on its own network that the policy allows by
-name. In alternating rounds it measures bulk HTTPS and HTTP downloads and new
-HTTPS connections a second, keeps each image's best, and fails when the candidate
-falls under `E2E_MIN_THROUGHPUT_RATIO` of the release. Measuring the release on the
-same host in the same run cancels out the host's speed; the floor leaves room for
-the noise left, which reached about 25% on a shared 4 vCPU VM. In `https` mode it also
-logs how the proxies compare with the kernel's direct path, an IP-allowlisted
-port on the same server. It needs no internet beyond pulling the release images.
+name. It measures bulk HTTPS and HTTP downloads and new HTTPS connections a
+second in rounds, each round running every image back to back. Each round's
+candidate result is divided by the release's from the same round, and the phase
+fails when the median of those ratios falls under `E2E_MIN_THROUGHPUT_RATIO`.
+Pairing within a round cancels out the host's speed and its drift between rounds,
+and the median ignores one disturbed round; the floor leaves room for the noise
+left, which reached about 25% on a shared 4 vCPU VM. In `https` mode it also logs
+how the proxies compare with the kernel's direct path, an IP-allowlisted port on
+the same server. It needs no internet beyond pulling the release images.
 
 It then loads each image alike: 2,000 new HTTPS connections at a concurrency of 64
-while two bulk downloads run. Against the release it checks the rates, the agent's
-CPU time per connection (`E2E_MAX_CPU_RATIO`) and its peak memory
-(`E2E_MAX_MEMORY_RATIO`); Docker's stats API reads both from the host side, so
-they work for the distroless release image. Both agents run under the memory
-limit the sidecar ships with, as in a pod, and the candidate must come through
-the load without being killed for memory or restarting. Phases 11 and 12 use that
-limit as their ceiling too.
+while two bulk downloads run. From each stressed round it pairs the rates, the
+agent's CPU time per connection (`E2E_MAX_CPU_RATIO`) and its peak memory
+(`E2E_MAX_MEMORY_RATIO` of the release's, plus 8 MiB) with the release's, all from
+that same round, and checks each median. Docker's stats API reads CPU and memory
+from the host side, so they work for the distroless release image. Both agents run
+under the memory limit the sidecar ships with, as in a pod, and the candidate must
+come through the load without being killed for memory or restarting. Phases 11
+and 12 use that limit as their ceiling too. Every round's values and ratios are
+logged.
 
 - A miss is measured once more, for the candidate and the image it missed against,
   and fails only if that misses too: a regression misses twice, where the host's
@@ -186,8 +190,9 @@ rejecting `NET_ADMIN` under `baseline`, sidecar ordering, real egress under
 containerd, denial Events, live policy reload, the example Helm chart, webhook
 injection, and the audit-to-block rollout. Last, it checks the fail-closed path:
 a sidecar given a policy it refuses exits and its app never starts, and a
-workload stays filtered while no agent serves, its process frozen from the node.
-The controller image rebuilds on every run; the agent image comes from
+workload stays filtered while no agent serves, its process frozen from the node:
+it cannot reach an in-cluster peer that an unfiltered pod reaches just before and
+after each attempt. The controller image rebuilds on every run; the agent image comes from
 `G0EFILTER_IMAGE`.
 
 CI runs them from `.github/workflows/test.yaml` on relevant pull requests,

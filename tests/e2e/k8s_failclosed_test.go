@@ -13,24 +13,104 @@ import (
 const (
 	refusedNamespace = "refused-policy"
 	sidecarWait      = 3 * time.Minute
+	peerNamespace    = "fail-closed-peer"
+	peerWait         = time.Minute
 )
+
+// controlledPeer runs, for the workload named name, a pod answering HTTP on 80 and TCP
+// on 8080, and an unfiltered pod beside it: the control path that shows the peer is up.
+func controlledPeer(t *testing.T, cluster *harness.K3sCluster, name string) (string, string) {
+	t.Helper()
+
+	cluster.ApplyManifest(t, fmt.Sprintf(`
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: %[1]s
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: peer-%[2]s
+  namespace: %[1]s
+  labels:
+    app: peer-%[2]s
+spec:
+  containers:
+    - name: peer
+      image: %[3]s
+      command:
+        - sh
+        - -c
+        - |
+          reply='HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok'
+          serve() { while true; do printf "$reply" | nc -l -p "$1"; done; }
+          serve 80 & serve 8080
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: control-%[2]s
+  namespace: %[1]s
+  labels:
+    app: control-%[2]s
+spec:
+  containers:
+    - name: control
+      image: %[3]s
+      command: ['sh', '-c', 'sleep infinity']
+`, peerNamespace, name, harness.TesterImage))
+
+	t.Cleanup(func() {
+		_, _ = cluster.TryKubectl("delete", "pod", "-n", peerNamespace, "peer-"+name, "control-"+name, "--wait=false")
+	})
+
+	cluster.WaitForPodReady(t, peerNamespace, "app=peer-"+name)
+
+	return strings.TrimSpace(cluster.Get(t, peerNamespace, "pod", "peer-"+name, "{.status.podIP}")),
+		cluster.WaitForPodReady(t, peerNamespace, "app=control-"+name)
+}
 
 // The rules live in the pod's network namespace, not the agent, so egress stays closed
 // while no agent serves: its process frozen, unable to proxy or change them.
 func noServingAgentKeepsTheWorkloadFiltered(t *testing.T, cluster *harness.K3sCluster, namespace, pod string) {
 	t.Helper()
 
+	peer, control := controlledPeer(t, cluster, namespace)
+
+	// No policy names the peer: one probe is a port the proxies own, one a port they do not.
+	probes := [][]string{
+		{"curl", "-fsS", "-o", "/dev/null", "--max-time", "5", "http://" + peer + "/"},
+		{"nc", "-z", "-w", "3", peer, "8080"},
+	}
+
+	reachable := func(t *testing.T, probe []string) {
+		t.Helper()
+
+		harness.Eventually(t, peerWait, time.Second, func() (bool, string) {
+			out, ok := cluster.Exec(t, peerNamespace, control, "control", probe...)
+
+			return ok, fmt.Sprintf("the unfiltered control pod could not run %v against the peer: %s", probe, out)
+		})
+	}
+
+	for _, probe := range probes {
+		reachable(t, probe)
+	}
+
 	cluster.FreezeSidecar(t, namespace, pod, "g0efilter", func(t *testing.T) {
 		t.Helper()
 
-		// No policy in this phase names either destination.
-		if out, ok := cluster.Exec(t, namespace, pod, "app",
-			"curl", "-fsS", "-o", "/dev/null", "--max-time", "5", "https://unlisted.g0lab.com"); ok {
-			t.Errorf("a host the policy does not name was reachable with no agent serving: %s", out)
-		}
+		// The peer answers the control path either side of each attempt, so a refusal is
+		// the filter's, not the peer's.
+		for _, probe := range probes {
+			reachable(t, probe)
 
-		if out, ok := cluster.Exec(t, namespace, pod, "app", "nc", "-z", "-w", "3", "1.1.1.1", "853"); ok {
-			t.Errorf("an address the policy does not name was reachable with no agent serving: %s", out)
+			if out, ok := cluster.Exec(t, namespace, pod, "app", probe...); ok {
+				t.Errorf("%v reached the peer with no agent serving: %s", probe, out)
+			}
+
+			reachable(t, probe)
 		}
 	})
 

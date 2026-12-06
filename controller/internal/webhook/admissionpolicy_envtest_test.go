@@ -160,9 +160,18 @@ func injectedPod(t *testing.T, namespace string) *corev1.Pod {
 
 	patched.Namespace = namespace
 	patched.ResourceVersion = ""
+	// The default image is the last release, which predates the floor until the next one.
+	sidecarOf(patched).Image = floorSidecar
 
 	return patched
 }
+
+const (
+	// floorSidecar is the first release whose agent enforces ENFORCE_FLOOR, the
+	// policy's minimumVersion, so it is the oldest a mandatory namespace admits.
+	floorSidecar    = "docker.io/g0lab/g0efilter:v0.11.3"
+	preFloorSidecar = "docker.io/g0lab/g0efilter:v0.11.2"
+)
 
 func app(subject *corev1.Pod) *corev1.Container {
 	return &subject.Spec.Containers[0]
@@ -182,12 +191,13 @@ func sidecarImage(image string) func(*corev1.Pod) {
 
 func admittedInAMandatoryNamespace() map[string]func(*corev1.Pod) {
 	return map[string]func(*corev1.Pod){
-		"what the webhook injects":     func(*corev1.Pod) {},
-		"a container dropping ALL":     func(p *corev1.Pod) { app(p).SecurityContext = dropping("ALL") },
-		"a container dropping all":     func(p *corev1.Pod) { app(p).SecurityContext = dropping("all") },
-		"a baseline capability add":    appAdds("CHOWN"),
-		"the sidecar pinned by digest": sidecarImage("ghcr.io/g0lab/g0efilter@sha256:" + strings.Repeat("a", 64)),
-		"a shared process namespace":   func(p *corev1.Pod) { p.Spec.ShareProcessNamespace = new(true) },
+		"what the webhook injects":  func(*corev1.Pod) {},
+		"a container dropping ALL":  func(p *corev1.Pod) { app(p).SecurityContext = dropping("ALL") },
+		"a container dropping all":  func(p *corev1.Pod) { app(p).SecurityContext = dropping("all") },
+		"a baseline capability add": appAdds("CHOWN"),
+		"the sidecar by release and digest": sidecarImage("ghcr.io/g0lab/g0efilter:v0.12.0@sha256:" +
+			strings.Repeat("a", 64)),
+		"a shared process namespace": func(p *corev1.Pod) { p.Spec.ShareProcessNamespace = new(true) },
 	}
 }
 
@@ -198,8 +208,15 @@ func refusedSidecars() map[string]func(*corev1.Pod) {
 			early := corev1.Container{Name: "early", Image: "early:1", SecurityContext: dropping("ALL")}
 			p.Spec.InitContainers = append([]corev1.Container{early}, p.Spec.InitContainers...)
 		},
-		"a sidecar from another registry":        sidecarImage("quay.io/g0lab/g0efilter:test"),
-		"a sidecar from a look-alike repository": sidecarImage("docker.io/g0lab/g0efilter-fork:test"),
+		"a sidecar from another registry":        sidecarImage("quay.io/g0lab/g0efilter:v0.12.0"),
+		"a sidecar from a look-alike repository": sidecarImage("docker.io/g0lab/g0efilter-fork:v0.12.0"),
+		// Each of these runs an agent the policy cannot show enforces ENFORCE_FLOOR.
+		"a sidecar from before the floor": sidecarImage(preFloorSidecar),
+		"a sidecar by digest alone":       sidecarImage("ghcr.io/g0lab/g0efilter@sha256:" + strings.Repeat("a", 64)),
+		"a sidecar by a moving tag":       sidecarImage("docker.io/g0lab/g0efilter:latest"),
+		"a sidecar by a pre-release tag":  sidecarImage("docker.io/g0lab/g0efilter:v0.12.0-rc.1"),
+		"a sidecar by a patch below the floor": sidecarImage("docker.io/g0lab/g0efilter:v0.11.2@sha256:" +
+			strings.Repeat("a", 64)),
 		"a sidecar in audit mode": func(p *corev1.Pod) {
 			for idx := range sidecarOf(p).Env {
 				if sidecarOf(p).Env[idx].Name == "ENFORCE" {
@@ -323,8 +340,9 @@ func runningPodChanges() []podChange {
 
 	return []podChange{
 		{"a label change", func(p *corev1.Pod) { p.Labels["tier"] = "front" }, false, true},
-		{"an allowed sidecar image", sidecarImage("ghcr.io/g0lab/g0efilter:test"), false, true},
-		{"another sidecar image", sidecarImage("quay.io/g0lab/g0efilter:test"), false, false},
+		{"a later release of the sidecar", sidecarImage("ghcr.io/g0lab/g0efilter:v0.12.0"), false, true},
+		{"a release of the sidecar from before the floor", sidecarImage(preFloorSidecar), false, false},
+		{"another sidecar image", sidecarImage("quay.io/g0lab/g0efilter:v0.12.0"), false, false},
 		{"a hardened debug container", withDebugger(hardened, ""), true, true},
 		{"a debug container keeping NET_RAW", withDebugger(nil, ""), true, false},
 		{"the general profile's SYS_PTRACE", withDebugger(general, ""), true, false},

@@ -82,13 +82,29 @@ def scanners: ["grype", "trivy"];
 
 def arch: sub("^linux/"; "");
 
+def objects_or_absent: . == null or (type == "array" and all(.[]; type == "object"));
+
+# A Grype match, or a Trivy result entry, of the shape each scanner writes: an empty or
+# truncated entry would otherwise read as a clean scan.
+def grype_match: type == "object" and (.vulnerability | type == "object") and (.artifact | type == "object");
+
+def trivy_result:
+  type == "object"
+  and (.Target | type == "string" and . != "")
+  and (.Class | type == "string" and . != "")
+  and (.Type | type == "string")
+  and (.Vulnerabilities | objects_or_absent)
+  and (.ExperimentalModifiedFindings | objects_or_absent);
+
 # valid($scanner; $ref; $platform): whether a result is $scanner's own output for
 # exactly $ref on $platform. An empty object, another tool's output or another image's
-# must never count as a clean scan.
+# must never count as a clean scan. An image always yields Trivy results (its OS
+# packages and binaries), so none at all reads as a scan that did not finish.
 def valid($scanner; $ref; $platform):
   type == "object"
   and if $scanner == "grype" then
-      (.matches | type == "array")
+      (.matches | type == "array" and all(.[]; grype_match))
+      and (.ignoredMatches == null or (.ignoredMatches | type == "array" and all(.[]; grype_match)))
       and .descriptor.name == "grype"
       and .source.type == "image"
       and (.source.target.userInput | type == "string" and sub("^registry:"; "") == $ref)
@@ -97,7 +113,7 @@ def valid($scanner; $ref; $platform):
       .SchemaVersion == 2
       and .ArtifactType == "container_image"
       and .ArtifactName == $ref
-      and (.Results // [] | type == "array")
+      and (.Results | type == "array" and length > 0 and all(.[]; trivy_result))
       and .Metadata.ImageConfig.architecture == ($platform | arch)
     else false end;
 
@@ -120,7 +136,8 @@ def justified($verdicts):
 
 # summary: the release and each scan, from $files: release.json, IMAGE.openvex.json and
 # each SCANNER-IMAGE-ARCH.json that finished. A scan is ok, missing, or invalid when its
-# file is not that scanner's result for that image and platform.
+# file is not that scanner's result for that image and platform or cannot be read; one
+# bad scan never stops the others' findings reaching the badge, report and alert.
 def summary($files; $date; $grype_image; $trivy_image; $platforms):
   $files["release.json"] as $release
   | {
@@ -136,9 +153,13 @@ def summary($files; $date; $grype_image; $trivy_image; $platforms):
           | "\($scanner)-\($name)-\($platform | arch).json" as $file
           | {scanner: $scanner, platform: ($platform | arch | clean)}
             + if ($files | has($file) | not) then {status: "missing", findings: [], suppressed: []}
-              elif ($files[$file] | valid($scanner; $ref; $platform)) then
-                {status: "ok"} + ($files[$file] | normalised($scanner) | .suppressed |= map(justified($verdicts)))
-              else {status: "invalid", findings: [], suppressed: []} end]
+              else
+                try (
+                  if $files[$file] | valid($scanner; $ref; $platform) | not then error("not this scan's result")
+                  else {status: "ok"} + ($files[$file] | normalised($scanner) | .suppressed |= map(justified($verdicts)))
+                  end
+                ) catch {status: "invalid", findings: [], suppressed: []}
+              end]
       }]
     };
 

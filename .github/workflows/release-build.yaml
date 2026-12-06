@@ -110,11 +110,17 @@ jobs:
 
       # Binaries, archives and images take their timestamps from the commit, not the build.
       - name: Build release artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: scripts/release.sh artifacts "$GITHUB_REF_NAME"
 
       # Under the version tag alone: the publish job moves vMAJOR and latest.
       - name: Build, push and sign images
         id: images
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # renovate: datasource=docker
+          SBOM_GENERATOR: 'docker.io/docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430'
         run: scripts/release.sh images "$GITHUB_REF_NAME"
 
       - name: Create the draft release

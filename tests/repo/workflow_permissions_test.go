@@ -20,7 +20,7 @@ func TestEveryWorkflowDeclaresTopLevelPermissionsThatGrantNoWrite(t *testing.T) 
 		}
 
 		var parsed struct {
-			Permissions *yaml.Node `yaml:"permissions"`
+			Permissions any `yaml:"permissions"`
 		}
 
 		err = yaml.Unmarshal(content, &parsed)
@@ -28,19 +28,68 @@ func TestEveryWorkflowDeclaresTopLevelPermissionsThatGrantNoWrite(t *testing.T) 
 			t.Fatalf("parse %s: %v", name, err)
 		}
 
-		switch permissions := parsed.Permissions; {
-		case permissions == nil:
-			t.Errorf("%s declares no top-level permissions", filepath.Base(name))
-		case permissions.Kind == yaml.ScalarNode:
-			if permissions.Value != "read-all" {
-				t.Errorf("%s grants %q at the top level", filepath.Base(name), permissions.Value)
-			}
-		default:
-			for i := 1; i < len(permissions.Content); i += 2 {
-				if scope := permissions.Content[i-1].Value; permissions.Content[i].Value == "write" {
-					t.Errorf("%s grants %s: write at the top level", filepath.Base(name), scope)
-				}
+		for _, problem := range topLevelWrites(parsed.Permissions) {
+			t.Errorf("%s %s", filepath.Base(name), problem)
+		}
+	}
+}
+
+// topLevelWrites lists what a workflow's top-level permissions grant beyond reading.
+func topLevelWrites(permissions any) []string {
+	switch permissions := permissions.(type) {
+	case nil:
+		return []string{"declares no top-level permissions"}
+	case string:
+		if permissions != "read-all" {
+			return []string{"grants " + permissions + " at the top level"}
+		}
+	case map[string]any:
+		var writes []string
+
+		for scope, level := range permissions {
+			if level == "write" {
+				writes = append(writes, "grants "+scope+": write at the top level")
 			}
 		}
+
+		return writes
+	default:
+		return []string{"declares top-level permissions of an unknown shape"}
+	}
+
+	return nil
+}
+
+func TestTopLevelPermissionsThatGrantAWriteAreRefused(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		permissions string
+		refused     bool
+	}{
+		"none":             {"permissions: {}", false},
+		"read":             {"permissions:\n  contents: read", false},
+		"read-all":         {"permissions: read-all", false},
+		"undeclared":       {"name: x", true},
+		"a write":          {"permissions:\n  contents: read\n  pull-requests: write", true},
+		"write-all":        {"permissions: write-all", true},
+		"an unknown shape": {"permissions: [contents]", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var parsed struct {
+				Permissions any `yaml:"permissions"`
+			}
+
+			err := yaml.Unmarshal([]byte(tc.permissions), &parsed)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := topLevelWrites(parsed.Permissions); (len(got) > 0) != tc.refused {
+				t.Errorf("topLevelWrites = %v, want refused: %v", got, tc.refused)
+			}
+		})
 	}
 }

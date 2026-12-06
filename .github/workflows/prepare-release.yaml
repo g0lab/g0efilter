@@ -10,9 +10,7 @@ on:
         required: false
         type: string
 
-permissions:
-  contents: write  # Create the signed version bump commit and its branch.
-  pull-requests: write  # Open the release preparation PR.
+permissions: {}
 
 concurrency:
   group: prepare-release
@@ -23,6 +21,9 @@ jobs:
     name: Update version and open PR
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write  # Create the signed version bump commit and its branch.
+      pull-requests: write  # Open the release preparation PR.
     env:
       DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       GOWORK: 'off'
@@ -33,10 +34,12 @@ jobs:
           image: 'docker.io/g0lab/g0efilter:v0.11.0@sha256:60296c903d3fbf9d9fadac5200541932af9060c0cbfabd54596b8e84a99e373e'
           egress-policy: audit
 
+      # The commit and pull request steps pass the token themselves, so git keeps none.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set version
         id: version

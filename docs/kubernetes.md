@@ -579,6 +579,10 @@ In such a namespace:
     `mandatory.allowedImages`, in `block` enforcement with `ENFORCE_FLOOR=block`
     and adding only `NET_ADMIN`, and its policy volume comes from a ConfigMap the
     controller names;
+  - the sidecar image names a release that enforces `ENFORCE_FLOOR`: a
+    `vX.Y.Z` tag at or after the policy's `minimumVersion`, optionally pinned as
+    `vX.Y.Z@sha256:...`. A bare digest, `latest`, a major tag or a pre-release
+    is refused, since none shows the release;
   - every other container, init and debug containers included, drops `NET_RAW`
     and `NET_ADMIN` (or `ALL`), is not privileged and adds only capabilities the
     Pod Security `baseline` profile allows, so never `SYS_PTRACE`;
@@ -586,9 +590,11 @@ In such a namespace:
     `hostPath` volume, carries no opt-out, and its namespace also has the
     webhook's label;
   - no debug container targets the sidecar.
-- On a running pod it refuses a sidecar image outside the list, and debug
-  containers as above: use `kubectl debug --profile=baseline` or
-  `--profile=restricted`, since `general` adds `SYS_PTRACE`.
+- On a running pod it refuses a change of sidecar image to one it would not
+  admit, and debug containers as above: use `kubectl debug --profile=baseline` or
+  `--profile=restricted`, since `general` adds `SYS_PTRACE`. A pod admitted before
+  the policy keeps its image until it restarts; the `EgressPolicy` status lists
+  pods that need a restart in `outOfDatePods`.
 - An `EgressPolicy` asking for `enforcement: audit` is refused at admission. If
   the namespace is labelled after such a policy was admitted, the controller
   renders `block` into its ConfigMap, so running pods reload to block, and

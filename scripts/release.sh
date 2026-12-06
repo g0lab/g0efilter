@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # release.sh STEP TAG [IMAGES]: one step of the release of TAG, a plain vX.Y.Z on HEAD.
 #   artifacts  builds the binaries, then dist/ archives, checksums.txt and its Cosign bundle
-#   images     builds, pushes and signs the images under TAG alone, and writes their
-#              digests to GITHUB_OUTPUT as images=IMAGES
+#   images     builds, pushes and signs the images under TAG alone, their SBOMs from the
+#              pinned SBOM_GENERATOR, and writes their digests to GITHUB_OUTPUT as images=IMAGES
 #   draft      creates or refreshes TAG's draft GitHub release with grouped notes and dist/
 #   sboms      adds to the draft the SPDX document each image in IMAGES carries, per platform
 #   provenance adds to the draft KIND's attestation BUNDLE, as KIND.intoto.jsonl
@@ -10,7 +10,8 @@
 #              each attached VEX document, SBOM and provenance is the one the release made
 #   publish    publishes the draft
 #   promote    moves vMAJOR and latest to the digests in IMAGES
-# Nothing a user follows (a published release, vMAJOR, latest) moves before verify passes.
+# Nothing a user follows (a published release, vMAJOR, latest) moves before verify passes,
+# and artifacts and images refuse a release that is already published.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -92,7 +93,26 @@ date="$(TZ=UTC git log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd)"
 # BuildKit stamps image and attestation times from this.
 export SOURCE_DATE_EPOCH="$epoch"
 
+# SECURITY: a published release's attached SBOMs, VEX and provenance describe the
+# digests it shipped, so a rerun must refuse before it builds, signs or pushes anything.
+refuse_published() {
+  need gh
+  [ -n "${GITHUB_REPOSITORY:-}" ] || fail "GITHUB_REPOSITORY is not set"
+  local state
+  state="$(release_state)" || exit 1
+  [ "$state" != published ] ||
+    fail "$tag is already published; re-run only the jobs after publish, or cut the next release"
+}
+
+# SBOM_GENERATOR is BuildKit's SBOM scanner image, pinned so the attached SBOMs come
+# from a known build of it rather than whatever its floating tag points at.
+sbom_generator() {
+  [[ "${SBOM_GENERATOR:-}" =~ ^[a-z0-9.-]+(/[a-z0-9._-]+)+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]] ||
+    fail "SBOM_GENERATOR '${SBOM_GENERATOR:-}' is not pinned as image:tag@sha256:digest"
+}
+
 artifacts() {
+  refuse_published
   need go tar gzip sha256sum cosign
   # A dirty tree would mark the binaries' embedded VCS stamp as modified.
   [ -z "$(git status --porcelain)" ] || fail "the working tree has uncommitted changes"
@@ -142,6 +162,8 @@ artifacts() {
 }
 
 images() {
+  sbom_generator
+  refuse_published
   need docker jq cosign
   local spec name containerfile binaries description context platform binary repo
   local result='{}'
@@ -161,7 +183,7 @@ images() {
     for repo in "${REGISTRIES[@]}"; do
       args+=(-t "$repo/$name:$tag")
     done
-    args+=(--push --attest=type=sbom --iidfile=id.txt --metadata-file=metadata.json)
+    args+=(--push "--attest=type=sbom,generator=$SBOM_GENERATOR" --iidfile=id.txt --metadata-file=metadata.json)
     # Labels go on each image config, annotations on the index; keys sorted.
     local metadata=(
       "org.opencontainers.image.created=$date"

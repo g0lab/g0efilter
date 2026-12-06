@@ -50,7 +50,10 @@
   of it are answered, where it half-closed towards the server at once.
 - **Mandatory admission.** A capability drop counts only under its plain name
   (`NET_RAW`, `ALL`), as Kubernetes writes them; `CAP_NET_RAW` or `CAP_ALL` no
-  longer satisfies the policy, and the webhook adds the plain drop.
+  longer satisfies the policy, and the webhook adds the plain drop. The sidecar
+  image must be tagged with this release or later (`vX.Y.Z`, optionally
+  `@sha256:...`), since earlier agents ignore `ENFORCE_FLOOR`: a sidecar pinned
+  by digest alone, by `latest`, or to an older release is refused.
 - **Memory.** Where its container has a memory limit, the agent sets Go's soft
   limit to three quarters of it unless `GOMEMLIMIT` is set, so a burst makes it
   collect garbage harder before the kernel would kill it. The sidecar's limit
