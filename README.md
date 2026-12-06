@@ -152,7 +152,7 @@ changing the workload manifests.
 
 ```yaml
 components:
-  - github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.2
+  - github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v0.11.3
 ```
 
 The component patches Deployment, StatefulSet, DaemonSet, ReplicaSet, Job and CronJob.

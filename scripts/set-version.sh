@@ -89,17 +89,20 @@ echo "$NEW" > VERSION
 
 # Matched on the surrounding context so prose is left alone: "g0efilter v0.8.0 or
 # later" states when a requirement began and must not move with the release.
+# Test files are skipped, as tests/repo/version_test.go skips them: they name the
+# releases they test, such as the last one before the mandatory floor.
+OLD_RE="${OLD//./\\.}"
 while IFS= read -r file; do
   [ -f "$file" ] || continue
   sed -i \
-    -e "s|\(g0lab/g0efilter[a-z-]*:\)v$OLD|\1v$NEW|g" \
-    -e "s|\(g0lab/g0efilter/v\)$OLD|\1$NEW|g" \
-    -e "s|\(?ref=\)v$OLD|\1v$NEW|g" \
-    -e "s|\(newTag: \)v$OLD|\1v$NEW|g" \
-    -e "s|\(tag: \)v$OLD|\1v$NEW|g" \
-    -e "s|\(appVersion: \)'\?v\?$OLD'\?|\1'$NEW'|g" \
+    -e "s|\(g0lab/g0efilter[a-z-]*:\)v$OLD_RE\b|\1v$NEW|g" \
+    -e "s|\(g0lab/g0efilter/v\)$OLD_RE\b|\1$NEW|g" \
+    -e "s|\(?ref=\)v$OLD_RE\b|\1v$NEW|g" \
+    -e "s|\(newTag: \)v$OLD_RE\b|\1v$NEW|g" \
+    -e "s|\(tag: \)v$OLD_RE\b|\1v$NEW|g" \
+    -e "s|\(appVersion: \)'\?v\?$OLD_RE\b'\?|\1'$NEW'|g" \
     "$file"
-done < <(git ls-files 'deploy/**' 'docs/**' 'examples/**' 'controller/**' README.md)
+done < <(git ls-files -- 'deploy/**' 'docs/**' 'examples/**' 'controller/**' README.md ':!*_test.go')
 
 # Keep the charts and application release aligned.
 for chart in "${CHARTS[@]}"; do
