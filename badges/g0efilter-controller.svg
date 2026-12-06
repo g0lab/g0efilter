@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="475" height="20" role="img" aria-label="controller vulns (amd64, arm64) | critical 0 | high 0 | medium 0 | low 0 | 2026-12-06">
+<title>controller vulns (amd64, arm64) | critical 0 | high 0 | medium 0 | low 0 | 2026-12-06</title>
+<linearGradient id="s" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient>
+<clipPath id="r"><rect width="475" height="20" rx="3" fill="#fff"/></clipPath>
+<g clip-path="url(#r)">
+<rect x="0" width="191" height="20" fill="#555"/>
+<rect x="191" width="57" height="20" fill="#e05d44"/>
+<rect x="248" width="45" height="20" fill="#fe7d37"/>
+<rect x="293" width="66" height="20" fill="#dfb317"/>
+<rect x="359" width="40" height="20" fill="#a4a61d"/>
+<rect x="399" width="76" height="20" fill="#9f9f9f"/>
+<rect width="475" height="20" fill="url(#s)"/>
+</g>
+<g fill="#fff" text-anchor="middle" font-family="Verdana,Geneva,DejaVu Sans,sans-serif" text-rendering="geometricPrecision" font-size="11">
+<text x="95.5" y="15" fill="#010101" fill-opacity=".3" textLength="180.2">controller vulns (amd64, arm64)</text>
+<text x="95.5" y="14" textLength="180.2">controller vulns (amd64, arm64)</text>
+<text x="219.5" y="15" fill="#010101" fill-opacity=".3" textLength="47">critical 0</text>
+<text x="219.5" y="14" textLength="47">critical 0</text>
+<text x="270.5" y="15" fill="#010101" fill-opacity=".3" textLength="34.7">high 0</text>
+<text x="270.5" y="14" textLength="34.7">high 0</text>
+<text x="326" y="15" fill="#010101" fill-opacity=".3" textLength="55.7">medium 0</text>
+<text x="326" y="14" textLength="55.7">medium 0</text>
+<text x="379" y="15" fill="#010101" fill-opacity=".3" textLength="29.5">low 0</text>
+<text x="379" y="14" textLength="29.5">low 0</text>
+<text x="437" y="15" fill="#010101" fill-opacity=".3" textLength="65.9">2026-12-06</text>
+<text x="437" y="14" textLength="65.9">2026-12-06</text>
+</g>
+</svg>
