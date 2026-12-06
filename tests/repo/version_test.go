@@ -2,6 +2,7 @@ package repo_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -81,6 +82,66 @@ func TestPinnedVersionsMatchVERSION(t *testing.T) {
 						name, match[1], want, want)
 				}
 			}
+		}
+	}
+}
+
+// set-version.sh must move every pin form checked above, in each tree scanned, and leave
+// test files and releases that only share the old version's prefix alone.
+func TestSetVersionMovesEveryCheckedPinAndNothingElse(t *testing.T) {
+	t.Parallel()
+
+	const pins = "image: docker.io/g0lab/g0efilter:v1.2.3\n" +
+		"component: github.com/g0lab/g0efilter//deploy/kustomize/sidecar?ref=v1.2.3\n" +
+		"crds: https://raw.githubusercontent.com/g0lab/g0efilter/v1.2.3/deploy/crds/a.yaml\n" +
+		"newTag: v1.2.3\n" +
+		"tag: v1.2.3\n"
+
+	files := map[string]string{
+		"scripts/set-version.sh":      readFile(t, filepath.Join("..", "..", "scripts", "set-version.sh")),
+		"VERSION":                     "1.2.3\n",
+		"deploy/helm/demo/Chart.yaml": "name: demo\nversion: 1.2.3\nappVersion: '1.2.3'\n",
+		"docs/later.md":               "image: docker.io/g0lab/g0efilter:v1.2.30\n",
+	}
+	moved := map[string]bool{"VERSION": true, "deploy/helm/demo/Chart.yaml": true}
+
+	for _, tree := range versionScanned {
+		name := tree
+		if strings.HasSuffix(tree, "/") {
+			name += "pins.yaml"
+			files[tree+"pins_test.go"] = pins
+		}
+
+		files[name], moved[name] = pins, true
+	}
+
+	root := t.TempDir()
+
+	for name, content := range files {
+		writeTreeFile(t, filepath.Join(root, name), content)
+	}
+
+	gitIn(t, root, "init", "-q")
+	gitIn(t, root, "add", "-A")
+
+	//nolint:gosec // the test's copy of the script, with no arguments
+	cmd := exec.CommandContext(t.Context(), "bash", filepath.Join(root, "scripts", "set-version.sh"))
+	cmd.Dir = root
+	cmd.Env = []string{"HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "PATH=" + os.Getenv("PATH")}
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("set-version.sh: %v\n%s", err, out)
+	}
+
+	for name, before := range files {
+		want := before
+		if moved[name] {
+			want = strings.ReplaceAll(before, "1.2.3", "1.2.4")
+		}
+
+		if got := readFile(t, filepath.Join(root, name)); got != want {
+			t.Errorf("%s after set-version.sh:\n%s\nwant:\n%s", name, got, want)
 		}
 	}
 }

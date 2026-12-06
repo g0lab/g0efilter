@@ -160,7 +160,7 @@ func injectedPod(t *testing.T, namespace string) *corev1.Pod {
 
 	patched.Namespace = namespace
 	patched.ResourceVersion = ""
-	// The default image is the last release, which predates the floor until the next one.
+	// The webhook's default moves with each release, and may predate a floor raised for the next.
 	sidecarOf(patched).Image = floorSidecar
 
 	return patched
@@ -170,7 +170,7 @@ const (
 	// floorSidecar is the first release whose agent enforces ENFORCE_FLOOR, the
 	// policy's minimumVersion, so it is the oldest a mandatory namespace admits.
 	floorSidecar    = "docker.io/g0lab/g0efilter:v0.11.3"
-	preFloorSidecar = "docker.io/g0lab/g0efilter:v0.11.3"
+	preFloorSidecar = "docker.io/g0lab/g0efilter:v0.11.2"
 )
 
 func app(subject *corev1.Pod) *corev1.Container {
@@ -215,7 +215,7 @@ func refusedSidecars() map[string]func(*corev1.Pod) {
 		"a sidecar by digest alone":       sidecarImage("ghcr.io/g0lab/g0efilter@sha256:" + strings.Repeat("a", 64)),
 		"a sidecar by a moving tag":       sidecarImage("docker.io/g0lab/g0efilter:latest"),
 		"a sidecar by a pre-release tag":  sidecarImage("docker.io/g0lab/g0efilter:v0.12.0-rc.1"),
-		"a sidecar by a patch below the floor": sidecarImage("docker.io/g0lab/g0efilter:v0.11.3@sha256:" +
+		"a sidecar by a patch below the floor": sidecarImage(preFloorSidecar + "@sha256:" +
 			strings.Repeat("a", 64)),
 		"a sidecar in audit mode": func(p *corev1.Pod) {
 			for idx := range sidecarOf(p).Env {

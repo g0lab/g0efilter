@@ -336,27 +336,30 @@ func releaseCheckout(t *testing.T) string {
 		writeTreeFile(t, filepath.Join(root, name), content)
 	}
 
-	git := func(args ...string) {
-		//nolint:gosec // git with test-chosen arguments
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{
-			"-c", "user.name=test", "-c", "user.email=test@example.test",
-			"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
-		}, args...)...)
-		cmd.Dir = root
-		cmd.Env = []string{"HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "PATH=/usr/bin:/bin"}
-
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-
-	git("init", "-q")
-	git("add", "-A")
-	git("commit", "-qm", "release")
-	git("tag", "v1.2.3")
+	gitIn(t, root, "init", "-q")
+	gitIn(t, root, "add", "-A")
+	gitIn(t, root, "commit", "-qm", "release")
+	gitIn(t, root, "tag", "v1.2.3")
 
 	return root
+}
+
+// gitIn runs git in root, a test's own repository, with no user or system config.
+func gitIn(t *testing.T, root string, args ...string) {
+	t.Helper()
+
+	//nolint:gosec // git with test-chosen arguments
+	cmd := exec.CommandContext(t.Context(), "git", append([]string{
+		"-c", "user.name=test", "-c", "user.email=test@example.test",
+		"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
+	}, args...)...)
+	cmd.Dir = root
+	cmd.Env = []string{"HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "PATH=/usr/bin:/bin"}
+
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
 }
 
 func writeTreeFile(t *testing.T, path, content string) {
