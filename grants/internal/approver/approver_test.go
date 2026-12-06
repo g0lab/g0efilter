@@ -364,6 +364,7 @@ func TestARequestOutsideTheWorkloadsLimitsIsRefused(t *testing.T) {
 		"a never-granted subdomain":      wire.Request{Workload: "agent-one", Host: "a.paste.example", Reason: "x"},
 		"a never-granted host and a dot": wire.Request{Workload: "agent-one", Host: "PASTE.example.", Reason: "x"},
 		"a never-granted host and dots":  wire.Request{Workload: "agent-one", Host: "paste.example..", Reason: "x"},
+		"a never-granted host, a space":  wire.Request{Workload: "agent-one", Host: "paste.example .", Reason: "x"},
 		"a wildcard":                     wire.Request{Workload: "agent-one", Host: "*.example.com", Reason: "x"},
 		"an IP address":                  wire.Request{Workload: "agent-one", Host: "192.0.2.1", Reason: "x"},
 		"no reason":                      wire.Request{Workload: "agent-one", Host: "api.example.com"},

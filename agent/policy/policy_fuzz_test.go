@@ -71,7 +71,7 @@ func FuzzParseDomainRule(f *testing.F) {
 	for _, seed := range []string{
 		"example.com", "*.example.com", "tcp/example.com:443", "udp/a.example.com:53",
 		`/^api\.example\.com$/`, `/^a:b$/`, "example.com:0", "example.com:99999",
-		"*", "", ".", "..", "a..b", "xn--nxasmq6b.example", "EXAMPLE.COM",
+		"*", "", ".", "..", "a..b", "xn--nxasmq6b.example", "EXAMPLE.COM", "tcp/ example.com :443",
 	} {
 		f.Add(seed)
 	}
@@ -82,8 +82,8 @@ func FuzzParseDomainRule(f *testing.F) {
 			return
 		}
 
-		if rule.Pattern == "" {
-			t.Fatalf("%q parsed to an empty pattern", entry)
+		if rule.Pattern == "" || strings.TrimSpace(rule.Pattern) != rule.Pattern {
+			t.Fatalf("%q parsed to the pattern %q, not the name validated", entry, rule.Pattern)
 		}
 
 		assertConstraint(t, entry, rule.Proto, rule.Port)

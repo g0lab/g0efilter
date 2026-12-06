@@ -120,6 +120,8 @@ func TestParseDomainRule(t *testing.T) {
 		{"wildcard with port", "*.example.com:443", DomainRule{Pattern: "*.example.com", Proto: "tcp", Port: 443}},
 		{"bare wildcard", "*.example.com", DomainRule{Pattern: "*.example.com"}},
 		{"regex with port", `/^api\..*\.com$/:443`, DomainRule{Pattern: `/^api\..*\.com$/`, Proto: "tcp", Port: 443}},
+		{"space before the port", "example.com :443", DomainRule{Pattern: "example.com", Proto: "tcp", Port: 443}},
+		{"tab after the protocol", "tcp/\texample.com:443", DomainRule{Pattern: "example.com", Proto: "tcp", Port: 443}},
 	}
 
 	for _, tt := range tests {

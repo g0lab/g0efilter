@@ -162,6 +162,10 @@ func ParseDomainRule(entry string) (DomainRule, error) {
 		return DomainRule{}, err
 	}
 
+	// SECURITY: return the name validated, not "host " from "host :443", or a
+	// string check such as the grants never list misses the host enforced.
+	pattern = strings.TrimSpace(pattern)
+
 	proto, err = resolveProtoPort(proto, port, entry)
 	if err != nil {
 		return DomainRule{}, err
