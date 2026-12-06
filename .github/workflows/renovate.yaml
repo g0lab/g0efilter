@@ -34,6 +34,7 @@ jobs:
         with:
           image: 'docker.io/g0lab/g0efilter:v0.11.1@sha256:0cbe36ab457b8084d1b4ebcaa12089303f10307174090a47b3be57981d5ecbb9'
           egress-policy: block
+          # Docker Hub serves blobs from Cloudflare and, since May 2026, CloudFront.
           allowed-domains: |
             ghcr.io
             pkg-containers.githubusercontent.com
@@ -45,6 +46,7 @@ jobs:
             registry-1.docker.io
             auth.docker.io
             production.cloudflare.docker.com
+            production.cloudfront.docker.com
             hub.docker.com
             gcr.io
             storage.googleapis.com
