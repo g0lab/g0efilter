@@ -107,7 +107,7 @@ func TestTheMandatoryPolicyNamesWhatTheWebhookInjects(t *testing.T) {
 		t.Errorf("the policy's images do not include the default sidecar's repository %s", repository)
 	}
 
-	for _, name := range []string{ContainerName, VolumeName, InjectAnnotation} {
+	for _, name := range []string{ContainerName, VolumeName, InjectAnnotation, FloorEnv} {
 		if !strings.Contains(manifest.expressions(), "'"+name+"'") {
 			t.Errorf("the policy never names %q", name)
 		}

@@ -62,7 +62,7 @@ func TestCreateHTTPDialer(t *testing.T) {
 	}
 }
 
-func TestReadHeadWithTextproto(t *testing.T) {
+func TestReadFirstHost(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -108,8 +108,8 @@ func TestReadHeadWithTextproto(t *testing.T) {
 		{
 			name:     "Invalid HTTP format",
 			input:    "Not HTTP\r\n\r\n",
-			expected: map[string][]string{},
-			wantErr:  false,
+			expected: nil,
+			wantErr:  true,
 		},
 	}
 
@@ -128,7 +128,7 @@ func testHTTPRequest(t *testing.T, input string, expected map[string][]string, w
 	reader := strings.NewReader(input)
 	bufReader := bufio.NewReader(reader)
 
-	requestLine, headerBytes, err := readHeadWithTextproto(bufReader)
+	requestLine, headerBytes, err := readFirstHost(bufReader)
 
 	if wantErr {
 		if err == nil {
@@ -232,7 +232,7 @@ func TestHostFilterZeroCoverage(t *testing.T) {
 	t.Parallel()
 
 	testHandleHostInvalidConnection(t)
-	testReadHeadWithTextproto(t)
+	testReadFirstHost(t)
 	testLogFunctions(t)
 }
 
@@ -265,53 +265,53 @@ func testHandleHostInvalidConnection(t *testing.T) {
 	})
 }
 
-func testReadHeadWithTextproto(t *testing.T) {
+func testReadFirstHost(t *testing.T) {
 	t.Helper()
 
-	t.Run("readHeadWithTextproto with empty reader", func(t *testing.T) {
+	t.Run("readFirstHost with empty reader", func(t *testing.T) {
 		t.Parallel()
 
 		// Test with empty buffer reader
 		br := bufio.NewReader(strings.NewReader(""))
 
-		host, headBytes, err := readHeadWithTextproto(br)
+		host, headBytes, err := readFirstHost(br)
 
 		// Should handle empty input gracefully
 		if err == nil && host == "" && len(headBytes) == 0 {
-			t.Log("readHeadWithTextproto() handled empty input correctly")
+			t.Log("readFirstHost() handled empty input correctly")
 		} else {
-			t.Logf("readHeadWithTextproto() = host:%s, bytes:%d, err:%v", host, len(headBytes), err)
+			t.Logf("readFirstHost() = host:%s, bytes:%d, err:%v", host, len(headBytes), err)
 		}
 	})
 
-	t.Run("readHeadWithTextproto with malformed HTTP", func(t *testing.T) {
+	t.Run("readFirstHost with malformed HTTP", func(t *testing.T) {
 		t.Parallel()
 
 		// Test with malformed HTTP request
 		br := bufio.NewReader(strings.NewReader("INVALID HTTP REQUEST\r\n"))
 
-		host, headBytes, err := readHeadWithTextproto(br)
+		host, headBytes, err := readFirstHost(br)
 
 		// Should handle malformed input
-		t.Logf("readHeadWithTextproto() malformed = host:%s, bytes:%d, err:%v", host, len(headBytes), err)
+		t.Logf("readFirstHost() malformed = host:%s, bytes:%d, err:%v", host, len(headBytes), err)
 	})
 
-	t.Run("readHeadWithTextproto with valid HTTP", func(t *testing.T) {
+	t.Run("readFirstHost with valid HTTP", func(t *testing.T) {
 		t.Parallel()
 
 		// Test with valid HTTP request
 		httpRequest := "GET / HTTP/1.1\r\nHost: example.com\r\nUser-Agent: test\r\n\r\n"
 		br := bufio.NewReader(strings.NewReader(httpRequest))
 
-		host, headBytes, err := readHeadWithTextproto(br)
+		host, headBytes, err := readFirstHost(br)
 
 		switch {
 		case err != nil:
-			t.Logf("readHeadWithTextproto() valid = host:%s, bytes:%d, err:%v", host, len(headBytes), err)
+			t.Logf("readFirstHost() valid = host:%s, bytes:%d, err:%v", host, len(headBytes), err)
 		case host == "example.com":
-			t.Log("readHeadWithTextproto() correctly parsed host header")
+			t.Log("readFirstHost() correctly parsed host header")
 		default:
-			t.Logf("readHeadWithTextproto() parsed host as %s, expected example.com", host)
+			t.Logf("readFirstHost() parsed host as %s, expected example.com", host)
 		}
 	})
 }
@@ -366,6 +366,27 @@ func TestForwardHTTPRequestsBlocksLaterAuthority(t *testing.T) {
 
 	if len(hosts) != 1 || hosts[0] != "allowed.example.com" {
 		t.Fatalf("expected only the first authorized request to reach the backend, got %v", hosts)
+	}
+}
+
+// A server routes these by the request-target's authority, so the Host header
+// alone must not admit them.
+func TestTheFirstRequestIsDecidedOnTheAuthorityAServerRoutesBy(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ head, want string }{
+		"origin form":    {"GET / HTTP/1.1\r\nHost: Allowed.Example:80\r\n\r\n", "allowed.example"},
+		"absolute form":  {"GET http://other.example/ HTTP/1.1\r\nHost: allowed.example\r\n\r\n", "other.example"},
+		"authority form": {"CONNECT other.example:443 HTTP/1.1\r\nHost: allowed.example\r\n\r\n", "other.example"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			host, _, err := readFirstHost(bufio.NewReader(strings.NewReader(tc.head)))
+			if err != nil || host != tc.want {
+				t.Fatalf("decided on %q (%v), want %q", host, err, tc.want)
+			}
+		})
 	}
 }
 
@@ -598,7 +619,7 @@ func runForwardHTTPWithOptions(t *testing.T, allow []string, requests string, op
 	go func() {
 		defer close(fdone)
 
-		forwardHTTPRequests(proxyConn, backendConn, nil, br, newMatcher(allow), "127.0.0.1:80", opts)
+		forwardStream(proxyConn, backendConn, br, allow, opts)
 	}()
 
 	select {
@@ -640,15 +661,8 @@ func captureForwardedHTTP(t *testing.T, requests string) string {
 	go func() {
 		defer close(done)
 
-		forwardHTTPRequests(
-			proxyConn,
-			backendConn,
-			nil,
-			bufio.NewReader(strings.NewReader(requests)),
-			newMatcher([]string{"allowed.example.com"}),
-			"127.0.0.1:80",
-			Options{Logger: slog.New(slog.DiscardHandler)},
-		)
+		forwardStream(proxyConn, backendConn, bufio.NewReader(strings.NewReader(requests)),
+			[]string{"allowed.example.com"}, Options{Logger: slog.New(slog.DiscardHandler)})
 	}()
 
 	select {
@@ -735,15 +749,8 @@ func upgradeOutcome(t *testing.T, request, backendResponse, followUp string) str
 	go func() {
 		defer close(done)
 
-		forwardHTTPRequests(
-			proxyConn,
-			backendConn,
-			nil,
-			bufio.NewReader(srcConn),
-			newMatcher([]string{"allowed.example.com"}),
-			"127.0.0.1:80",
-			Options{Logger: slog.New(slog.DiscardHandler)},
-		)
+		forwardStream(proxyConn, backendConn, bufio.NewReader(srcConn),
+			[]string{"allowed.example.com"}, Options{Logger: slog.New(slog.DiscardHandler)})
 	}()
 
 	_, _ = io.WriteString(clientWriter, request)
@@ -808,4 +815,27 @@ func tcpPair(t *testing.T) (net.Conn, net.Conn) {
 	}
 
 	return dialed, res.conn
+}
+
+// readFirstHost is the authority handleHTTP decides a head on.
+func readFirstHost(br *bufio.Reader) (string, []byte, error) {
+	req, head, err := readRawHTTPRequestHead(br)
+	if err != nil {
+		return "", head, err
+	}
+
+	return requestAuthority(req), head, nil
+}
+
+// forwardStream parses the stream's first request as handleHTTP does, then forwards it.
+func forwardStream(conn, backend net.Conn, br *bufio.Reader, allow []string, opts Options) {
+	req, head, err := readRawHTTPRequestHead(br)
+	if err != nil {
+		closeWrite(backend)
+
+		return
+	}
+
+	first := firstRequest{req: req, head: head, host: requestAuthority(req), err: nil}
+	forwardHTTPRequests(conn, backend, first, br, newMatcher(allow), "127.0.0.1:80", opts)
 }

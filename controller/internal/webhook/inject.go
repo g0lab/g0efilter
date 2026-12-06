@@ -80,12 +80,12 @@ func (i *Injector) Handle(ctx context.Context, req admission.Request) admission.
 		return i.allowUnlessMandatory(ctx, namespace, "no EgressPolicy selects this pod")
 	}
 
-	err = i.policyReady(ctx, namespace, policy)
-	if err != nil {
-		return admission.Denied(err.Error())
+	settings, refused := i.sidecarFor(ctx, namespace, policy)
+	if refused != nil {
+		return *refused
 	}
 
-	revision, err := StartupRevision(policy.Spec.Sidecar, i.Defaults, configMapFor(policy))
+	revision, err := StartupRevision(policy.Spec.Sidecar, i.Defaults, configMapFor(policy), settings.enforceFloor != "")
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
@@ -94,8 +94,6 @@ func (i *Injector) Handle(ctx context.Context, req admission.Request) admission.
 	if err != nil {
 		return admission.Denied(err.Error())
 	}
-
-	settings := resolve(policy.Spec.Sidecar, i.Defaults)
 
 	inject(pod, settings, configMapFor(policy), policy.Name)
 	pod.Annotations[StartupRevisionAnnotation] = revision
@@ -116,19 +114,56 @@ func (i *Injector) Handle(ctx context.Context, req admission.Request) admission.
 // checks the final pod, but cannot tell an injected sidecar from one the pod
 // brought with its own policy, so the webhook refuses what it would skip.
 func (i *Injector) allowUnlessMandatory(ctx context.Context, namespace, reason string) admission.Response {
-	var ns corev1.Namespace
-
-	err := i.Namespaces.Get(ctx, client.ObjectKey{Name: namespace}, &ns)
+	nsLabels, err := i.namespaceLabels(ctx, namespace)
 	if err != nil {
-		return admission.Errored(http.StatusInternalServerError, fmt.Errorf("read namespace %s: %w", namespace, err))
+		return admission.Errored(http.StatusInternalServerError, err)
 	}
 
-	if ns.Labels[MandatoryLabel] != "true" {
+	if !RequiresFiltering(nsLabels) {
 		return admission.Allowed(reason)
 	}
 
 	return admission.Denied(fmt.Sprintf("%v: namespace %s requires filtering (%s=true), so a pod the "+
 		"webhook would skip is refused: %s", errUnfilterableContainer, namespace, MandatoryLabel, reason))
+}
+
+// sidecarFor resolves the sidecar for a ready policy. Where the namespace makes
+// filtering mandatory it refuses audit and sets the enforcement floor.
+func (i *Injector) sidecarFor(
+	ctx context.Context, namespace string, policy *v1alpha1.EgressPolicy,
+) (sidecarSettings, *admission.Response) {
+	err := i.policyReady(ctx, namespace, policy)
+	if err != nil {
+		return sidecarSettings{}, new(admission.Denied(err.Error()))
+	}
+
+	nsLabels, err := i.namespaceLabels(ctx, namespace)
+	if err != nil {
+		return sidecarSettings{}, new(admission.Errored(http.StatusInternalServerError, err))
+	}
+
+	err = CheckMandatoryEnforcement(nsLabels, policy.Spec.Sidecar)
+	if err != nil {
+		return sidecarSettings{}, new(admission.Denied(fmt.Sprintf("policy %s: %v", policy.Name, err)))
+	}
+
+	settings := resolve(policy.Spec.Sidecar, i.Defaults)
+	if RequiresFiltering(nsLabels) {
+		settings.enforceFloor = EnforcementBlock
+	}
+
+	return settings, nil
+}
+
+func (i *Injector) namespaceLabels(ctx context.Context, namespace string) (map[string]string, error) {
+	var ns corev1.Namespace
+
+	err := i.Namespaces.Get(ctx, client.ObjectKey{Name: namespace}, &ns)
+	if err != nil {
+		return nil, fmt.Errorf("read namespace %s: %w", namespace, err)
+	}
+
+	return ns.Labels, nil
 }
 
 // handleEphemeral hardens debug containers added to a filtered pod, which share its

@@ -60,7 +60,8 @@ marks workflow entries rather than the always-permitted baseline.
 
 The post step then writes an egress report to the job summary:
 
-- the mode, egress policy, and image that ran;
+- the mode, egress policy, and image that ran, with the digest of the image the
+  container started from;
 - every warning or error the filter logged that is not a traffic decision, such as
   a destination its proxy could not reach (`https.dst_conn_dial_error`), with a
   count and the latest line;
@@ -82,13 +83,23 @@ The default image is the release of the Action's own checkout, so a commit pin i
 as exact as a tag, and `@v0` or `@main` follow the newest release. To follow the
 newest image whatever the pin, set `image: docker.io/g0lab/g0efilter:latest`. A
 branch can briefly name a release whose image is not published yet; the step then
-runs `:latest` with a warning. Any other pull failure is retried twice, then fails
-the step, so a pin never runs a different release. Whatever the pin or image, the
-step's log names the version the running filter reports and its image's digest:
+runs `:latest`. Any other pull failure is retried twice, then fails the step, so a
+pin never runs a different release.
+
+`:latest` moves to each new release, so one workflow can run a different filter
+from one run to the next. The step warns whenever the image it runs follows
+`:latest`; pin a digest (`docker.io/g0lab/g0efilter:vX.Y.Z@sha256:...`) where a run
+must be reproducible. Whatever the pin or image, the step's log names the version
+the running filter reports and the digest of the image it started from:
 
 ```text
-Running g0efilter vX.Y.Z (commit 1a2b3c4) from docker.io/g0lab/g0efilter:vX.Y.Z, g0lab/g0efilter@sha256:...
+Running g0efilter vX.Y.Z (commit 1a2b3c4) from docker.io/g0lab/g0efilter:vX.Y.Z (g0lab/g0efilter@sha256:...)
 ```
+
+The step finishes once the filter's healthcheck passes: the policy is applied and
+every proxy accepts connections, at any `log-level`. An image older than v0.7.0
+has no healthcheck, so the step waits for its startup log line instead, which
+needs `log-level` `INFO` or lower.
 
 ## Security limits
 

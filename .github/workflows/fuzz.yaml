@@ -8,20 +8,25 @@ on:
   workflow_dispatch:
     inputs:
       budget:
-        description: 'Fuzzing time in all, split evenly across the targets, e.g. 25m'
+        description: 'Fuzzing time in all, split evenly across the targets, e.g. 25m (builds run on top)'
         required: false
         default: '25m'
 
+  # 04:23 UTC. GitHub drops scheduled runs under load, most often on the hour.
   schedule:
-    - cron: '0 4 * * *'
+    - cron: '23 4 * * *'
 
   pull_request:
     branches:
       - main
+    # tests/repo/fuzz_script_test.go fails when a package holding a fuzz target is missing.
     paths:
+      - 'agent/alerting/**'
       - 'agent/filter/**'
+      - 'agent/nftables/**'
       - 'agent/policy/**'
       - 'controller/internal/render/**'
+      - 'controller/internal/webhook/**'
       - 'grants/**'
       - 'scripts/test-fuzz.sh'
       - '.github/workflows/fuzz.yaml'
@@ -40,11 +45,12 @@ jobs:
   fuzz:
     name: Fuzz
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - name: Filter egress
         uses: g0lab/g0efilter@3cfbd24c421cf90753dfdab42948b4db46986a8a # v0.11.0
         with:
+          image: 'docker.io/g0lab/g0efilter:v0.11.0@sha256:60296c903d3fbf9d9fadac5200541932af9060c0cbfabd54596b8e84a99e373e'
           egress-policy: audit
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -70,7 +76,10 @@ jobs:
           key: fuzz-corpus-${{ github.run_id }}
           restore-keys: fuzz-corpus-
 
+      # The budget counts fuzzing only. Builds and a crash's minimisation run on top,
+      # and this step's own timeout leaves the job time to upload what failed.
       - name: Fuzz
+        timeout-minutes: 34
         env:
           FUZZTIME: ${{ github.event_name == 'pull_request' && '20s' || '' }}
           FUZZ_BUDGET: ${{ github.event_name != 'pull_request' && (inputs.budget || '25m') || '' }}

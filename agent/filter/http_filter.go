@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/textproto"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,7 +41,8 @@ func handleHTTP(conn net.Conn, allowlist *hostMatcher, opts Options) error {
 
 	// Un-redirected connections to our own listener (e.g. the healthcheck) would
 	// loop back through the proxy in audit/learning/default-allow modes.
-	if isSelfConnection(conn, tc) {
+	orig, origErr := opts.originalDstOf(tc)
+	if origErr == nil && orig == conn.LocalAddr().String() {
 		if opts.Logger != nil {
 			opts.Logger.Debug("http.self_connection_dropped", "src", conn.RemoteAddr().String())
 		}
@@ -50,46 +50,114 @@ func handleHTTP(conn net.Conn, allowlist *hostMatcher, opts Options) error {
 		return nil
 	}
 
-	host, headBytes, br, parseErr := parseAndValidateHTTP(conn, tc, opts)
+	first, br := parseAndValidateHTTP(conn, tc, opts)
 
-	// A parse failure always yields an empty host, so hostPermitted covers it:
-	// blocked under default-deny, forwarded under default-allow/learning.
-	permitted := hostPermittedBy(host, allowlist, opts)
+	verdict := firstRequestVerdict(first, allowlist, opts)
 	if opts.Logger != nil {
-		opts.Logger.Debug("http.allowlist_check", "host", host, "allowed", permitted)
+		opts.Logger.Debug("http.allowlist_check", "host", first.host, "allowed", verdict == httpForward)
 	}
 
 	sourceIP, sourcePort := sourceAddr(conn)
-	wasAudited := audited(permitted, opts)
 
-	if wasAudited {
-		logAuditedHTTP(conn, tc, host, parseErr, sourceIP, sourcePort, opts)
-	} else if !permitted {
-		handleBlockedHTTP(conn, tc, host, parseErr, sourceIP, sourcePort, opts)
+	switch verdict {
+	case httpRefuse:
+		handleBlockedHTTP(conn, tc, first.host, first.err, sourceIP, sourcePort, opts)
 
 		return nil
+	case httpAudit:
+		logAuditedHTTP(conn, tc, first.host, first.err, sourceIP, sourcePort, opts)
+	case httpForward:
 	}
 
-	maybeLearnHostBy(host, allowlist, opts)
+	maybeLearnHostBy(first.host, allowlist, opts)
 
-	return handleAllowedHTTP(conn, tc, host, headBytes, br, allowlist, parseErr, opts, !wasAudited)
+	return handleAllowedHTTP(conn, tc, first, br, allowlist, opts, verdict == httpForward)
 }
 
-func parseAndValidateHTTP(conn net.Conn, tc *net.TCPConn, opts Options) (string, []byte, *bufio.Reader, error) {
+// firstRequest is a connection's first request, parsed once: the decision is made
+// on its authority and the same parse is what gets forwarded.
+type firstRequest struct {
+	req  *http.Request // nil when net/http refuses the head
+	head []byte        // every byte consumed, for verbatim forwarding or a raw replay
+	host string        // the sanitized authority, empty when there is none
+	err  error
+}
+
+type httpVerdict int
+
+const (
+	httpRefuse httpVerdict = iota // blocked before any dial
+	httpAudit                     // would be blocked; audit mode passes it on
+	httpForward
+)
+
+func firstRequestVerdict(first firstRequest, allowlist *hostMatcher, opts Options) httpVerdict {
+	// Nothing can frame or replay an oversized head, whatever the mode.
+	if errors.Is(first.err, errHTTPHeadTooLarge) {
+		return httpRefuse
+	}
+
+	// SECURITY: a server reads the head as net/http does, so one net/http refuses is
+	// never authorized; only learning mode, which never blocks, passes one on raw.
+	permitted := hostPermittedBy(first.host, allowlist, opts) && (first.err == nil || opts.LearningMode)
+
+	switch {
+	case permitted:
+		return httpForward
+	case audited(permitted, opts):
+		return httpAudit
+	default:
+		return httpRefuse
+	}
+}
+
+func parseAndValidateHTTP(conn net.Conn, tc *net.TCPConn, opts Options) (firstRequest, *bufio.Reader) {
 	_ = conn.SetReadDeadline(time.Now().Add(connectionReadTimeout))
 	br := bufio.NewReader(conn)
-	host, headBytes, err := readHeadWithTextproto(br)
+	req, head, err := readRawHTTPRequestHead(br)
 	_ = conn.SetReadDeadline(time.Time{})
 
 	sourceIP, sourcePort := sourceAddr(conn)
 
-	host = validateAndSanitizeHost(host, sourceIP, sourcePort, opts)
-
-	if opts.Logger != nil && host != "" && err == nil {
-		emitHTTPSyntheticEvent(conn, tc, host, sourceIP, sourcePort, opts)
+	first := firstRequest{req: req, head: head, host: "", err: err}
+	if err == nil {
+		first.host = validateAndSanitizeHost(requestAuthority(req), sourceIP, sourcePort, opts)
 	}
 
-	return host, headBytes, br, err
+	if opts.Logger != nil && first.host != "" {
+		emitHTTPSyntheticEvent(conn, tc, first.host, sourceIP, sourcePort, opts)
+	}
+
+	return first, br
+}
+
+// requestAuthority is the host a server routes a request by: the request-target's
+// for an absolute-form or CONNECT request, which net/http puts in Host, else Host.
+func requestAuthority(req *http.Request) string {
+	return normalizeHost(req.Host)
+}
+
+// originalDstOf is SO_ORIGINAL_DST unless a test replaced it.
+func (o Options) originalDstOf(tc *net.TCPConn) (string, error) {
+	if o.originalDst != nil {
+		return o.originalDst(tc)
+	}
+
+	return originalDstTCP(tc)
+}
+
+// dialBackend dials the original destination, bypassing the REDIRECT rules.
+func (o Options) dialBackend(target string) (net.Conn, error) {
+	if o.dial != nil {
+		return o.dial(target)
+	}
+
+	conn, err := newDialerFromOptions(o).Dial("tcp", target)
+	if err != nil {
+		return nil, fmt.Errorf("dial %s: %w", target, err)
+	}
+
+	return conn, nil
 }
 
 // validateAndSanitizeHost validates the host and returns sanitized version or empty string.
@@ -111,7 +179,7 @@ func validateAndSanitizeHost(host, sourceIP string, sourcePort int, opts Options
 }
 
 func emitHTTPSyntheticEvent(conn net.Conn, tc *net.TCPConn, host, sourceIP string, sourcePort int, opts Options) {
-	target, targetErr := originalDstTCP(tc)
+	target, targetErr := opts.originalDstOf(tc)
 	if targetErr == nil {
 		_ = EmitSynthetic(opts.Logger, "http", conn, target)
 	}
@@ -173,20 +241,16 @@ func logAuditedHTTP(
 }
 
 func httpViolationReason(host string, parseErr error, opts Options) string {
-	reason := "not-allowlisted"
-	if opts.DefaultAllow {
-		reason = "denylisted"
+	switch {
+	case parseErr != nil:
+		return "parse-failed"
+	case host == "":
+		return "no-host"
+	case opts.DefaultAllow:
+		return "denylisted"
+	default:
+		return "not-allowlisted"
 	}
-
-	if parseErr != nil {
-		reason = "parse-failed"
-	}
-
-	if host == "" {
-		reason = "no-host"
-	}
-
-	return reason
 }
 
 func getDestinationInfo(
@@ -197,7 +261,7 @@ func getDestinationInfo(
 	sourcePort int,
 	opts Options,
 ) (string, int) {
-	tgt, derr := originalDstTCP(tc)
+	tgt, derr := opts.originalDstOf(tc)
 	if derr == nil {
 		// Only emit synthetic here when host is empty (no-Host case); valid host
 		// connections already had EmitSynthetic called in emitHTTPSyntheticEvent.
@@ -225,17 +289,10 @@ func getDestinationInfo(
 // handleAllowedHTTP forwards a permitted connection. logAllowed is false for
 // audited flows, which already logged their AUDIT verdict.
 func handleAllowedHTTP(
-	conn net.Conn,
-	tc *net.TCPConn,
-	host string,
-	headBytes []byte,
-	br *bufio.Reader,
-	allowlist *hostMatcher,
-	parseErr error,
-	opts Options,
-	logAllowed bool,
+	conn net.Conn, tc *net.TCPConn, first firstRequest, br *bufio.Reader,
+	allowlist *hostMatcher, opts Options, logAllowed bool,
 ) error {
-	target, err := originalDstTCP(tc)
+	target, err := opts.originalDstOf(tc)
 	if err != nil {
 		if opts.Logger != nil {
 			opts.Logger.Warn("http.orig_dst_error", "err", err.Error())
@@ -245,32 +302,23 @@ func handleAllowedHTTP(
 	}
 
 	// No Host header to learn from - record the destination IP instead
-	if host == "" {
+	if first.host == "" {
 		destIP, _ := parseHostPort(target)
 		maybeLearnIP(destIP, opts)
 	}
 
 	if opts.Logger != nil && logAllowed {
-		logAllowedConnection(opts, componentHTTP, target, host, conn)
+		logAllowedConnection(opts, componentHTTP, target, first.host, conn)
 	}
 
-	return connectAndSpliceHTTP(conn, host, target, headBytes, br, allowlist, parseErr, opts)
+	return connectAndSpliceHTTP(conn, first, target, br, allowlist, opts)
 }
 
 // connectAndSpliceHTTP dials the original destination and forwards the connection.
 func connectAndSpliceHTTP(
-	conn net.Conn, host, target string, headBytes []byte, br *bufio.Reader,
-	allowlist *hostMatcher, parseErr error, opts Options,
+	conn net.Conn, first firstRequest, target string, br *bufio.Reader, allowlist *hostMatcher, opts Options,
 ) error {
-	if errors.Is(parseErr, errHTTPHeadTooLarge) {
-		if opts.Logger != nil {
-			opts.Logger.Debug("http.head_too_large", "host", host, "bytes", len(headBytes))
-		}
-
-		return nil
-	}
-
-	backend, err := newDialerFromOptions(opts).Dial("tcp", target)
+	backend, err := opts.dialBackend(target)
 	if err != nil {
 		logdstConnDialError(opts, componentHTTP, conn, target, err)
 
@@ -282,18 +330,18 @@ func connectAndSpliceHTTP(
 	if opts.Logger != nil {
 		opts.Logger.Debug("http.splice_start",
 			"target", target,
-			"host", host,
-			"buffered_bytes", len(headBytes),
+			"host", first.host,
+			"buffered_bytes", len(first.head),
 		)
 	}
 
 	setConnTimeouts(conn, backend, opts)
 
-	// Parse failed: we can't frame later requests, so replay the consumed bytes
-	// and raw-splice (only reached under default-allow/learning).
-	if parseErr != nil {
-		if len(headBytes) > 0 {
-			_, writeErr := backend.Write(headBytes)
+	// Only audit and learning modes pass on a head net/http refused. Nothing can
+	// frame what follows it, so the consumed bytes are replayed and the rest spliced.
+	if first.req == nil {
+		if len(first.head) > 0 {
+			_, writeErr := backend.Write(first.head)
 			if writeErr != nil && opts.Logger != nil {
 				opts.Logger.Debug("http.backend_head_write_error", "err", writeErr.Error())
 			}
@@ -304,7 +352,7 @@ func connectAndSpliceHTTP(
 		return nil
 	}
 
-	forwardHTTPRequests(conn, backend, headBytes, br, allowlist, target, opts)
+	forwardHTTPRequests(conn, backend, first, br, allowlist, target, opts)
 
 	return nil
 }
@@ -313,16 +361,17 @@ func connectAndSpliceHTTP(
 // connection so a keep-alive client cannot switch to an unpermitted authority
 // after the first request.
 func forwardHTTPRequests(
-	conn net.Conn, backend net.Conn, headBytes []byte, br *bufio.Reader,
+	conn net.Conn, backend net.Conn, first firstRequest, br *bufio.Reader,
 	allowlist *hostMatcher, target string, opts Options,
 ) {
 	done := make(chan struct{})
 	upgraded := make(chan bool, 1)
+	pending := newPendingResponses()
 
 	go func() {
 		defer close(done)
 
-		relayResponses(conn, backend, upgraded)
+		relayResponses(conn, backend, upgraded, pending)
 		closeWrite(conn)
 	}()
 
@@ -332,137 +381,80 @@ func forwardHTTPRequests(
 		<-done
 	}()
 
-	// The first request head was already consumed for the initial decision, so
-	// prepend it to reconstruct the full client request stream.
-	reqReader := bufio.NewReader(io.MultiReader(bytes.NewReader(headBytes), br))
-
-	filterRequestStream(conn, backend, reqReader, br, allowlist, target, upgraded, opts)
+	if filterRequestStream(conn, backend, first, br, allowlist, target, upgraded, pending, opts) {
+		awaitAnswers(backend, pending, done)
+	}
 }
 
-// filterRequestStream relays each request on a persistent connection, applying
-// policy to every authority after the first.
+// filterRequestStream relays each request, applying policy to every authority after
+// the first, which handleHTTP decided; it reports whether it stopped on a refusal.
 func filterRequestStream(
-	conn net.Conn, backend net.Conn, reqReader, br *bufio.Reader,
-	allowlist *hostMatcher, target string, upgraded <-chan bool, opts Options,
-) {
+	conn net.Conn, backend net.Conn, first firstRequest, br *bufio.Reader,
+	allowlist *hostMatcher, target string, upgraded <-chan bool, pending *pendingResponses, opts Options,
+) bool {
 	sourceIP, sourcePort := sourceAddr(conn)
 	destIP, destPort := parseHostPort(target)
 
-	first := true
+	req, head := first.req, first.head
 
-	for {
-		req, rawHead, err := readRawHTTPRequestHead(reqReader)
-		if err != nil {
-			return
+	for isFirst := true; ; isFirst = false {
+		if !isFirst {
+			var err error
+
+			req, head, err = readRawHTTPRequestHead(br)
+			if err != nil {
+				return false
+			}
+
+			host := validateAndSanitizeHost(requestAuthority(req), sourceIP, sourcePort, opts)
+			if !authoriseForwardedRequest(conn, host, allowlist, destIP, destPort, opts) {
+				return true
+			}
 		}
 
-		host := validateAndSanitizeHost(normalizeHost(req.Host), sourceIP, sourcePort, opts)
+		pending.push(req.Method)
 
-		wasFirst := first
-
-		// The first request was already authorized and logged by handleHTTP.
-		if !wasFirst && !authoriseForwardedRequest(conn, host, allowlist, destIP, destPort, opts) {
-			return
-		}
-
-		first = false
-
-		_, err = io.Copy(backend, bytes.NewReader(rawHead))
-		if err != nil {
-			return
-		}
-
-		err = copyRawHTTPRequestBody(backend, reqReader, req)
-		if err != nil {
-			return
+		if !forwardRequest(backend, br, req, head) {
+			return false
 		}
 
 		if !isHTTPUpgrade(req) {
 			continue
 		}
 
-		if !tunnelUpgrade(wasFirst, reqReader, br, upgraded) {
-			return
+		if tunnelUpgrade(isFirst, br, upgraded) {
+			_, _ = io.Copy(backend, br)
 		}
 
-		_, _ = io.Copy(backend, reqReader)
-
-		return
+		return false
 	}
 }
 
+func forwardRequest(backend net.Conn, br *bufio.Reader, req *http.Request, head []byte) bool {
+	_, err := backend.Write(head)
+	if err != nil {
+		return false
+	}
+
+	return copyRawHTTPRequestBody(backend, br, req) == nil
+}
+
 func closeWrite(c net.Conn) {
-	if tc, ok := c.(*net.TCPConn); ok {
-		_ = tc.CloseWrite()
+	if hc, ok := c.(interface{ CloseWrite() error }); ok {
+		_ = hc.CloseWrite()
 	}
 }
 
 // tunnelUpgrade reports whether an upgrade request may take the stream off HTTP.
 // Splicing an upgrade the backend never accepted would hand the rest of the
 // connection through unchecked.
-func tunnelUpgrade(wasFirst bool, reqReader, br *bufio.Reader, upgraded <-chan bool) bool {
+func tunnelUpgrade(wasFirst bool, br *bufio.Reader, upgraded <-chan bool) bool {
 	// A genuine upgrade is the first request, with nothing pipelined behind it.
-	if !wasFirst || reqReader.Buffered() > 0 || br.Buffered() > 0 {
+	if !wasFirst || br.Buffered() > 0 {
 		return false
 	}
 
 	return <-upgraded
-}
-
-// relayResponses copies the backend's stream to the client, reporting on upgraded
-// whether the first final response was a 101. Only heads up to that verdict are
-// parsed; the rest is copied off the bare conn so it stays splice-eligible.
-func relayResponses(conn net.Conn, backend net.Conn, upgraded chan<- bool) {
-	br := bufio.NewReader(backend)
-
-	accepted := false
-
-	// upgraded is buffered, so the verdict lands even if the request loop is gone.
-	defer func() {
-		upgraded <- accepted
-
-		if n := br.Buffered(); n > 0 {
-			_, err := io.CopyN(conn, br, int64(n))
-			if err != nil {
-				return
-			}
-		}
-
-		_, _ = io.Copy(conn, backend)
-	}()
-
-	for {
-		head, err := readRawHTTPHeadBytes(br)
-
-		if len(head) > 0 {
-			_, writeErr := conn.Write(head)
-			if writeErr != nil {
-				return
-			}
-		}
-
-		if err != nil {
-			return
-		}
-
-		resp, err := http.ReadResponse(bufio.NewReader(bytes.NewReader(head)), nil)
-		if err != nil {
-			return
-		}
-
-		_ = resp.Body.Close()
-
-		if resp.StatusCode == http.StatusSwitchingProtocols {
-			accepted = true
-
-			return
-		}
-
-		// A 1xx other than 101 is interim: the final response is still to come.
-		if resp.StatusCode >= http.StatusOK {
-			return
-		}
-	}
 }
 
 func readRawHTTPRequestHead(br *bufio.Reader) (*http.Request, []byte, error) {
@@ -530,9 +522,29 @@ func copyRawHTTPRequestBody(dst io.Writer, src *bufio.Reader, req *http.Request)
 	return nil
 }
 
+// maxChunkLineBytes is net/http's own limit on a chunk-size line, so every line a
+// net/http server would frame fits. maxTrailerBytes bounds trailers as a head is.
+const (
+	maxChunkLineBytes = 4096
+	maxTrailerBytes   = maxHTTPHeadBytes
+)
+
 func copyRawChunkedBody(dst io.Writer, src *bufio.Reader) error {
+	return walkChunkedBody(dst, src, func(size int64) error {
+		_, err := io.CopyN(dst, src, size)
+		if err != nil {
+			return fmt.Errorf("copy HTTP chunk: %w", err)
+		}
+
+		return nil
+	})
+}
+
+// walkChunkedBody copies a chunked body's framing lines to dst and hands each chunk's
+// data to data, which the response relay moves off the bare conn.
+func walkChunkedBody(dst io.Writer, src *bufio.Reader, data func(size int64) error) error {
 	for {
-		line, err := copyRawLine(dst, src)
+		line, err := copyRawLine(dst, src, maxChunkLineBytes)
 		if err != nil {
 			return err
 		}
@@ -546,12 +558,12 @@ func copyRawChunkedBody(dst io.Writer, src *bufio.Reader) error {
 			return copyRawTrailers(dst, src)
 		}
 
-		_, err = io.CopyN(dst, src, size)
+		err = data(size)
 		if err != nil {
-			return fmt.Errorf("copy HTTP chunk: %w", err)
+			return err
 		}
 
-		line, err = copyRawLine(dst, src)
+		line, err = copyRawLine(dst, src, maxChunkLineBytes)
 		if err != nil {
 			return err
 		}
@@ -566,6 +578,7 @@ var (
 	errInvalidChunkSize       = errors.New("invalid HTTP chunk size")
 	errInvalidChunkTerminator = errors.New("invalid HTTP chunk terminator")
 	errHTTPHeadTooLarge       = errors.New("HTTP head exceeds the maximum size")
+	errHTTPLineTooLong        = errors.New("HTTP chunk line or trailers exceed the maximum size")
 )
 
 func parseChunkSize(line string) (int64, error) {
@@ -584,11 +597,15 @@ func parseChunkSize(line string) (int64, error) {
 }
 
 func copyRawTrailers(dst io.Writer, src *bufio.Reader) error {
+	budget := maxTrailerBytes
+
 	for {
-		line, err := copyRawLine(dst, src)
+		line, err := copyRawLine(dst, src, budget)
 		if err != nil {
 			return err
 		}
+
+		budget -= len(line)
 
 		if line == "\r\n" || line == "\n" {
 			return nil
@@ -596,20 +613,36 @@ func copyRawTrailers(dst io.Writer, src *bufio.Reader) error {
 	}
 }
 
-func copyRawLine(dst io.Writer, src *bufio.Reader) (string, error) {
-	line, err := src.ReadString('\n')
-	if len(line) > 0 {
-		_, writeErr := io.WriteString(dst, line)
-		if writeErr != nil {
-			return line, fmt.Errorf("write raw HTTP line: %w", writeErr)
+// copyRawLine forwards one line verbatim. A line longer than limit is refused
+// before any of it is written; ReadSlice keeps an endless line bounded.
+func copyRawLine(dst io.Writer, src *bufio.Reader, limit int) (string, error) {
+	var line []byte
+
+	for {
+		chunk, err := src.ReadSlice('\n')
+		if len(line)+len(chunk) > limit {
+			return "", errHTTPLineTooLong
 		}
-	}
 
-	if err != nil {
-		return line, fmt.Errorf("read raw HTTP line: %w", err)
-	}
+		line = append(line, chunk...)
 
-	return line, nil
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+
+		if len(line) > 0 {
+			_, writeErr := dst.Write(line)
+			if writeErr != nil {
+				return string(line), fmt.Errorf("write raw HTTP line: %w", writeErr)
+			}
+		}
+
+		if err != nil {
+			return string(line), fmt.Errorf("read raw HTTP line: %w", err)
+		}
+
+		return string(line), nil
+	}
 }
 
 // authoriseForwardedRequest applies policy to a later request on a persistent
@@ -652,30 +685,6 @@ func isHTTPUpgrade(req *http.Request) bool {
 	}
 
 	return false
-}
-
-// readHeadWithTextproto parses HTTP headers and returns normalized host and raw bytes.
-// Consumed bytes are returned even on parse error so the connection can still be
-// forwarded under default-allow/learning mode.
-func readHeadWithTextproto(br *bufio.Reader) (string, []byte, error) {
-	head, err := readRawHTTPHeadBytes(br)
-	if err != nil {
-		return "", head, err
-	}
-
-	tp := textproto.NewReader(bufio.NewReader(bytes.NewReader(head)))
-
-	_, err = tp.ReadLine()
-	if err != nil {
-		return "", head, fmt.Errorf("read request line: %w", err)
-	}
-
-	mh, err := tp.ReadMIMEHeader()
-	if err != nil {
-		return "", head, fmt.Errorf("read MIME header: %w", err)
-	}
-
-	return normalizeHost(mh.Get("Host")), head, nil
 }
 
 // normalizeHost strips any port, lowercases, and trims a trailing dot so the

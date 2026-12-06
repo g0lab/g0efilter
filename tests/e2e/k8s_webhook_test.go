@@ -70,7 +70,7 @@ spec:
     spec:
       containers:
         - name: app
-          image: docker.io/alpine/curl:latest
+          image: `+harness.TesterImage+`
           command: ['sh', '-c', 'sleep infinity']
 `, webhookNamespace))
 
@@ -129,7 +129,7 @@ metadata:
 spec:
   containers:
     - name: app
-      image: docker.io/alpine/curl:latest
+      image: `+harness.TesterImage+`
       command: ['sleep', '120']
 `, webhookNamespace))
 
@@ -157,7 +157,7 @@ metadata:
 spec:
   containers:
     - name: app
-      image: docker.io/alpine/curl:latest
+      image: `+harness.TesterImage+`
       command: ['sleep', '120']
 `, webhookNamespace))
 
@@ -218,6 +218,64 @@ func webhookStripsBypassCapabilities(t *testing.T, cluster *harness.K3sCluster, 
 	assertNoBypassCapabilities(t, cluster, pod, "app")
 }
 
+// containerd prefixes CAP_ itself, so a drop already spelt CAP_ALL may remove nothing;
+// the plain drops the webhook adds must still leave the container without either.
+func webhookHardensAPrefixedDrop(t *testing.T, cluster *harness.K3sCluster) {
+	t.Helper()
+
+	cluster.ApplyManifest(t, fmt.Sprintf(`
+apiVersion: v1
+kind: Pod
+metadata:
+  name: prefixed-drop
+  namespace: %s
+  labels:
+    app: web
+    case: prefixed-drop
+spec:
+  containers:
+    - name: app
+      image: `+harness.TesterImage+`
+      command: ['sleep', 'infinity']
+      securityContext:
+        capabilities:
+          drop: ['CAP_ALL']
+    - name: other
+      image: `+harness.TesterImage+`
+      command: ['sleep', 'infinity']
+      securityContext:
+        capabilities:
+          drop: ['CAP_NET_ADMIN', 'CAP_NET_RAW']
+`, webhookNamespace))
+
+	t.Cleanup(func() {
+		_, _ = cluster.TryKubectl("delete", "pod", "-n", webhookNamespace, "prefixed-drop", "--wait=false")
+	})
+
+	cluster.WaitForPodReady(t, webhookNamespace, "case=prefixed-drop")
+
+	for _, container := range []string{"app", "other"} {
+		assertNoBypassCapabilities(t, cluster, "prefixed-drop", container)
+	}
+}
+
+// The webhook gives the sidecar a memory limit; the agent sets Go's soft limit to three
+// quarters of it, so it collects harder before the kernel would kill it.
+func injectedSidecarSetsItsSoftMemoryLimit(t *testing.T, cluster *harness.K3sCluster, pod string) {
+	t.Helper()
+
+	shipped := harness.PackagedMemoryLimit(t)
+	want := strconv.FormatInt(harness.MiB(shipped), 10) + "Mi"
+
+	limit := cluster.Get(t, webhookNamespace, "pod", pod,
+		"{.spec.initContainers[?(@.name=='g0efilter')].resources.limits.memory}")
+	if strings.TrimSpace(limit) != want {
+		t.Fatalf("the injected sidecar's memory limit is %q, want %s", limit, want)
+	}
+
+	cluster.WaitForPodLog(t, webhookNamespace, pod, "g0efilter", "soft_bytes="+strconv.FormatInt(shipped/4*3, 10))
+}
+
 func webhookRefusesAContainerThatAddsNetRaw(t *testing.T, cluster *harness.K3sCluster) {
 	t.Helper()
 
@@ -232,7 +290,7 @@ metadata:
 spec:
   containers:
     - name: app
-      image: docker.io/alpine/curl:latest
+      image: `+harness.TesterImage+`
       command: ['sleep', '120']
       securityContext:
         capabilities:
@@ -253,13 +311,13 @@ func webhookHardensDebugContainers(t *testing.T, cluster *harness.K3sCluster, po
 	t.Helper()
 
 	out, err := cluster.TryKubectl("debug", "-n", webhookNamespace, pod, "--profile=netadmin",
-		"--image=docker.io/alpine/curl:latest", "-c", "netadmin", "--", "sleep", "300")
+		"--image="+harness.TesterImage, "-c", "netadmin", "--", "sleep", "300")
 	if err == nil {
 		t.Errorf("a netadmin debug container was admitted: %s", out)
 	}
 
 	cluster.Kubectl(t, "debug", "-n", webhookNamespace, pod, "--profile=general",
-		"--image=docker.io/alpine/curl:latest", "-c", "debugger", "--", "sleep", "300")
+		"--image="+harness.TesterImage, "-c", "debugger", "--", "sleep", "300")
 
 	harness.Eventually(t, 2*time.Minute, time.Second, func() (bool, string) {
 		started := cluster.Get(t, webhookNamespace, "pod", pod,

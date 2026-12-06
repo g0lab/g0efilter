@@ -2,7 +2,10 @@ package repo_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -314,4 +317,219 @@ func notAwaited(jobs map[string]releaseJob, job string) []string {
 	}
 
 	return missing
+}
+
+// releaseCheckout is a git checkout of release.sh with v1.2.3 tagged at HEAD and one
+// chart, so verify runs as it would on the release's commit.
+func releaseCheckout(t *testing.T) string {
+	t.Helper()
+
+	root := t.TempDir()
+	for name, content := range map[string]string{
+		"scripts/release.sh":          readFile(t, filepath.Join("..", "..", "scripts", "release.sh")),
+		"deploy/helm/demo/Chart.yaml": "name: demo\nversion: 1.0.0\n",
+	} {
+		writeTreeFile(t, filepath.Join(root, name), content)
+	}
+
+	git := func(args ...string) {
+		//nolint:gosec // git with test-chosen arguments
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{
+			"-c", "user.name=test", "-c", "user.email=test@example.test",
+			"-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
+		}, args...)...)
+		cmd.Dir = root
+		cmd.Env = []string{"HOME=" + root, "GIT_CONFIG_NOSYSTEM=1", "PATH=/usr/bin:/bin"}
+
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	git("init", "-q")
+	git("add", "-A")
+	git("commit", "-qm", "release")
+	git("tag", "v1.2.3")
+
+	return root
+}
+
+func writeTreeFile(t *testing.T, path, content string) {
+	t.Helper()
+
+	err := os.MkdirAll(filepath.Dir(path), 0o750)
+	if err == nil {
+		err = os.WriteFile(path, []byte(content), 0o600)
+	}
+
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// releaseAssets writes a draft's assets, each attached VEX document given by image.
+func releaseAssets(t *testing.T, vex map[string]string) string {
+	t.Helper()
+
+	dir := t.TempDir()
+	files := map[string]string{
+		"g0efilter_1.2.3_linux_amd64.tar.gz": "amd64", "g0efilter_1.2.3_linux_arm64.tar.gz": "arm64",
+		"checksums.txt.sigstore": "{}", "demo-1.0.0.tgz": "chart",
+	}
+
+	var sums strings.Builder
+
+	for _, archive := range []string{"g0efilter_1.2.3_linux_amd64.tar.gz", "g0efilter_1.2.3_linux_arm64.tar.gz"} {
+		fmt.Fprintf(&sums, "%x  %s\n", sha256.Sum256([]byte(files[archive])), archive)
+	}
+
+	files["checksums.txt"] = sums.String()
+	for image, document := range vex {
+		files[image+".openvex.json"] = document
+	}
+
+	for name, content := range files {
+		writeTreeFile(t, filepath.Join(dir, name), content)
+	}
+
+	return dir
+}
+
+// releaseVerifyStubs answers gh for a draft holding assets, whose images carry the
+// OpenVEX predicates signed gives for each, and passes every cosign check.
+func releaseVerifyStubs(t *testing.T, assets string, signed map[string][]string) (string, string) {
+	t.Helper()
+
+	bin, attestations := t.TempDir(), t.TempDir()
+	ghLog := filepath.Join(t.TempDir(), "gh")
+
+	for image, predicates := range signed {
+		var entries []string
+		for _, predicate := range predicates {
+			entries = append(entries, `{"verificationResult":{"statement":{"predicate":`+predicate+`}}}`)
+		}
+
+		writeTreeFile(t, filepath.Join(attestations, image+".json"), "["+strings.Join(entries, ",")+"]")
+	}
+
+	gh := `#!/usr/bin/env bash
+printf '%s\n' "$*" >> ` + ghLog + `
+case "$1 $2" in
+  "api --paginate") echo true ;;
+  "release download")
+    prev=""
+    for arg; do [ "$prev" = --dir ] && dir="$arg"; prev="$arg"; done
+    mkdir -p "$dir" && cp ` + assets + `/* "$dir"/ ;;
+  "attestation verify")
+    case "$3" in
+      oci://*) name="${3##*/}"; cat ` + attestations + `/"${name%%@*}".json ;;
+    esac ;;
+  *) exit 1 ;;
+esac
+`
+	writeTreeFile(t, filepath.Join(bin, "gh"), gh)
+	writeTreeFile(t, filepath.Join(bin, "cosign"), "#!/usr/bin/env bash\nexit 0\n")
+
+	for _, stub := range []string{"gh", "cosign"} {
+		err := os.Chmod(filepath.Join(bin, stub), 0o700) //nolint:gosec // an executable test stub
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	return bin, ghLog
+}
+
+// runReleaseVerify runs verify from a fresh checkout of release.sh, its tools from bin.
+func runReleaseVerify(t *testing.T, bin, images string) ([]byte, error) {
+	t.Helper()
+
+	root := releaseCheckout(t)
+
+	//nolint:gosec // the copied release script with test-chosen arguments
+	cmd := exec.CommandContext(t.Context(), "bash", filepath.Join(root, "scripts", "release.sh"),
+		"verify", "v1.2.3", images)
+	cmd.Env = []string{
+		"PATH=" + bin + ":" + filepath.Dir(requireJQ(t)) + ":/usr/bin:/bin", "HOME=" + root,
+		"GIT_CONFIG_NOSYSTEM=1", "GITHUB_REPOSITORY=example/app", "TMPDIR=" + t.TempDir(),
+	}
+
+	return cmd.CombinedOutput() //nolint:wrapcheck // the test reads the exit as it is
+}
+
+// checkVEXVerified checks verify asked gh for the agent's VEX from this release alone.
+func checkVEXVerified(t *testing.T, calls, digest string) {
+	t.Helper()
+
+	for _, want := range []string{
+		"attestation verify oci://ghcr.io/g0lab/g0efilter@" + digest + " --repo example/app",
+		"--source-ref refs/tags/v1.2.3 --signer-workflow example/app/.github/workflows/release-build.yaml",
+		"--predicate-type https://openvex.dev/ns/v0.2.0",
+	} {
+		if !strings.Contains(calls, want) {
+			t.Errorf("gh calls lack %q:\n%s", want, calls)
+		}
+	}
+}
+
+// SECURITY: a scan applies the attached VEX document, so verify passes a release only
+// when each is one this release's workflow signed for that image's digest.
+func TestReleaseVerifyRequiresEachAttachedVEXDocumentToBeOneTheReleaseSigned(t *testing.T) {
+	t.Parallel()
+
+	const (
+		signed  = `{"@context":"https://openvex.dev/ns/v0.2.0","statements":[{"status":"not_affected"}]}`
+		reorder = `{"statements":[{"status":"not_affected"}],"@context":"https://openvex.dev/ns/v0.2.0"}`
+		earlier = `{"@context":"https://openvex.dev/ns/v0.2.0","statements":[]}`
+	)
+
+	digest := "sha256:" + strings.Repeat("0a", 32)
+	images := `{"g0efilter":{"digest":"` + digest + `"},"g0efilter-controller":{"digest":"` + digest + `"}}`
+
+	tests := []struct {
+		name     string
+		attached string
+		signed   []string
+		want     string // in the output; a refusal unless it starts "pass"
+	}{
+		{"the attached document is the signed one, its keys in another order", reorder, []string{signed}, "pass"},
+		{"a rerun signed two documents and the attached one is among them", signed, []string{earlier, signed}, "pass"},
+		{
+			"the attached document is not one the release signed", signed,
+			[]string{earlier},
+			"g0efilter.openvex.json is not the OpenVEX document this release signed for g0efilter@" + digest,
+		},
+		{"the image has no VEX attestation", signed, nil, "g0efilter@" + digest + " has no OpenVEX attestation"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			assets := releaseAssets(t, map[string]string{"g0efilter": tc.attached, "g0efilter-controller": signed})
+			attestations := map[string][]string{"g0efilter-controller": {signed}}
+
+			if tc.signed != nil {
+				attestations["g0efilter"] = tc.signed
+			}
+
+			bin, ghLog := releaseVerifyStubs(t, assets, attestations)
+			out, err := runReleaseVerify(t, bin, images)
+
+			if tc.want == "pass" {
+				if err != nil {
+					t.Fatalf("verify refused: %v\n%s", err, out)
+				}
+
+				checkVEXVerified(t, readFile(t, ghLog), digest)
+
+				return
+			}
+
+			if err == nil || !bytes.Contains(out, []byte("::error::release: "+tc.want)) {
+				t.Errorf("verify = %v; want a refusal saying %q:\n%s", err, tc.want, out)
+			}
+		})
+	}
 }

@@ -44,8 +44,8 @@ func named(containers []corev1.Container, name string) corev1.Container {
 	return containers[idx]
 }
 
-// Every container that shares the pod's network namespace loses NET_RAW and
-// NET_ADMIN, merged into what it already drops; the sidecar keeps its own.
+// Every container but the sidecar loses NET_RAW and NET_ADMIN, merged into its drops;
+// a CAP_-prefixed drop does not count, as a runtime may read it as no capability.
 func TestInjectionDropsNetRawAndNetAdminFromEveryWorkloadContainer(t *testing.T) {
 	t.Parallel()
 
@@ -54,6 +54,7 @@ func TestInjectionDropsNetRawAndNetAdminFromEveryWorkloadContainer(t *testing.T)
 	subject.Spec.Containers = append(subject.Spec.Containers,
 		corev1.Container{Name: "lean", Image: "lean:1", SecurityContext: dropping("all")},
 		corev1.Container{Name: "half", Image: "half:1", SecurityContext: dropping("CAP_NET_RAW")},
+		corev1.Container{Name: "prefixed", Image: "prefixed:1", SecurityContext: dropping("CAP_ALL")},
 	)
 
 	injector := newInjector(t, policy("web", map[string]string{"app": "web"}, v1alpha1.SidecarSpec{}))
@@ -64,10 +65,11 @@ func TestInjectionDropsNetRawAndNetAdminFromEveryWorkloadContainer(t *testing.T)
 	}
 
 	want := map[string][]corev1.Capability{
-		"app":   {"NET_ADMIN", "NET_RAW"},
-		"lean":  {"all"},
-		"half":  {"CAP_NET_RAW", "NET_ADMIN"},
-		"setup": {"CHOWN", "NET_ADMIN", "NET_RAW"},
+		"app":      {"NET_ADMIN", "NET_RAW"},
+		"lean":     {"all"},
+		"half":     {"CAP_NET_RAW", "NET_ADMIN", "NET_RAW"},
+		"prefixed": {"CAP_ALL", "NET_ADMIN", "NET_RAW"},
+		"setup":    {"CHOWN", "NET_ADMIN", "NET_RAW"},
 	}
 
 	for name, drops := range want {

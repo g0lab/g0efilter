@@ -4,7 +4,8 @@
 #   images     builds, pushes and signs the images under TAG alone, and writes their
 #              digests to GITHUB_OUTPUT as images=IMAGES
 #   draft      creates or refreshes TAG's draft GitHub release with grouped notes and dist/
-#   verify     checks the release holds exactly its assets, signed, and IMAGES are signed
+#   verify     checks the release holds exactly its assets, signed, IMAGES are signed and
+#              each attached VEX document is one the release signed for its image
 #   publish    publishes the draft
 #   promote    moves vMAJOR and latest to the digests in IMAGES
 # Nothing a user follows (a published release, vMAJOR, latest) moves before verify passes.
@@ -303,7 +304,8 @@ verify() {
       fail "$(basename "$file") has no provenance from this release"
   done
 
-  local spec name digest repo
+  local spec name digest repo ghcr
+  ghcr="$(printf '%s\n' "${REGISTRIES[@]}" | grep '^ghcr\.io/')"
   for spec in "${IMAGES[@]}"; do
     name="${spec%%|*}"
     digest="$(digest_of "$name")"
@@ -312,6 +314,16 @@ verify() {
         --certificate-identity "$identity" --certificate-oidc-issuer "$issuer" > /dev/null ||
         fail "$repo/$name@$digest is not signed by $identity"
     done
+    # SECURITY: scans apply the attached VEX document, so it must be one this
+    # release's workflow signed for this digest; a rerun may have signed several.
+    gh attestation verify "oci://$ghcr/$name@$digest" --repo "$GITHUB_REPOSITORY" \
+      --source-ref "refs/tags/$tag" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-build.yaml" \
+      --predicate-type https://openvex.dev/ns/v0.2.0 --format json > "$work/$name.attestations.json" ||
+      fail "$name@$digest has no OpenVEX attestation from this release"
+    jq -e --slurpfile asset "$work/assets/$name.openvex.json" \
+      '[.[].verificationResult.statement.predicate] | any(. == $asset[0])' \
+      "$work/$name.attestations.json" > /dev/null ||
+      fail "$name.openvex.json is not the OpenVEX document this release signed for $name@$digest"
   done
   rm -rf "$work"
 }

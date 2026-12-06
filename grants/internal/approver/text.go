@@ -34,6 +34,11 @@ func cleanText(s string) string {
 		}
 
 		if space {
+			// The space and the rune after it must both fit.
+			if runes+1 >= maxText {
+				break
+			}
+
 			b.WriteByte(' ')
 
 			runes++

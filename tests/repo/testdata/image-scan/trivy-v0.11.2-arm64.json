@@ -1,0 +1,35 @@
+{
+  "SchemaVersion": 2,
+  "ArtifactName": "ghcr.io/g0lab/g0efilter@sha256:1bfe59462bb3153c9c840cd1c5bee86045c40ffced934311a2d6e8812f86f8f6",
+  "ArtifactType": "container_image",
+  "Metadata": {
+    "OS": {
+      "Family": "debian",
+      "Name": "13.8"
+    },
+    "RepoDigests": [
+      "ghcr.io/g0lab/g0efilter@sha256:1bfe59462bb3153c9c840cd1c5bee86045c40ffced934311a2d6e8812f86f8f6"
+    ],
+    "ImageConfig": {
+      "architecture": "arm64",
+      "os": "linux"
+    }
+  },
+  "Results": [
+    {
+      "Target": "ghcr.io/g0lab/g0efilter@sha256:1bfe59462bb3153c9c840cd1c5bee86045c40ffced934311a2d6e8812f86f8f6 (debian 13.8)",
+      "Class": "os-pkgs",
+      "Type": "debian"
+    },
+    {
+      "Target": "app/g0efilter",
+      "Class": "lang-pkgs",
+      "Type": "gobinary"
+    },
+    {
+      "Target": "app/g0efilter-grants",
+      "Class": "lang-pkgs",
+      "Type": "gobinary"
+    }
+  ]
+}

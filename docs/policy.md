@@ -17,7 +17,15 @@ allowlist:
 ```
 
 `*` matches one or more characters, including dots. Regular expressions are
-case-insensitive and match the whole hostname.
+case-insensitive and match the whole hostname. An entry made only of `*` labels,
+such as `*` or `*.*`, is refused, as it would leave a default-deny policy open.
+For an open policy set `default_action: allow`. To see everything a workload
+reaches before writing its allowlist, run in audit or learning mode
+([configuration](configuration.md)).
+
+Write an IPv4 address or range in IPv4 form: an IPv4-mapped IPv6 entry such as
+`::ffff:192.0.2.1` is refused. The IPv4 entry also covers that address's
+IPv4-mapped form.
 
 ### Protocol and port constraints
 

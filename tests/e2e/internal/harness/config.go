@@ -25,6 +25,23 @@ const (
 	defaultProductionImage = "g0efilter:production"
 )
 
+// ReleaseImage is the last release, the baseline the throughput phase holds the
+// candidate to. Renovate moves it to each new release.
+//
+// renovate: datasource=docker
+const ReleaseImage = "g0lab/g0efilter:v0.11.2@sha256:1bfe59462bb3153c9c840cd1c5bee86045c40ffced934311a2d6e8812f86f8f6"
+
+// AnchorImage is a fixed earlier release the weekly run also holds the candidate to,
+// so regressions too small to fail one release cannot stack up unseen across several.
+// Nothing moves it automatically: a person does, only when accepting a slower release.
+const AnchorImage = "g0lab/g0efilter:v0.11.2@sha256:1bfe59462bb3153c9c840cd1c5bee86045c40ffced934311a2d6e8812f86f8f6"
+
+// TesterImage is the workload every compose stack and cluster pod runs. Pinned so
+// an upstream curl change (HTTP/3, ECH, larger handshakes) never changes the suite.
+//
+// renovate: datasource=docker
+const TesterImage = "alpine/curl:8.23.0@sha256:575221cab3b1e4d302ea9babca0424d9f4eefd5a72744e578c51eddc0a9a1f8f"
+
 // StackConfig describes a test stack.
 type StackConfig struct {
 	Mode          FilterMode
@@ -51,6 +68,9 @@ type StackConfig struct {
 
 	AgentImage  string
 	TesterImage string
+
+	// AgentMemoryLimit caps the agent container's memory, in bytes; empty leaves it unlimited.
+	AgentMemoryLimit string
 }
 
 // BaselineConfig is the default-deny stack the shared behavior phases use.
@@ -67,7 +87,7 @@ func BaselineConfig(t *testing.T, mode FilterMode) StackConfig {
 		HealthSocket:  false,
 		PolicyDir:     "",
 		AgentImage:    Env("G0EFILTER_IMAGE", defaultAgentImage),
-		TesterImage:   Env("E2E_TESTER_IMAGE", "alpine/curl:latest"),
+		TesterImage:   Env("E2E_TESTER_IMAGE", TesterImage),
 	}
 }
 
@@ -128,7 +148,7 @@ func newPolicyDir() (string, error) {
 func (c StackConfig) fingerprint() string {
 	return strings.Join([]string{
 		string(c.Mode), c.DefaultAction, strconv.FormatBool(c.LearningMode), c.Enforce,
-		c.NotifyURLs, c.GrantsPath, c.PolicyDir, c.AgentImage, c.TesterImage,
+		c.NotifyURLs, c.GrantsPath, c.PolicyDir, c.AgentImage, c.TesterImage, c.AgentMemoryLimit,
 	}, "|")
 }
 

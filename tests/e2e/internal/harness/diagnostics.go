@@ -26,6 +26,20 @@ func (s *Stack) DumpDiagnostics(t *testing.T) {
 
 	t.Logf("===== failure diagnostics (mode=%s) =====", s.Config.Mode)
 
+	// A killed agent resets every connection it proxied, which its log cannot show.
+	if s.Agent != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), logFetchTimeout)
+		info, err := s.Agent.Inspect(ctx)
+
+		cancel()
+
+		if err == nil {
+			t.Logf("--- %s: running=%v restarts=%d oom_killed=%v exit_code=%d memory_limit=%q",
+				agentService, info.State.Running, info.RestartCount, info.State.OOMKilled,
+				info.State.ExitCode, s.Config.AgentMemoryLimit)
+		}
+	}
+
 	for _, c := range []struct {
 		name      string
 		container *testcontainers.DockerContainer

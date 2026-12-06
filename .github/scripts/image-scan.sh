@@ -2,15 +2,17 @@
 # Scans the latest release's images for .github/workflows/image-scan.yaml, one
 # subcommand per job:
 #
-#   image-scan.sh release DIR           verify each image's OpenVEX attestation into DIR
-#   image-scan.sh scan SCANNER DIR OUT  scan each image in DIR with grype or trivy
+#   image-scan.sh release DIR           verify each image's OpenVEX document into DIR
+#   image-scan.sh scan SCANNER DIR OUT  scan each image in DIR on each platform with grype or trivy
 #   image-scan.sh publish DIR           commit the badges and report to the image-scans branch
+#   image-scan.sh unverified            commit unverified badges: the release did not verify
 #   image-scan.sh alert DIR             fail, listing each critical vulnerability
 #
 # DIR holds release.json and each image's VEX document; publish and alert also read
-# each scanner's results, SCANNER-IMAGE.json, from it. A scanner runs from its pinned
-# image (GRYPE_IMAGE, TRIVY_IMAGE) with no capabilities, token or Docker socket, and
-# image-scan.jq treats what it writes as untrusted.
+# each scanner's results, SCANNER-IMAGE-ARCH.json, from it. A scanner runs from its
+# pinned image (GRYPE_IMAGE, TRIVY_IMAGE) with no capabilities, token or Docker socket,
+# and image-scan.jq treats what it writes as untrusted: a result that is not that
+# scanner's output for that image and platform counts as no result, never a clean one.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,7 +20,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMAGES=(g0efilter g0efilter-controller)
 SCANNERS=(grype trivy)
 BRANCH='image-scans'
-PLATFORM=linux/amd64
+# The platforms each release publishes, as scripts/release.sh's PLATFORMS lists them.
+PLATFORMS=(linux/amd64 linux/arm64)
 
 fail() {
   echo "::error::image-scan: $*" >&2
@@ -38,7 +41,11 @@ workdir() {
 }
 
 usage() {
-  fail "usage: image-scan.sh release DIR | scan SCANNER DIR OUT | publish DIR | alert DIR"
+  fail "usage: image-scan.sh release DIR | scan SCANNER DIR OUT | publish DIR | unverified | alert DIR"
+}
+
+platforms_json() {
+  printf '%s\n' "${PLATFORMS[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))'
 }
 
 # retry CMD...: CMD up to three times, 10 and 20 seconds apart.
@@ -85,19 +92,27 @@ cmd_release() {
   [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
     fail "the latest release, '$tag', is not a plain vX.Y.Z tag"
 
+  retry gh release download "$tag" --repo "$repo" --pattern '*.openvex.json' --dir "$WORK/assets" --clobber ||
+    fail "could not download the VEX documents attached to $tag"
+
   : > "$WORK/images"
   for image in "${IMAGES[@]}"; do
-    # SECURITY: only a VEX document the release workflow signed for this image may
-    # suppress a finding, so a document that does not verify stops the run.
+    # SECURITY: only a VEX document the release workflow signed for this image, from
+    # the release's own tag, may suppress a finding. A rerun may have signed several,
+    # so the one the release attaches, which its verify step checked, chooses.
     retry gh attestation verify "oci://ghcr.io/$owner/$image:$tag" --repo "$repo" \
-      --signer-workflow "$repo/.github/workflows/release-build.yaml" \
+      --source-ref "refs/tags/$tag" --signer-workflow "$repo/.github/workflows/release-build.yaml" \
       --predicate-type https://openvex.dev/ns/v0.2.0 --format json > "$WORK/$image.json" ||
       fail "could not verify the OpenVEX attestation of ghcr.io/$owner/$image:$tag"
     digest="$(jq -r '[.[].verificationResult.statement.subject[].digest.sha256] | unique
       | if length == 1 then .[0] else "" end' "$WORK/$image.json")"
     [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || fail "the attestations of $image:$tag name no single digest"
-    jq -e '.[0].verificationResult.statement.predicate | select(.statements | type == "array")' \
-      "$WORK/$image.json" > "$dir/$image.openvex.json" || fail "$image:$tag's attestation holds no OpenVEX document"
+    [ -f "$WORK/assets/$image.openvex.json" ] || fail "$tag attaches no $image.openvex.json"
+    jq -e 'select(type == "object" and (.statements | type == "array"))' "$WORK/assets/$image.openvex.json" \
+      > "$dir/$image.openvex.json" 2> /dev/null || fail "$tag's $image.openvex.json is no OpenVEX document"
+    jq -e --slurpfile vex "$dir/$image.openvex.json" \
+      'any(.[].verificationResult.statement.predicate; . == $vex[0])' "$WORK/$image.json" > /dev/null ||
+      fail "$tag's $image.openvex.json is not an OpenVEX document signed for $image:$tag"
     jq -cn --arg name "$image" --arg ref "ghcr.io/$owner/$image@sha256:$digest" \
       '{name: $name, ref: $ref}' >> "$WORK/images"
   done
@@ -105,9 +120,10 @@ cmd_release() {
   echo "release $tag: $(jq -r '[.images[].ref] | join(", ")' "$dir/release.json")"
 }
 
-# scan_once SCANNER IMAGE REF VEX WORK: one scan of REF, its JSON to WORK/result.json.
+# scan_once SCANNER IMAGE REF PLATFORM VEX WORK: one scan of REF on PLATFORM, its JSON
+# to WORK/result.json.
 scan_once() {
-  local scanner="$1" image="$2" ref="$3" vex="$4" work="$5" tmp status=0
+  local scanner="$1" image="$2" ref="$3" platform="$4" vex="$5" work="$6" tmp status=0
   tmp="$(mktemp -d "$work/tmp.XXXXXX")"
   local run=(docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges
     --pids-limit 512 --user "$(id -u):$(id -g)" -e HOME=/tmp
@@ -115,17 +131,18 @@ scan_once() {
   case "$scanner" in
     grype)
       "${run[@]}" -e GRYPE_CHECK_FOR_APP_UPDATE=false -e GRYPE_DB_CACHE_DIR=/cache/grype "$image" \
-        "registry:$ref" --platform "$PLATFORM" --vex /vex.json -o json
+        "registry:$ref" --platform "$platform" --vex /vex.json -o json
       ;;
     trivy)
-      "${run[@]}" "$image" image --image-src remote --platform "$PLATFORM" --scanners vuln \
+      "${run[@]}" "$image" image --image-src remote --platform "$platform" --scanners vuln \
         --vex /vex.json --show-suppressed --format json --cache-dir /cache/trivy \
         --skip-version-check --disable-telemetry --offline-scan --skip-java-db-update --quiet "$ref"
       ;;
   esac > "$work/result.json" || status=$?
   rm -rf "$tmp"
-  if [ "$status" -eq 0 ] && ! jq -e 'type == "object"' "$work/result.json" > /dev/null 2>&1; then
-    echo "$scanner wrote no JSON object" >&2
+  if [ "$status" -eq 0 ] && ! jq -e -L "$HERE" --arg scanner "$scanner" --arg ref "$ref" --arg platform "$platform" \
+    'include "image-scan"; valid($scanner; $ref; $platform)' "$work/result.json" > /dev/null 2>&1; then
+    echo "$scanner wrote no result for $ref on $platform" >&2
     status=1
   fi
   return "$status"
@@ -133,7 +150,7 @@ scan_once() {
 
 cmd_scan() {
   [ "$#" -eq 3 ] || usage
-  local scanner="$1" dir="$2" out="$3" image name ref
+  local scanner="$1" dir="$2" out="$3" image name ref platform
   image="$(scanner_image "$scanner")"
   [ -f "$dir/release.json" ] || fail "$dir/release.json is missing"
   workdir
@@ -144,59 +161,43 @@ cmd_scan() {
     [[ "$ref" =~ ^ghcr\.io/[a-z0-9-]+/$name@sha256:[0-9a-f]{64}$ ]] ||
       fail "release.json gives $name as '$ref', not a ghcr.io digest"
     [ -f "$dir/$name.openvex.json" ] || fail "$dir/$name.openvex.json is missing"
-    if retry scan_once "$scanner" "$image" "$ref" "$dir/$name.openvex.json" "$WORK" 2> "$WORK/error"; then
-      mv "$WORK/result.json" "$out/$scanner-$name.json"
-      echo "$scanner scanned $ref"
-    else
-      # A scan that cannot finish is no finding: warn, and publish nothing this run.
-      warn "$scanner could not scan $ref: $(tail -n 3 "$WORK/error" | tr -s '\r\n' '  ')"
-    fi
+    for platform in "${PLATFORMS[@]}"; do
+      if retry scan_once "$scanner" "$image" "$ref" "$platform" "$dir/$name.openvex.json" "$WORK" 2> "$WORK/error"; then
+        mv "$WORK/result.json" "$out/$scanner-$name-${platform#linux/}.json"
+        echo "$scanner scanned $ref on $platform"
+      else
+        # A scan that cannot finish is no finding: warn, and the badge reads incomplete.
+        warn "$scanner could not scan $ref on $platform: $(tail -n 3 "$WORK/error" | tr -s '\r\n' '  ')"
+      fi
+    done
   done < <(jq -r '.images[] | [.name, .ref] | @tsv' "$dir/release.json")
 }
 
-# summary DIR: the release and every scanner's results in DIR, normalised.
+# summary DIR: the release and every scan's results in DIR, each ok, missing or invalid.
+# A result that does not parse as JSON reads as invalid rather than stopping the run.
 summary() {
-  local dir="$1" image scanner files=()
+  local dir="$1" image scanner platform file
   [ -f "$dir/release.json" ] || fail "$dir/release.json is missing"
-  for image in "${IMAGES[@]}"; do
-    for scanner in "${SCANNERS[@]}"; do
-      if [ -f "$dir/$scanner-$image.json" ]; then
-        files+=("$dir/$scanner-$image.json")
-      fi
+  {
+    jq -c '{key: "release.json", value: .}' "$dir/release.json"
+    for image in "${IMAGES[@]}"; do
+      for scanner in "${SCANNERS[@]}"; do
+        for platform in "${PLATFORMS[@]}"; do
+          file="$scanner-$image-${platform#linux/}.json"
+          [ -f "$dir/$file" ] || continue
+          jq -c --arg key "$file" '{key: $key, value: .}' "$dir/$file" 2> /dev/null ||
+            jq -cn --arg key "$file" '{key: $key, value: null}'
+        done
+      done
     done
-  done
-  jq -n -L "$HERE" --arg date "$(date -u +%F)" --arg grype "${GRYPE_IMAGE:-}" --arg trivy "${TRIVY_IMAGE:-}" \
-    'include "image-scan";
-    reduce inputs as $doc ({}; .[input_filename | split("/") | last] = $doc)
-    | summary(.; $date; $grype; $trivy)' "$dir/release.json" "${files[@]}"
+  } | jq -s -L "$HERE" --arg date "$(date -u +%F)" --arg grype "${GRYPE_IMAGE:-}" --arg trivy "${TRIVY_IMAGE:-}" \
+    --argjson platforms "$(platforms_json)" 'include "image-scan"; summary(from_entries; $date; $grype; $trivy; $platforms)'
 }
 
-# missing DIR: each scanner result DIR lacks, one per line.
-missing() {
-  local image scanner
-  for image in "${IMAGES[@]}"; do
-    for scanner in "${SCANNERS[@]}"; do
-      [ -f "$1/$scanner-$image.json" ] || echo "$scanner-$image"
-    done
-  done
-}
-
-cmd_publish() {
-  [ "$#" -eq 1 ] || usage
-  local dir="$1" repo absent pages status=0 image tag
-  repo="$(repository)"
-  scanner_image grype > /dev/null
-  scanner_image trivy > /dev/null
-  absent="$(missing "$dir" | paste -sd ' ' -)"
-  if [ -n "$absent" ]; then
-    warn "no results for $absent, so the published results stay as they were"
-    return 0
-  fi
-
-  workdir
-  summary "$dir" > "$WORK/summary.json"
-  tag="$(jq -r .tag "$WORK/summary.json")"
-
+# pages_checkout: the image-scans branch, or a fresh one, worked on at $pages.
+pages=""
+pages_checkout() {
+  local status=0
   pages="$WORK/pages"
   git ls-remote --exit-code --heads origin "$BRANCH" > /dev/null || status=$?
   case "$status" in
@@ -208,34 +209,82 @@ cmd_publish() {
     2) git worktree add --orphan -b "$BRANCH" "$pages" ;;
     *) fail "could not look up $BRANCH (git ls-remote exited $status)" ;;
   esac
-
   mkdir -p "$pages/badges"
-  jq -r -L "$HERE" --arg repo "$repo" 'include "image-scan"; report($repo)' \
-    "$WORK/summary.json" > "$pages/README.md"
-  for image in "${IMAGES[@]}"; do
-    jq -L "$HERE" --arg name "$image" 'include "image-scan"; badge($name)' \
-      "$WORK/summary.json" > "$pages/badges/$image.json"
-  done
+}
 
+# pages_commit MESSAGE: commit the page and badges, unless nothing changed.
+pages_commit() {
   cd "$pages"
   git add README.md badges
   if git diff --cached --quiet; then
     echo "the published results are unchanged"
     return 0
   fi
-  "$HERE/signed-commit.sh" "$BRANCH" "Scan $tag images"
+  "$HERE/signed-commit.sh" "$BRANCH" "$1"
 }
 
+# warn_incomplete SUMMARY: warn of each scan the summary lacks; true when there were any.
+warn_incomplete() {
+  local absent
+  absent="$(jq -r -L "$HERE" 'include "image-scan"; incomplete' "$1" | paste -sd ';' -)"
+  [ -n "$absent" ] || return 1
+  warn "incomplete coverage: ${absent//;/; }"
+}
+
+cmd_publish() {
+  [ "$#" -eq 1 ] || usage
+  local dir="$1" repo image tag
+  repo="$(repository)"
+  scanner_image grype > /dev/null
+  scanner_image trivy > /dev/null
+
+  workdir
+  summary "$dir" > "$WORK/summary.json"
+  tag="$(jq -r .tag "$WORK/summary.json")"
+  # Published either way: a badge that kept yesterday's count would look current.
+  warn_incomplete "$WORK/summary.json" || true
+
+  pages_checkout
+  jq -r -L "$HERE" --arg repo "$repo" 'include "image-scan"; report($repo)' \
+    "$WORK/summary.json" > "$pages/README.md"
+  for image in "${IMAGES[@]}"; do
+    jq -L "$HERE" --arg name "$image" 'include "image-scan"; badge($name)' \
+      "$WORK/summary.json" > "$pages/badges/$image.json"
+  done
+  pages_commit "Scan $tag images"
+}
+
+cmd_unverified() {
+  [ "$#" -eq 0 ] || usage
+  local repo image platforms
+  repo="$(repository)"
+  platforms="$(platforms_json)"
+  workdir
+  pages_checkout
+  jq -nr -L "$HERE" --arg repo "$repo" --arg date "$(date -u +%F)" \
+    'include "image-scan"; unverified_report($repo; $date)' > "$pages/README.md"
+  for image in "${IMAGES[@]}"; do
+    jq -n -L "$HERE" --arg name "$image" --argjson platforms "$platforms" --arg date "$(date -u +%F)" \
+      'include "image-scan"; unverified_badge($name; $platforms; $date)' > "$pages/badges/$image.json"
+  done
+  pages_commit "Mark the images unverified"
+}
+
+# A scan that could not finish is no finding, so it warns rather than fails; a critical
+# from any scan that did finish still fails.
 cmd_alert() {
   [ "$#" -eq 1 ] || usage
-  local dir="$1" absent criticals line
-  absent="$(missing "$dir" | paste -sd ' ' -)"
-  if [ -n "$absent" ]; then
-    warn "no results for $absent, so this alert covers only the rest"
-  fi
-  criticals="$(summary "$dir" | jq -r -L "$HERE" 'include "image-scan"; criticals')"
+  local dir="$1" criticals line incomplete=false
+  workdir
+  summary "$dir" > "$WORK/summary.json"
+  warn_incomplete "$WORK/summary.json" && incomplete=true
+  criticals="$(jq -r -L "$HERE" 'include "image-scan"; criticals' "$WORK/summary.json")"
   if [ -z "$criticals" ]; then
-    echo "no critical vulnerabilities"
+    if [ "$incomplete" = true ]; then
+      echo "no critical vulnerabilities in the scans that finished; coverage is incomplete"
+    else
+      echo "no critical vulnerabilities"
+    fi
     return 0
   fi
   while IFS= read -r line; do
@@ -251,6 +300,7 @@ case "$command" in
   release) cmd_release "$@" ;;
   scan) cmd_scan "$@" ;;
   publish) cmd_publish "$@" ;;
+  unverified) cmd_unverified "$@" ;;
   alert) cmd_alert "$@" ;;
   *) usage ;;
 esac

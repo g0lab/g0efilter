@@ -152,3 +152,41 @@ func TestParseOTLPRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestMetricValueSumsTheSamplesCarryingEveryLabelAsked(t *testing.T) {
+	t.Parallel()
+
+	text := `# HELP g0efilter_denials_total Denied connections, by filter component and reason.
+# TYPE g0efilter_denials_total counter
+g0efilter_denials_total{component="https",reason="not-allowlisted"} 2
+g0efilter_denials_total{component="https",reason="say \"no\", twice"} 3
+g0efilter_denials_total{component="dns",reason="not-allowlisted"} 7
+g0efilter_up 1
+`
+
+	for name, tc := range map[string]struct {
+		metric string
+		labels map[string]string
+		want   float64
+		found  bool
+	}{
+		"one label across series": {"g0efilter_denials_total", map[string]string{"component": "https"}, 5, true},
+		"an escaped label value": {
+			"g0efilter_denials_total", map[string]string{"reason": `say \"no\", twice`}, 3, true,
+		},
+		"no label asked":                {"g0efilter_denials_total", nil, 12, true},
+		"a series without labels":       {"g0efilter_up", nil, 1, true},
+		"a label no series carries":     {"g0efilter_denials_total", map[string]string{"component": "http"}, 0, false},
+		"a name only a prefix of":       {"g0efilter_denials", nil, 0, false},
+		"the HELP line is not a sample": {"#", nil, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			got, found := MetricValue(text, tc.metric, tc.labels)
+			if got != tc.want || found != tc.found {
+				t.Errorf("MetricValue(%s, %v) = %v, %v; want %v, %v", tc.metric, tc.labels, got, found, tc.want, tc.found)
+			}
+		})
+	}
+}

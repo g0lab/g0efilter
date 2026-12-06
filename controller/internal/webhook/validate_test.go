@@ -121,8 +121,14 @@ func TestValidatorRejectsAnUnrenderableDomain(t *testing.T) {
 	v := newValidator(t, testNamespace(nil))
 	policy := policyWithRules(v1alpha1.SidecarSpec{}, domainRule("bad", []string{"*"}))
 
-	if got := validate(t, v, "EgressPolicy", policy); got.Allowed {
+	got := validate(t, v, "EgressPolicy", policy)
+	if got.Allowed {
 		t.Fatal("a domain matching every destination was admitted")
+	}
+
+	// The agent's refusal says how to get an open or observed policy instead.
+	if !strings.Contains(got.Result.Message, "default_action: allow") {
+		t.Errorf("denial message does not say what to use instead: %s", got.Result.Message)
 	}
 }
 
@@ -252,20 +258,44 @@ func TestValidatorJudgesABaselineUpdateOnItsNewRules(t *testing.T) {
 	}
 }
 
-func TestValidateUpstreams(t *testing.T) {
+func TestValidatorRefusesAnAuditPolicyWhereFilteringIsMandatory(t *testing.T) {
 	t.Parallel()
 
-	valid := []string{"10.96.0.10:53", "[fd00::10]:53", "kube-dns.kube-system.svc:5353"}
+	audit := policyWithRules(v1alpha1.SidecarSpec{Enforcement: "audit"}, domainRule("apis", []string{"api.example.com"}))
 
-	err := g0webhook.ValidateUpstreams(valid)
-	if err != nil {
-		t.Errorf("ValidateUpstreams(%v) = %v, want nil", valid, err)
+	mandatory := newValidator(t, testNamespace(map[string]string{g0webhook.MandatoryLabel: "true"}))
+
+	got := validate(t, mandatory, "EgressPolicy", audit)
+	if got.Allowed {
+		t.Fatal("an audit policy was admitted where filtering is mandatory")
 	}
 
-	for _, upstream := range []string{"10.96.0.10", ":53", "10.96.0.10:0", "10.96.0.10:65536", "10.96.0.10:dns"} {
-		err = g0webhook.ValidateUpstreams([]string{upstream})
-		if err == nil {
-			t.Errorf("ValidateUpstreams([%q]) = nil, want an error", upstream)
-		}
+	if !strings.Contains(got.Result.Message, g0webhook.ErrAuditWhereFilteringIsMandatory.Error()) {
+		t.Errorf("the denial does not say why: %s", got.Result.Message)
+	}
+
+	if got := validate(t, newValidator(t, testNamespace(nil)), "EgressPolicy", audit); !got.Allowed {
+		t.Errorf("an audit policy was refused where filtering is optional: %s", got.Result.Message)
+	}
+}
+
+// The policy's own enforcement is its owner's to fix: a baseline edit must not be
+// refused because a selected policy conflicts with its namespace.
+func TestValidatorAdmitsABaselineOverAnAuditPolicyInAMandatoryNamespace(t *testing.T) {
+	t.Parallel()
+
+	existing := policyWithRules(v1alpha1.SidecarSpec{Enforcement: "audit"},
+		domainRule("apis", []string{"api.example.com"}))
+	v := newValidator(t, testNamespace(map[string]string{g0webhook.MandatoryLabel: "true"}), existing)
+
+	baseline := &v1alpha1.ClusterEgressPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "base"},
+		Spec: v1alpha1.ClusterEgressPolicySpec{
+			Egress: []v1alpha1.EgressRule{domainRule("logs", []string{"logs.example.com"})},
+		},
+	}
+
+	if got := validate(t, v, "ClusterEgressPolicy", baseline); !got.Allowed {
+		t.Errorf("a baseline edit was refused over another policy's enforcement: %s", got.Result.Message)
 	}
 }

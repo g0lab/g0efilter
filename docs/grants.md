@@ -286,7 +286,8 @@ or Codex cloud, sit outside your network; g0efilter cannot filter or grant them.
   with control, bidirectional, zero-width and variation-selector characters
   removed, and shown escaped.
 - **It fails closed.** If the relay or the service stops, nothing new is
-  granted and grants still lapse on time. A revocation reaches a relay on its
+  granted and grants still lapse on time. A lapse stops new connections; one
+  already open continues ([grants](policy.md#grants)). A revocation reaches a relay on its
   next sync, at once when the relay is connected. A grant set lasts five
   minutes, since a relay that cannot reach the service could be missing a
   revocation: the relay writes its expiry into the grants file as `validUntil`,

@@ -356,6 +356,9 @@ func FuzzCleanText(f *testing.F) {
 		f.Add(seed)
 	}
 
+	// The nightly run's failing input: a space falling one rune short of the limit.
+	f.Add(strings.Repeat("0", 48) + strings.Repeat("\xb0", 451) + " 0")
+
 	f.Fuzz(func(t *testing.T, s string) {
 		got := cleanText(s)
 
@@ -369,6 +372,22 @@ func FuzzCleanText(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestCleanTextKeepsWithinItsLimitWhenASpaceFallsAtTheEnd(t *testing.T) {
+	t.Parallel()
+
+	for _, tail := range []string{" b", "\n\tb", "  "} {
+		got := cleanText(strings.Repeat("a", maxText-1) + tail)
+		if got != strings.Repeat("a", maxText-1) {
+			t.Errorf("cleanText(%d runes then %q) = %d runes ending %q", maxText-1, tail,
+				len([]rune(got)), got[len(got)-3:])
+		}
+	}
+
+	if got := cleanText(strings.Repeat("a", maxText-2) + " b"); got != strings.Repeat("a", maxText-2)+" b" {
+		t.Errorf("a space and rune that just fit were dropped: %d runes", len([]rune(got)))
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

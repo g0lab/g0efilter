@@ -43,6 +43,7 @@ type sidecarSettings struct {
 	pullPolicy    corev1.PullPolicy
 	mode          string
 	enforcement   string
+	enforceFloor  string
 	logLevel      string
 	tenantID      string
 	events        bool
@@ -129,7 +130,7 @@ func defaultResources() corev1.ResourceRequirements {
 			corev1.ResourceMemory: resource.MustParse("32Mi"),
 		},
 		Limits: corev1.ResourceList{
-			corev1.ResourceMemory: resource.MustParse("64Mi"),
+			corev1.ResourceMemory: resource.MustParse("128Mi"),
 		},
 	}
 }
@@ -226,6 +227,10 @@ func env(settings sidecarSettings, configMapName string) []corev1.EnvVar {
 		{Name: "LOG_LEVEL", Value: settings.logLevel, ValueFrom: nil},
 		fieldRef("POD_NAMESPACE", "metadata.namespace"),
 	}
+
+	// Set only where the namespace requires filtering, which only an injected sidecar
+	// can serve, so the Kustomize and Helm packaging never carry it.
+	vars = appendIf(vars, settings.enforceFloor != "", plain(FloorEnv, settings.enforceFloor))
 
 	vars = appendIf(vars, settings.tenantID != "", plain("TENANT_ID", settings.tenantID))
 

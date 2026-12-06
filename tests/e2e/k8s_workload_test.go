@@ -71,10 +71,14 @@ func TestPhase19KubernetesWorkload(t *testing.T) {
 	t.Run("WebhookLeavesUnselectedPodsAlone", func(t *testing.T) { webhookLeavesUnselectedPodsAlone(t, cluster) })
 	t.Run("WebhookHonoursTheOptOut", func(t *testing.T) { webhookHonoursTheOptOut(t, cluster) })
 	t.Run("WebhookStripsBypassCapabilities", func(t *testing.T) { webhookStripsBypassCapabilities(t, cluster, injected) })
+	t.Run("SidecarSetsItsSoftMemoryLimit", func(t *testing.T) {
+		injectedSidecarSetsItsSoftMemoryLimit(t, cluster, injected)
+	})
 	t.Run("WebhookRefusesAContainerThatAddsNetRaw", func(t *testing.T) {
 		webhookRefusesAContainerThatAddsNetRaw(t, cluster)
 	})
 	t.Run("WebhookHardensDebugContainers", func(t *testing.T) { webhookHardensDebugContainers(t, cluster, injected) })
+	t.Run("WebhookHardensAPrefixedDrop", func(t *testing.T) { webhookHardensAPrefixedDrop(t, cluster) })
 
 	mandatory := mandatoryNamespaceAdmitsAnInjectedPod(t, cluster)
 
@@ -83,6 +87,9 @@ func TestPhase19KubernetesWorkload(t *testing.T) {
 	})
 	t.Run("MandatoryRefusesAGeneralDebugContainerInASharedPIDPod", func(t *testing.T) {
 		mandatoryRefusesAGeneralDebugContainer(t, cluster, mandatory)
+	})
+	t.Run("MandatoryEnforcementCannotDropToAudit", func(t *testing.T) {
+		mandatoryEnforcementCannotDropToAudit(t, cluster, mandatory)
 	})
 
 	audited := webhookInjectsAuditMode(t, cluster)
@@ -126,6 +133,15 @@ func TestPhase19KubernetesWorkload(t *testing.T) {
 	})
 	t.Run("DNSStrictRefusesWhatThePolicyDoesNotAllow", func(t *testing.T) {
 		dnsStrictRefusesWhatThePolicyDoesNotAllow(t, cluster, dnsStrict)
+	})
+
+	t.Run("RefusedPolicyNeverStartsTheApp", func(t *testing.T) { refusedPolicyNeverStartsTheApp(t, cluster) })
+
+	t.Run("NoServingAgentKeepsTheWorkloadFiltered", func(t *testing.T) {
+		noServingAgentKeepsTheWorkloadFiltered(t, cluster, filteredNamespace, pod)
+	})
+	t.Run("DNSStrictNoServingAgentKeepsTheWorkloadFiltered", func(t *testing.T) {
+		noServingAgentKeepsTheWorkloadFiltered(t, cluster, dnsStrictNamespace, dnsStrict)
 	})
 }
 
@@ -287,7 +303,7 @@ spec:
               drop: ['ALL']
       containers:
         - name: app
-          image: docker.io/alpine/curl:latest
+          image: `+harness.TesterImage+`
           command: ['sh', '-c', 'sleep infinity']
       volumes:
         - name: policy

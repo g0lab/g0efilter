@@ -1,24 +1,18 @@
 package policy_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 
 	"github.com/g0lab/g0efilter/agent/policy"
 )
 
-// controllerDocument is copied verbatim from the controller's render output, pinning the contract.
-const controllerDocument = `# Rendered by the g0efilter controller. Do not edit.
-allowlist:
-  ips:
-    - '10.0.0.0/8'
-  domains:
-    - 'api.example.com'
-runtime: {"mode":"dns-strict","enforcement":"audit","dnsUpstreams":["10.96.0.10:53"],` +
-	`"dnsHardening":false,"dnsRateQps":25,"dnsRateBurst":50}
-`
+// runtimeDocument is a policy with a runtime block, as the controller writes them;
+// controller/internal/render checks the agent reads what it really renders.
+const runtimeDocument = "allowlist:\n  domains:\n    - 'api.example.com'\n" +
+	`runtime: {"mode":"dns-strict","enforcement":"audit"}` + "\n"
 
 func writePolicy(t *testing.T, body string) string {
 	t.Helper()
@@ -31,43 +25,6 @@ func writePolicy(t *testing.T, body string) string {
 	}
 
 	return path
-}
-
-func TestTheAgentParsesTheDocumentTheControllerRenders(t *testing.T) {
-	t.Parallel()
-
-	pol, err := policy.ReadFile(writePolicy(t, controllerDocument))
-	if err != nil {
-		t.Fatalf("ReadFile() = %v", err)
-	}
-
-	if pol.Runtime == nil {
-		t.Fatal("the runtime block was not parsed")
-	}
-
-	want := policy.Runtime{
-		Mode:         "dns-strict",
-		Enforcement:  "audit",
-		DNSUpstreams: []string{"10.96.0.10:53"},
-		DNSRateQPS:   25,
-		DNSRateBurst: 50,
-	}
-
-	got := *pol.Runtime
-	hardening := got.DNSHardening
-	got.DNSHardening = nil
-
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("runtime:\ngot  %+v\nwant %+v", got, want)
-	}
-
-	if hardening == nil || *hardening {
-		t.Error("dnsHardening did not survive as an explicit false")
-	}
-
-	if !reflect.DeepEqual(pol.AllowIPs, []string{"10.0.0.0/8"}) {
-		t.Errorf("allowIPs = %v, want [10.0.0.0/8]", pol.AllowIPs)
-	}
 }
 
 // Docker and Compose users write no runtime block, and must keep their environment.
@@ -88,12 +45,12 @@ func TestAPolicyWithoutARuntimeBlockLeavesItUnset(t *testing.T) {
 func TestThePolicyHashCoversTheBytesThatWereParsed(t *testing.T) {
 	t.Parallel()
 
-	first, err := policy.ReadFile(writePolicy(t, controllerDocument))
+	first, err := policy.ReadFile(writePolicy(t, runtimeDocument))
 	if err != nil {
 		t.Fatalf("ReadFile() = %v", err)
 	}
 
-	same, err := policy.ReadFile(writePolicy(t, controllerDocument))
+	same, err := policy.ReadFile(writePolicy(t, runtimeDocument))
 	if err != nil {
 		t.Fatalf("ReadFile() = %v", err)
 	}
@@ -106,7 +63,7 @@ func TestThePolicyHashCoversTheBytesThatWereParsed(t *testing.T) {
 		t.Errorf("identical documents hashed differently: %s vs %s", first.Hash, same.Hash)
 	}
 
-	changed, err := policy.ReadFile(writePolicy(t, controllerDocument+"# trailing\n"))
+	changed, err := policy.ReadFile(writePolicy(t, runtimeDocument+"# trailing\n"))
 	if err != nil {
 		t.Fatalf("ReadFile() = %v", err)
 	}
@@ -130,5 +87,24 @@ func TestAnUnknownRuntimeKeyIsIgnored(t *testing.T) {
 
 	if pol.Runtime == nil || pol.Runtime.Mode != "https" {
 		t.Errorf("runtime = %+v, want mode https", pol.Runtime)
+	}
+}
+
+// The controller refuses the same upstreams at admission through this function.
+func TestADNSUpstreamMustBeAHostAndAPortTheProxyCanDial(t *testing.T) {
+	t.Parallel()
+
+	valid := []string{"10.96.0.10:53", "[fd00::10]:53", "kube-dns.kube-system.svc:5353"}
+
+	err := policy.ValidateDNSUpstreams(valid)
+	if err != nil {
+		t.Errorf("ValidateDNSUpstreams(%v) = %v, want nil", valid, err)
+	}
+
+	for _, upstream := range []string{"10.96.0.10", ":53", "10.96.0.10:0", "10.96.0.10:65536", "10.96.0.10:dns"} {
+		err = policy.ValidateDNSUpstreams([]string{upstream})
+		if !errors.Is(err, policy.ErrInvalidDNSUpstream) {
+			t.Errorf("ValidateDNSUpstreams([%q]) = %v, want ErrInvalidDNSUpstream", upstream, err)
+		}
 	}
 }

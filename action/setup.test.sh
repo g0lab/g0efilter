@@ -10,8 +10,8 @@ SETUP="$HERE/setup.sh"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
-# Stub docker: run/ps/rm succeed, logs reports the readiness marker so the
-# accept path exits 0 without a real container.
+# Stub docker: run/ps/rm succeed, and the container declares the agent's healthcheck,
+# which passes, so the accept path exits 0 without a real container.
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/docker" <<'EOF'
 #!/usr/bin/env bash
@@ -20,8 +20,33 @@ cat > "$WORK/bin/docker" <<'EOF'
 # The registry has no image, or no release image, or the first N pulls time out.
 case "$1" in
   image)
-    [ -z "${DOCKER_NO_IMAGE:-}${DOCKER_NO_RELEASE:-}${DOCKER_PULL_FAILS:-}" ] || exit 1
-    [[ "$*" != *RepoDigests* ]] || echo "g0lab/g0efilter@sha256:$(printf 'a%.0s' {1..64})" ;;
+    if [[ "$*" == *RepoDigests* ]]; then
+      # DOCKER_REPO_DIGESTS overrides the image's repo digests; empty is a local build.
+      echo "${DOCKER_REPO_DIGESTS-g0lab/g0efilter@sha256:$(printf 'a%.0s' {1..64})}"
+      exit 0
+    fi
+    [ -z "${DOCKER_NO_IMAGE:-}${DOCKER_NO_RELEASE:-}${DOCKER_PULL_FAILS:-}" ] || exit 1 ;;
+  inspect)
+    # DOCKER_NO_HEALTHCHECK is an image from before the agent's healthcheck.
+    case "$*" in
+      *Healthcheck*)
+        if [ -n "${DOCKER_NO_HEALTHCHECK:-}" ]; then echo null; else
+          echo '{"Test":["CMD","/app/g0efilter","healthcheck"],"Interval":30000000000}'
+        fi ;;
+      *.Image*) echo "sha256:$(printf 'b%.0s' {1..64})" ;;
+    esac ;;
+  exec)
+    # The healthcheck fails DOCKER_UNHEALTHY_FOR times first, or forever under
+    # DOCKER_NEVER_HEALTHY.
+    case "$*" in
+      *healthcheck*)
+        [ -z "${DOCKER_NEVER_HEALTHY:-}" ] || exit 1
+        [ -z "${DOCKER_UNHEALTHY_FOR:-}" ] ||
+          [ "$(grep -c '^exec .*healthcheck' "$DOCKER_CALLS")" -gt "$DOCKER_UNHEALTHY_FOR" ] || exit 1 ;;
+      *--version*)
+        echo 'g0efilter v1.2.3 abcdef1 (2026-01-02)'
+        echo 'Copyright (C) 2026 g0lab' ;;
+    esac ;;
   pull)
     if [ -n "${DOCKER_PULL_FAILS:-}" ] && [ "$(grep -c '^pull ' "$DOCKER_CALLS")" -le "$DOCKER_PULL_FAILS" ]; then
       echo 'Error response from daemon: Get "https://registry-1.docker.io/v2/": net/http: TLS handshake timeout' >&2
@@ -32,11 +57,13 @@ case "$1" in
       exit 1
     fi ;;
   logs)
-    # DOCKER_NO_VERSION is an agent that logs no startup.info line; under
-    # DOCKER_LOGS_FAIL_AFTER, every read after the first fails.
+    # DOCKER_NO_VERSION is an agent that logs no startup.info line, DOCKER_QUIET_LOGS
+    # one at log level WARN or ERROR, which logs neither; under DOCKER_LOGS_FAIL_AFTER,
+    # every read after the first fails.
     if [ -n "${DOCKER_LOGS_FAIL_AFTER:-}" ] && [ "$(grep -c '^logs ' "$DOCKER_CALLS")" -gt 1 ]; then
       exit 1
     fi
+    [ -z "${DOCKER_QUIET_LOGS:-}" ] || exit 0
     [ -n "${DOCKER_NO_VERSION:-}" ] ||
       echo '2026-01-02T03:04:05Z INF startup.info name=g0efilter version=1.2.3 commit=abcdef1 mode=https'
     echo "startup.ready" ;;
@@ -222,14 +249,77 @@ expect "with neither image published, the action fails saying so" \
   refuses "could not pull docker.io/g0lab/g0efilter:latest" "$SETUP" DOCKER_NO_IMAGE=1
 
 # A commit pin or a floating tag hides the release, so the log names what actually runs.
-run_setup 0 "Running g0efilter v1.2.3 (commit abcdef1) from $release_image, g0lab/g0efilter@sha256:$(printf 'a%.0s' {1..64})" \
+repo_digest="g0lab/g0efilter@sha256:$(printf 'a%.0s' {1..64})"
+image_id="sha256:$(printf 'b%.0s' {1..64})"
+run_setup 0 "Running g0efilter v1.2.3 (commit abcdef1) from $release_image ($repo_digest)" \
   "the step log names the version the agent reports and the digest of its image"
+run_setup 0 "Running g0efilter v1.2.3 (commit abcdef1) from $release_image" \
+  "an agent that logs no startup line is asked its version" DOCKER_NO_VERSION=1
 run_setup 0 "Running g0efilter (version not reported) from $release_image" \
-  "an agent that reports no version is logged as such" DOCKER_NO_VERSION=1
+  "an image without the healthcheck that reports no version is logged as such" \
+  DOCKER_NO_VERSION=1 DOCKER_NO_HEALTHCHECK=1
 : > "$WORK/logs-fail.log"
 run_setup 0 "g0efilter is active" \
   "a log read that fails once the filter is ready still finishes setup" \
   DOCKER_LOGS_FAIL_AFTER=1 DOCKER_CALLS="$WORK/logs-fail.log"
+
+# Readiness is the agent's healthcheck, which passes once every proxy listens, so it
+# needs no log line and holds at any log level.
+for level in WARN ERROR; do
+  run_setup 0 "Running g0efilter v1.2.3 (commit abcdef1) from $release_image" \
+    "at log level $level, which logs no startup line, the filter becomes ready" \
+    LOG_LEVEL="$level" DOCKER_QUIET_LOGS=1
+done
+: > "$WORK/unhealthy.log"
+run_setup 0 "g0efilter is active" "setup waits until the healthcheck passes" \
+  DOCKER_UNHEALTHY_FOR=3 DOCKER_CALLS="$WORK/unhealthy.log"
+expect "setup reports the filter active only after the healthcheck passes" \
+  test "$(grep -c '^exec .*healthcheck' "$WORK/unhealthy.log")" -eq 4
+expect "a filter that never passes its healthcheck fails the step and is removed" \
+  refuses "g0efilter failed to start - egress filtering is NOT active" "$SETUP" DOCKER_NEVER_HEALTHY=1
+expect "the removed filter is the one that never became healthy" grep -q '^rm -f g0efilter' "$WORK/docker.log"
+run_setup 0 "g0efilter is active" "an image without the healthcheck is ready on its log line" DOCKER_NO_HEALTHCHECK=1
+expect "an image without the healthcheck is never asked to run it" \
+  refuses "g0efilter failed to start" "$SETUP" DOCKER_NO_HEALTHCHECK=1 DOCKER_QUIET_LOGS=1
+expect "nothing but docker's own inspect names the healthcheck to an image without one" \
+  test "$(grep -c '^exec ' "$WORK/docker.log")" -eq 0
+
+# manifest_field FIELD ENV...: runs setup.sh and prints FIELD of the manifest it leaves.
+manifest_field() {
+  local field="$1"
+  shift
+  rm -rf "$WORK/tmp"
+  : > "$WORK/docker.log"
+  env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" \
+    DOCKER_CALLS="$WORK/docker.log" "$@" bash "$SETUP" > /dev/null 2>&1
+  sed -E "s/.*\"$field\":\"([^\"]*)\".*/\\1/" "$WORK/tmp/g0efilter/policy-manifest.json"
+}
+
+# The report names what ran, not what was asked for: a fallback changes the image,
+# and a tag can move, so the digest is the started container's.
+expect "the report names the image the fallback ran, not the release it asked for" \
+  test "$(manifest_field image DOCKER_NO_RELEASE=1)" = "docker.io/g0lab/g0efilter:latest"
+expect "the report names the digest of the image that started" \
+  test "$(manifest_field digest)" = "$repo_digest"
+expect "of several repo digests, the report names the one in the image's own repository" \
+  test "$(manifest_field digest DOCKER_REPO_DIGESTS="ghcr.io/g0lab/g0efilter@sha256:cc $repo_digest")" = "$repo_digest"
+expect "a local build without a repo digest is named by its image ID" \
+  test "$(manifest_field digest G0EFILTER_IMAGE=g0efilter:dev DOCKER_REPO_DIGESTS=)" = "$image_id"
+
+# :latest moves to each new release, so running it is allowed but always warned about.
+latest_warning="follows :latest, which moves to each new release"
+for image in docker.io/g0lab/g0efilter:latest docker.io/g0lab/g0efilter registry.example:5000/g0efilter; do
+  run_setup 0 "$image $latest_warning" "running $image warns that it follows :latest" G0EFILTER_IMAGE="$image"
+done
+run_setup 0 "docker.io/g0lab/g0efilter:latest $latest_warning" \
+  "the fallback to :latest for an unpublished release warns that it follows :latest" DOCKER_NO_RELEASE=1
+for image in "docker.io/g0lab/g0efilter:latest@sha256:$(printf 'a%.0s' {1..64})" docker.io/g0lab/g0efilter:v1.2.3 \
+  registry.example:5000/g0efilter:dev; do
+  out="$(env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" G0EFILTER_IMAGE="$image" bash "$SETUP" 2>&1)"
+  expect "running $image does not warn about :latest" test "${out#*"$latest_warning"}" = "$out"
+done
+out="$(env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" bash "$SETUP" 2>&1)"
+expect "the action's own release image does not warn about :latest" test "${out#*"$latest_warning"}" = "$out"
 
 # A checkout whose VERSION is missing or not X.Y.Z names no image: refuse it.
 mkdir -p "$WORK/checkout/action"

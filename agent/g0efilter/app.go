@@ -173,6 +173,7 @@ type config struct {
 	learningMode         bool
 	learner              *learner
 	auditMode            bool
+	enforceFloor         string // ENFORCE_FLOOR: what no policy may lower enforcement below
 	dnsHardening         bool
 	dnsRateQPS           int
 	dnsRateBurst         int
@@ -233,6 +234,7 @@ func loadConfig() config {
 		defaultAction:        strings.ToLower(getenvDefault("DEFAULT_ACTION", policy.DefaultActionDeny)),
 		learningMode:         strings.EqualFold(getenvDefault("LEARNING_MODE", "false"), "true"),
 		auditMode:            strings.EqualFold(getenvDefault("ENFORCE", "block"), "audit"),
+		enforceFloor:         strings.ToLower(strings.TrimSpace(getenvDefault("ENFORCE_FLOOR", ""))),
 		dnsHardening:         strings.EqualFold(getenvDefault("DNS_HARDENING", "true"), "true"),
 		allowClusterResolver: strings.EqualFold(getenvDefault("ALLOW_CLUSTER_RESOLVER", "true"), "true"),
 		dnsRateQPS:           parseIntDefault(getenvDefault("DNS_RATE_QPS", ""), 0),

@@ -1,25 +1,20 @@
 package render_test
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/g0lab/g0efilter/agent/policy"
 	"github.com/g0lab/g0efilter/controller/api/v1alpha1"
 	"github.com/g0lab/g0efilter/controller/internal/render"
-	"sigs.k8s.io/yaml"
 )
 
-// document is the shape the agent's policy loader expects.
-type document struct {
-	Allowlist struct {
-		IPs     []string `json:"ips"`
-		Domains []string `json:"domains"`
-	} `json:"allowlist"`
-}
-
-// The rendered document is written into a ConfigMap and parsed by the agent, so a
-// value that breaks the YAML disables filtering for every pod that mounts it.
-func FuzzDocumentIsParseableYAML(f *testing.F) {
+// Every selected pod loads the rendered document with the agent's own loader, which
+// must accept it and read exactly the destinations and ports the rule named.
+func FuzzTheAgentLoadsExactlyWhatTheControllerRenders(f *testing.F) {
 	for _, seed := range []struct {
 		domain, network string
 		port            int32
@@ -34,55 +29,72 @@ func FuzzDocumentIsParseableYAML(f *testing.F) {
 		{"a\"b.example.com", "::1", 65535},
 		{"#comment", "1.2.3.4", 0},
 		{"-", "1.2.3.4", 0},
+		{"api.0x1f", "::ffff:10.0.0.5", 443},
+		{"tcp/api.example.com:443", "tcp/10.0.0.5:443", 0},
+		{`/^a:1$/`, "[2001:db8::1]", 53},
 	} {
 		f.Add(seed.domain, seed.network, seed.port)
 	}
 
+	dir := f.TempDir()
+
 	f.Fuzz(func(t *testing.T, domain, network string, port int32) {
-		policy, err := render.Rules(rules(domain, network, port))
+		rendered, err := render.Rules(rules(domain, network, port))
 		if err != nil {
 			return
 		}
 
-		text := policy.Document()
-
-		var parsed document
-
-		err = yaml.Unmarshal([]byte(text), &parsed)
+		text, err := rendered.DocumentFor(v1alpha1.SidecarSpec{})
 		if err != nil {
-			t.Fatalf("rendered an unparseable document from domain=%q network=%q port=%d: %v\n%s",
-				domain, network, port, err, text)
+			t.Fatalf("render the document: %v", err)
 		}
 
-		assertSameEntries(t, "domains", parsed.Allowlist.Domains, policy.Domains, text)
-		assertSameEntries(t, "ips", parsed.Allowlist.IPs, policy.Networks, text)
+		file := filepath.Join(dir, "policy.yaml")
 
-		for _, entry := range parsed.Allowlist.Domains {
-			if entry == "*" {
-				t.Fatalf("domain %q rendered a bare wildcard:\n%s", domain, text)
-			}
+		err = os.WriteFile(file, []byte(text), 0o600)
+		if err != nil {
+			t.Fatalf("write policy: %v", err)
 		}
+
+		loaded, err := policy.ReadFile(file)
+		if err != nil {
+			t.Fatalf("the agent refuses domain=%q network=%q port=%d: %v\n%s", domain, network, port, err, text)
+		}
+
+		if !slices.Equal(loaded.AllowIPs, rendered.Networks) {
+			t.Fatalf("the agent loaded ips %v, rendered %v:\n%s", loaded.AllowIPs, rendered.Networks, text)
+		}
+
+		assertEnforcedAsWritten(t, loaded, domain, network, port, text)
 
 		// The ConfigMap is only rewritten when the document changes, so an unstable
 		// render would reload every filtered pod on every reconcile.
-		if again := policy.Document(); again != text {
+		if again, _ := rendered.DocumentFor(v1alpha1.SidecarSpec{}); again != text {
 			t.Fatalf("render is not deterministic:\n%s\n%s", text, again)
 		}
 	})
 }
 
-// assertSameEntries checks the parsed document carries exactly what was rendered:
-// a value that silently changes on the way through YAML is a policy change.
-func assertSameEntries(t *testing.T, field string, got, want []string, text string) {
+// assertEnforcedAsWritten checks the agent reads each entry back as the rule's own
+// destination and port: a value that changes on the way through is a policy change.
+func assertEnforcedAsWritten(t *testing.T, loaded *policy.Policy, domain, network string, port int32, text string) {
 	t.Helper()
 
-	if len(got) != len(want) {
-		t.Fatalf("%s: parsed %d entries, rendered %d:\n%s", field, len(got), len(want), text)
+	want := policy.DomainRule{Pattern: strings.TrimSpace(domain), Proto: "", Port: int(port)}
+	if port != 0 {
+		want.Proto = policy.ProtoTCP
 	}
 
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("%s[%d]: parsed %q, rendered %q:\n%s", field, i, got[i], want[i], text)
+	for _, rule := range loaded.AllowDomainRules {
+		if rule.Pattern == "*" || rule != want {
+			t.Fatalf("domain %q with port %d is enforced as %+v:\n%s", domain, port, rule, text)
+		}
+	}
+
+	for _, entry := range loaded.AllowIPs {
+		rule, err := policy.ParseIPPortRule(entry)
+		if err != nil || rule != (policy.IPPortRule{Addr: strings.TrimSpace(network), Proto: want.Proto, Port: want.Port}) {
+			t.Fatalf("network %q with port %d is enforced as %+v (%v):\n%s", network, port, rule, err, text)
 		}
 	}
 }

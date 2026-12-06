@@ -10,6 +10,7 @@
 | `HEALTH_SOCKET_PATH` | Optional absolute path where g0efilter also serves its health snapshot as a Unix socket, for an [approval relay](grants.md#relay). Put it in a directory only g0efilter and the relay mount. The probes keep using the abstract socket | unset |
 | `DEFAULT_ACTION` | `deny` (allowlist) or `allow` (denylist). Policy file `default_action` wins when set | `deny` |
 | `ENFORCE` | `block` or `audit` (dry-run: log would-be blocks, allow traffic) | `block` |
+| `ENFORCE_FLOOR` | `block` to refuse any policy or setting that would stop blocking (audit, `default_action: allow`, learning mode): the agent will not start on one and keeps the previous policy on a reload. The controller's webhook sets it in [mandatory namespaces](kubernetes.md#mandatory-filtering) | unset |
 | `LEARNING_MODE` | `true` to observe without blocking and auto-append seen domains/IPs to the policy | `false` |
 | `ALLOWLIST_IPS` | Comma-separated allowed IPs/CIDRs (takes precedence over the policy file, which is then no longer watched) | unset |
 | `ALLOWLIST_DOMAINS` | Comma-separated allowed domains (exact/wildcard/regex) | unset |
@@ -25,6 +26,7 @@
 | `DNS_RATE_BURST` | Hardening rate limiter: burst allowance per source | `100` |
 | `DNS_BLOCKED_TTL` | TTL in seconds (1-86400) of the sinkhole answer to a refused lookup. Lower it so a client retries soon after a domain is allowed | `60` |
 | `LOG_LEVEL` | TRACE, DEBUG, INFO, WARN, ERROR | `INFO` |
+| `GOMEMLIMIT` | Go's soft memory limit. Unset, the agent sets it to three quarters of its container's memory limit, leaving the rest for memory Go does not count, such as socket buffers, and logs `startup.memory_limit`; with no container limit it sets none | unset |
 | `LOG_FILE` | Optional path for a persistent log file, written instead of stdout. Rotates at 100 MB, keeping three backups (`.1` newest) | unset |
 | `DECISION_LOG_FILE` | Optional JSON Lines file containing `ALLOWED`, `BLOCKED`, `AUDIT` and `POLICY` [decision records](policy.md#decision-records). Rotates like `LOG_FILE` | unset |
 | `BRIDGE_INTERFACES` | Comma-separated bridge names or patterns whose forwarded egress is filtered, for example `docker0,br-*`. Traffic that stays on a listed bridge is not filtered | unset |

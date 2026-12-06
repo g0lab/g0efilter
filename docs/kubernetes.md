@@ -325,7 +325,9 @@ It cannot remove an allowance from a namespaced policy.
 Rules with ports must match the selected sidecar mode. `https` can enforce ports
 on network peers; `dns-strict` can enforce ports on network and domain peers.
 Plain `dns` cannot enforce port-constrained rules, so the controller marks such a
-policy not Ready instead of silently widening it.
+policy not Ready instead of silently widening it. The controller checks every
+entry with the sidecar's own policy parser, so it never marks Ready a policy the
+sidecar would refuse or read differently.
 
 A validating webhook rejects those edits at admission, so a working spec is not
 replaced by one the sidecar cannot enforce. Changing a `ClusterEgressPolicy` is
@@ -531,7 +533,8 @@ equivalent cluster-specific policy when using that installation path.
   `g0efilter.g0lab.com/policy: <name>` to choose one.
 - The webhook adds `NET_RAW` and `NET_ADMIN` to `capabilities.drop` of every
   container and init container it filters, unless the container already drops
-  `ALL`. It refuses a pod whose containers are privileged or add `NET_RAW`,
+  `ALL`. A `CAP_`-prefixed drop does not count: Kubernetes takes names without
+  the prefix. It refuses a pod whose containers are privileged or add `NET_RAW`,
   `NET_ADMIN` or `ALL`: no drop contains those, so the filter could be bypassed.
 - In a pod that shares one process namespace (`shareProcessNamespace: true`) or
   the host's (`hostPID: true`), it also refuses a container that adds
@@ -573,8 +576,9 @@ In such a namespace:
 - A `ValidatingAdmissionPolicy` checks the final pod, after every mutating
   webhook. It refuses a pod unless:
   - its first init container is the `g0efilter` sidecar, from
-    `mandatory.allowedImages`, in `block` enforcement and adding only
-    `NET_ADMIN`, and its policy volume comes from a ConfigMap the controller names;
+    `mandatory.allowedImages`, in `block` enforcement with `ENFORCE_FLOOR=block`
+    and adding only `NET_ADMIN`, and its policy volume comes from a ConfigMap the
+    controller names;
   - every other container, init and debug containers included, drops `NET_RAW`
     and `NET_ADMIN` (or `ALL`), is not privileged and adds only capabilities the
     Pod Security `baseline` profile allows, so never `SYS_PTRACE`;
@@ -585,6 +589,17 @@ In such a namespace:
 - On a running pod it refuses a sidecar image outside the list, and debug
   containers as above: use `kubectl debug --profile=baseline` or
   `--profile=restricted`, since `general` adds `SYS_PTRACE`.
+- An `EgressPolicy` asking for `enforcement: audit` is refused at admission. If
+  the namespace is labelled after such a policy was admitted, the controller
+  renders `block` into its ConfigMap, so running pods reload to block, and
+  reports `Ready=False` with reason `EnforcementRefused` until the policy says
+  `block`.
+- The webhook injects `ENFORCE_FLOOR=block` into the sidecar. The agent then
+  refuses any policy that would stop it blocking what no rule allows (runtime
+  `enforcement: audit`, `default_action: allow` or learning mode): it will not
+  start on one, and on a reload it keeps the previous policy and logs
+  `policy.reload_failed`. Only the webhook's sidecar gets the floor, since only
+  it is admitted here; the Kustomize and Helm sidecars never carry it.
 - The chart refuses `mandatory.enabled` without the webhook or with
   `webhook.failurePolicy: Ignore`: an unreachable webhook would then admit a
   pod's own sidecar. Keep `failurePolicy: Fail` in the Kustomize overlay too.
@@ -596,11 +611,16 @@ It relies on whoever can:
 - write an `EgressPolicy` in the namespace, which decides what the sidecar
   allows. `mandatory.allowedImages` bounds the image a policy can set, which
   gets `NET_ADMIN`;
+- write the `g0efilter-*` ConfigMaps the controller generates. The sidecar
+  enforces whatever rules they hold, and the floor only stops them switching it
+  to audit, so treat write access to them as policy administration and grant it
+  no more widely than `EgressPolicy` write;
 - push to an allowed image repository.
 
 It does not apply Pod Security `baseline` in full: seccomp, AppArmor, SELinux,
 `procMount` and sysctls are left to your own policy. Pods admitted before the
-label stay as they are; restart them to have them checked.
+label stay as they are, without the floor, and count in `outOfDatePods`; restart
+them to have them checked.
 
 ### Denial visibility
 

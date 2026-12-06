@@ -2,9 +2,14 @@ package render_test
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/g0lab/g0efilter/agent/policy"
 	"github.com/g0lab/g0efilter/controller/api/v1alpha1"
 	"github.com/g0lab/g0efilter/controller/internal/render"
 )
@@ -27,10 +32,10 @@ func runtimeBlock(t *testing.T, document string) map[string]any {
 	return block
 }
 
-func documentFor(t *testing.T, policy render.Policy, spec v1alpha1.SidecarSpec) string {
+func documentFor(t *testing.T, rendered render.Policy, spec v1alpha1.SidecarSpec) string {
 	t.Helper()
 
-	document, err := policy.DocumentFor(spec)
+	document, err := rendered.DocumentFor(spec)
 	if err != nil {
 		t.Fatalf("DocumentFor() = %v", err)
 	}
@@ -42,14 +47,14 @@ func documentFor(t *testing.T, policy render.Policy, spec v1alpha1.SidecarSpec) 
 func TestDocumentForKeepsTheRulesAndTheRuntimeSettingsTogether(t *testing.T) {
 	t.Parallel()
 
-	policy, err := render.Rules([]v1alpha1.EgressRule{
+	rendered, err := render.Rules([]v1alpha1.EgressRule{
 		{To: []v1alpha1.EgressPeer{{DomainNames: []string{"api.example.com"}}}},
 	})
 	if err != nil {
 		t.Fatalf("Rules() = %v", err)
 	}
 
-	document := documentFor(t, policy, v1alpha1.SidecarSpec{Mode: "dns-strict"})
+	document := documentFor(t, rendered, v1alpha1.SidecarSpec{Mode: "dns-strict"})
 
 	if !strings.Contains(document, "api.example.com") {
 		t.Errorf("document lost its rules:\n%s", document)
@@ -60,11 +65,20 @@ func TestDocumentForKeepsTheRulesAndTheRuntimeSettingsTogether(t *testing.T) {
 	}
 }
 
-func TestDocumentForCarriesEveryReloadableSetting(t *testing.T) {
+// The agent reads what the controller really renders, so the two cannot drift apart
+// the way a copy of the document kept in the agent's tests could.
+func TestTheAgentReadsEveryReloadableSettingTheControllerRenders(t *testing.T) {
 	t.Parallel()
 
+	rendered, err := render.Rules([]v1alpha1.EgressRule{{To: []v1alpha1.EgressPeer{{
+		DomainNames: []string{"api.example.com"}, Networks: []string{"10.0.0.0/8"},
+	}}}})
+	if err != nil {
+		t.Fatalf("Rules() = %v", err)
+	}
+
 	spec := v1alpha1.SidecarSpec{
-		Mode:        "dns",
+		Mode:        "dns-strict",
 		Enforcement: "audit",
 		DNS: v1alpha1.DNSSpec{
 			Upstreams: []string{"10.96.0.10:53"},
@@ -74,25 +88,37 @@ func TestDocumentForCarriesEveryReloadableSetting(t *testing.T) {
 		},
 	}
 
-	block := runtimeBlock(t, documentFor(t, render.Policy{}, spec))
+	file := filepath.Join(t.TempDir(), "policy.yaml")
 
-	want := map[string]any{
-		"mode":         "dns",
-		"enforcement":  "audit",
-		"dnsHardening": false,
-		"dnsRateQps":   float64(25),
-		"dnsRateBurst": float64(50),
+	err = os.WriteFile(file, []byte(documentFor(t, rendered, spec)), 0o600)
+	if err != nil {
+		t.Fatalf("write policy: %v", err)
 	}
 
-	for key, value := range want {
-		if block[key] != value {
-			t.Errorf("runtime[%q] = %v, want %v", key, block[key], value)
-		}
+	loaded, err := policy.ReadFile(file)
+	if err != nil || loaded.Runtime == nil {
+		t.Fatalf("the agent read no runtime block: %v", err)
 	}
 
-	upstreams, ok := block["dnsUpstreams"].([]any)
-	if !ok || len(upstreams) != 1 || upstreams[0] != "10.96.0.10:53" {
-		t.Errorf("runtime dnsUpstreams = %v, want [10.96.0.10:53]", block["dnsUpstreams"])
+	got := *loaded.Runtime
+	hardening := got.DNSHardening
+	got.DNSHardening = nil
+
+	want := policy.Runtime{
+		Mode: "dns-strict", Enforcement: "audit", DNSUpstreams: []string{"10.96.0.10:53"},
+		DNSRateQPS: 25, DNSRateBurst: 50,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the agent read runtime\n%+v\nwant\n%+v", got, want)
+	}
+
+	if hardening == nil || *hardening {
+		t.Error("dnsHardening did not reach the agent as an explicit false")
+	}
+
+	if !slices.Equal(loaded.AllowIPs, rendered.Networks) || !slices.Equal(loaded.AllowDomains, rendered.Domains) {
+		t.Errorf("the agent read ips %v and domains %v, rendered %v and %v",
+			loaded.AllowIPs, loaded.AllowDomains, rendered.Networks, rendered.Domains)
 	}
 }
 
@@ -105,16 +131,16 @@ func TestDocumentForIsDeterministic(t *testing.T) {
 		DNS:  v1alpha1.DNSSpec{Upstreams: []string{"10.96.0.10:53", "10.96.0.11:53"}},
 	}
 
-	policy, err := render.Rules([]v1alpha1.EgressRule{
+	rendered, err := render.Rules([]v1alpha1.EgressRule{
 		{To: []v1alpha1.EgressPeer{{DomainNames: []string{"b.example.com", "a.example.com"}}}},
 	})
 	if err != nil {
 		t.Fatalf("Rules() = %v", err)
 	}
 
-	first := documentFor(t, policy, spec)
+	first := documentFor(t, rendered, spec)
 
-	second := documentFor(t, policy, spec)
+	second := documentFor(t, rendered, spec)
 	if first != second {
 		t.Errorf("DocumentFor is not deterministic:\n%s\n%s", first, second)
 	}

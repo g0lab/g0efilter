@@ -113,6 +113,11 @@ type Options struct {
 
 	// denyMatcher avoids rebuilding Denylist matching state per connection.
 	denyMatcher *hostMatcher
+
+	// originalDst and dial replace SO_ORIGINAL_DST and the marked dialer on the HTTP
+	// path, so a test can drive handleHTTP over a connection no REDIRECT produced.
+	originalDst func(*net.TCPConn) (string, error)
+	dial        func(target string) (net.Conn, error)
 }
 
 // audited reports whether a non-permitted host should pass anyway under audit mode.

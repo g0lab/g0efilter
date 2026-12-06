@@ -1,6 +1,7 @@
 package webhook_test
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -67,5 +68,87 @@ func TestAMandatoryNamespaceStillInjectsASelectedPod(t *testing.T) {
 
 	if names := patched.Spec.InitContainers; len(names) == 0 || names[0].Name != g0webhook.ContainerName {
 		t.Errorf("the sidecar is not the first init container: %v", names)
+	}
+}
+
+// SECURITY: where filtering is mandatory, traffic no rule allows is blocked, so a
+// policy there may not ask for audit; elsewhere it may.
+func TestAuditIsRefusedOnlyWhereFilteringIsMandatory(t *testing.T) {
+	t.Parallel()
+
+	mandatory := map[string]string{g0webhook.MandatoryLabel: "true"}
+
+	for name, tc := range map[string]struct {
+		labels      map[string]string
+		enforcement string
+		refused     bool
+	}{
+		"audit where filtering is mandatory": {mandatory, "audit", true},
+		"block where filtering is mandatory": {mandatory, "block", false},
+		"the default where it is mandatory":  {mandatory, "", false},
+		"audit elsewhere":                    {nil, "audit", false},
+		"audit under another label value":    {map[string]string{g0webhook.MandatoryLabel: "false"}, "audit", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			err := g0webhook.CheckMandatoryEnforcement(tc.labels, v1alpha1.SidecarSpec{Enforcement: tc.enforcement})
+			if refused := errors.Is(err, g0webhook.ErrAuditWhereFilteringIsMandatory); refused != tc.refused {
+				t.Errorf("CheckMandatoryEnforcement() = %v, want refused %v", err, tc.refused)
+			}
+		})
+	}
+}
+
+// The floor is what holds a running pod to block after admission, so a mandatory
+// namespace's sidecar carries it and no other sidecar does.
+func TestOnlyAMandatoryNamespacesSidecarCarriesTheEnforcementFloor(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		labels map[string]string
+		want   string
+	}{
+		"mandatory": {map[string]string{g0webhook.MandatoryLabel: "true"}, g0webhook.EnforcementBlock},
+		"optional":  {nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			injector := newInjectorIn(t, tc.labels, policy("web", map[string]string{"app": "web"}, v1alpha1.SidecarSpec{}))
+
+			response, patched := admit(t, injector, pod(map[string]string{"app": "web"}, nil))
+			if patched == nil {
+				t.Fatalf("the pod was not injected: %v", response.Result)
+			}
+
+			got := ""
+
+			for _, e := range patched.Spec.InitContainers[0].Env {
+				if e.Name == g0webhook.FloorEnv {
+					got = e.Value
+				}
+			}
+
+			if got != tc.want {
+				t.Errorf("%s = %q, want %q", g0webhook.FloorEnv, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAMandatoryNamespaceRefusesToInjectAnAuditPolicy(t *testing.T) {
+	t.Parallel()
+
+	injector := newInjectorIn(t, map[string]string{g0webhook.MandatoryLabel: "true"},
+		policy("web", map[string]string{"app": "web"}, v1alpha1.SidecarSpec{Enforcement: "audit"}))
+
+	response, patched := admit(t, injector, pod(map[string]string{"app": "web"}, nil))
+	if response.Allowed || patched != nil {
+		t.Fatal("a pod was injected with an audit sidecar where filtering is mandatory")
+	}
+
+	if !strings.Contains(response.Result.Message, g0webhook.ErrAuditWhereFilteringIsMandatory.Error()) {
+		t.Errorf("the refusal does not say why: %s", response.Result.Message)
 	}
 }

@@ -52,6 +52,7 @@ function readManifest(file = manifestPath()) {
       mode: String(m.mode || ""),
       policy: String(m.policy || ""),
       image: String(m.image || ""),
+      digest: String(m.digest || ""),
       baseDomains: strings(m.baseDomains),
       inputDomains: strings(m.inputDomains),
       baseIPs: strings(m.baseIPs),
@@ -326,9 +327,11 @@ function heading(manifest, lockdown) {
   let md = "## g0efilter egress report\n\n";
 
   if (manifest) {
+    // A tag can move, so the digest names what actually ran.
+    const digest = manifest.digest ? ` (\`${manifest.digest}\`)` : "";
     md +=
       `**Mode:** \`${manifest.mode}\` &nbsp; **Egress policy:** \`${manifest.policy}\`` +
-      ` &nbsp; **Image:** \`${manifest.image}\`\n\n`;
+      ` &nbsp; **Image:** \`${manifest.image}\`${digest}\n\n`;
   } else {
     md += `**Egress policy:** \`${process.env["INPUT_EGRESS-POLICY"] || "block"}\`\n\n`;
   }

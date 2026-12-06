@@ -104,7 +104,8 @@ inputs:
       own checkout (its `VERSION`), so pinning the action by tag or by commit
       pins the image too: `uses: g0lab/g0efilter@v0.6.0` runs `g0efilter:v0.6.0`.
       Set it to pin a digest (`docker.io/g0lab/g0efilter@sha256:...`), to always
-      follow `docker.io/g0lab/g0efilter:latest`, or to run your own build.
+      follow `docker.io/g0lab/g0efilter:latest` (the step warns, as it moves with
+      each release), or to run your own build. The report names the digest that ran.
     required: false
     default: ''
 

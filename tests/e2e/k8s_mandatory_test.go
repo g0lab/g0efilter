@@ -80,6 +80,29 @@ spec:
 	return pod
 }
 
+// Where filtering is mandatory, the sidecar carries a floor no later policy can lower,
+// and admission refuses a policy asking for audit.
+func mandatoryEnforcementCannotDropToAudit(t *testing.T, cluster *harness.K3sCluster, pod string) {
+	t.Helper()
+
+	floor := cluster.Get(t, mandatoryNamespace, "pod", pod,
+		"{.spec.initContainers[?(@.name=='g0efilter')].env[?(@.name=='ENFORCE_FLOOR')].value}")
+	if strings.TrimSpace(floor) != "block" {
+		t.Errorf("the injected sidecar's ENFORCE_FLOOR is %q, want block", floor)
+	}
+
+	out, err := cluster.TryKubectl("patch", "-n", mandatoryNamespace, "egresspolicy", "web",
+		"--type=merge", `-p={"spec":{"sidecar":{"enforcement":"audit"}}}`)
+	if err == nil {
+		t.Errorf("an audit EgressPolicy was admitted where filtering is mandatory: %s", out)
+	}
+
+	if enforcement := cluster.Get(t, mandatoryNamespace, "egresspolicy", "web",
+		"{.spec.sidecar.enforcement}"); strings.TrimSpace(enforcement) == "audit" {
+		t.Error("the mandatory namespace's EgressPolicy now asks for audit")
+	}
+}
+
 // mandatoryPod is a pod in the mandatory namespace; metadata and spec are indented
 // YAML appended to each block.
 func mandatoryPod(name, metadata, spec string) string {
@@ -92,7 +115,7 @@ metadata:
 spec:%s
   containers:
     - name: app
-      image: docker.io/alpine/curl:latest
+      image: `+harness.TesterImage+`
       command: ['sleep', 'infinity']
 `, name, mandatoryNamespace, metadata, spec)
 }
@@ -125,7 +148,7 @@ func mandatoryRefusesPodsThatSkipOrBypassTheFilter(t *testing.T, cluster *harnes
     app: web`, `
   initContainers:
     - name: setup
-      image: docker.io/alpine/curl:latest
+      image: ` + harness.TesterImage + `
       command: ['true']
       securityContext:
         privileged: true`, "cannot filter this pod"},
@@ -134,7 +157,7 @@ func mandatoryRefusesPodsThatSkipOrBypassTheFilter(t *testing.T, cluster *harnes
     app: web`, `
   initContainers:
     - name: setup
-      image: docker.io/alpine/curl:latest
+      image: ` + harness.TesterImage + `
       command: ['true']
       securityContext:
         capabilities:
@@ -145,7 +168,7 @@ func mandatoryRefusesPodsThatSkipOrBypassTheFilter(t *testing.T, cluster *harnes
   shareProcessNamespace: true
   initContainers:
     - name: setup
-      image: docker.io/alpine/curl:latest
+      image: ` + harness.TesterImage + `
       command: ['true']
       securityContext:
         capabilities:
@@ -180,7 +203,7 @@ func mandatoryRefusesAGeneralDebugContainer(t *testing.T, cluster *harness.K3sCl
 	t.Helper()
 
 	out, err := cluster.TryKubectl("debug", "-n", mandatoryNamespace, pod, "--profile=general",
-		"--image=docker.io/alpine/curl:latest", "-c", "tracer", "--", "sleep", "300")
+		"--image="+harness.TesterImage, "-c", "tracer", "--", "sleep", "300")
 	if err == nil {
 		t.Fatalf("a general-profile debug container was admitted to a pod sharing its processes: %s", out)
 	}

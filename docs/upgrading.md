@@ -34,6 +34,29 @@
 - **DNS forwarding.** Client EDNS options are no longer forwarded upstream, and
   the advertised payload is capped at 1232 bytes. `NOTIFY` is answered `NOTIMP`,
   and a query with more than one OPT record `FORMERR` (RFC 6891).
+- **Policy entries.** A domain entry made only of `*` labels (`*`, `*.*`) and an
+  IPv4-mapped IP entry (`::ffff:192.0.2.1`) are refused. Before, `*` opened a
+  default-deny policy to every name, and a mapped entry stopped the whole ruleset
+  applying. Use `default_action: allow`, or audit or learning mode, in place of
+  `*`, and the IPv4 form of a mapped address. A refused policy fails startup, and
+  on reload the previous policy stays in force. The controller refuses both too.
+- **HTTP requests.** In `https` mode a request naming an absolute URI or
+  `CONNECT` is decided on that target's host, which is what a server routes it
+  by, rather than its `Host` header. A request that does not parse as HTTP/1.1,
+  such as one with two `Host` headers or other traffic on port 80, is blocked
+  (`reason=parse-failed`) before any connection opens, under
+  `default_action: allow` too; audit and learning modes still pass it. A refused
+  request on a kept-alive connection now closes it only once the requests ahead
+  of it are answered, where it half-closed towards the server at once.
+- **Mandatory admission.** A capability drop counts only under its plain name
+  (`NET_RAW`, `ALL`), as Kubernetes writes them; `CAP_NET_RAW` or `CAP_ALL` no
+  longer satisfies the policy, and the webhook adds the plain drop.
+- **Memory.** Where its container has a memory limit, the agent sets Go's soft
+  limit to three quarters of it unless `GOMEMLIMIT` is set, so a burst makes it
+  collect garbage harder before the kernel would kill it. The sidecar's limit
+  rises from 64Mi to 128Mi in Helm, Kustomize and the webhook (the request stays
+  32Mi): in `https` mode the kernel's socket buffers for the proxied traffic count
+  against it, and fast downloads alone could take it past 64Mi.
 - **Proxy ports.** The active mode's proxy ports take only traffic g0efilter
   redirected or that arrives on loopback; anything sent straight to them from
   another host is dropped. Using the agent as a resolver for other hosts no

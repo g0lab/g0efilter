@@ -1,0 +1,24 @@
+{
+  "matches": [],
+  "source": {
+    "type": "image",
+    "target": {
+      "userInput": "ghcr.io/g0lab/g0efilter@sha256:1bfe59462bb3153c9c840cd1c5bee86045c40ffced934311a2d6e8812f86f8f6",
+      "manifestDigest": "sha256:739ded7572bcd158f8337ce2dfed63c3c081fb67f5072baaaacaf17cab297a30",
+      "repoDigests": [
+        "ghcr.io/g0lab/g0efilter@sha256:1bfe59462bb3153c9c840cd1c5bee86045c40ffced934311a2d6e8812f86f8f6"
+      ],
+      "architecture": "amd64",
+      "os": "linux"
+    }
+  },
+  "distro": {
+    "name": "debian",
+    "version": "13.8",
+    "idLike": []
+  },
+  "descriptor": {
+    "name": "grype",
+    "version": "0.122.1"
+  }
+}

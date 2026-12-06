@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -29,6 +30,9 @@ var (
 	errPathTraversalNotAllowed = errors.New("path traversal not allowed")
 	errNotRegularFile          = errors.New("not a regular file")
 	errUnknownAllowlistField   = errors.New("unknown allowlist field")
+
+	// ErrInvalidDNSUpstream means a runtime DNS upstream is not a usable host:port.
+	ErrInvalidDNSUpstream = errors.New("invalid DNS upstream")
 )
 
 const (
@@ -157,13 +161,18 @@ func validateIP(ip string) error {
 		return fmt.Errorf("%w (contains port): %s", errInvalidIP, ip)
 	}
 
+	return validateAddress(ip)
+}
+
+// validateAddress parses an address or range already free of brackets, ports and zones.
+func validateAddress(ip string) error {
 	if strings.Contains(ip, "/") {
-		_, err := netip.ParsePrefix(ip)
+		prefix, err := netip.ParsePrefix(ip)
 		if err != nil {
 			return fmt.Errorf("%w range: %s", errInvalidIP, ip)
 		}
 
-		return nil
+		return refuseIPv4Mapped(ip, prefix.Addr())
 	}
 
 	parsed := net.ParseIP(ip)
@@ -171,7 +180,35 @@ func validateIP(ip string) error {
 		return fmt.Errorf("%w: %s", errInvalidIP, ip)
 	}
 
+	// net.ParseIP holds dotted IPv4 in its mapped form too, so only a colon form can be mapped.
+	addr, _ := netip.AddrFromSlice(parsed)
+	if strings.Contains(ip, ":") {
+		return refuseIPv4Mapped(ip, addr)
+	}
+
 	return nil
+}
+
+// refuseIPv4Mapped refuses an IPv4-mapped IPv6 form: the kernel keys IPv4 sets by
+// four bytes, so one entry written that way would leave the whole ruleset unapplied.
+func refuseIPv4Mapped(entry string, addr netip.Addr) error {
+	if addr.Is4In6() {
+		return fmt.Errorf("%w (IPv4-mapped; write it as IPv4, %s): %s", errInvalidIP, addr.Unmap(), entry)
+	}
+
+	return nil
+}
+
+// matchesEveryName reports a wildcard made only of "*" labels, such as "*" or "*.*",
+// which in an allowlist would leave a default-deny policy open.
+func matchesEveryName(domain string) bool {
+	for label := range strings.SplitSeq(strings.TrimSuffix(domain, "."), ".") {
+		if label != "*" {
+			return false
+		}
+	}
+
+	return true
 }
 
 // validateDomain validates a domain pattern, accepting wildcards, /regex/ entries,
@@ -182,8 +219,9 @@ func validateDomain(domain string) error {
 		return fmt.Errorf("%w: empty", errInvalidDomain)
 	}
 
-	if domain == "*" {
-		return nil
+	if matchesEveryName(domain) {
+		return fmt.Errorf("%w (matches every name; set default_action: allow for an open policy, "+
+			"or use audit or learning mode to see what a workload reaches): %s", errInvalidWildcard, domain)
 	}
 
 	if IsRegexPattern(domain) {
@@ -355,6 +393,24 @@ type Runtime struct {
 	DNSHardening *bool    `yaml:"dnsHardening"`
 	DNSRateQPS   int      `yaml:"dnsRateQps"`
 	DNSRateBurst int      `yaml:"dnsRateBurst"`
+}
+
+// ValidateDNSUpstreams checks each runtime DNS upstream is a host:port the proxy can
+// dial. The controller applies it at admission, so both refuse the same values.
+func ValidateDNSUpstreams(upstreams []string) error {
+	for _, upstream := range upstreams {
+		host, port, err := net.SplitHostPort(upstream)
+		if err != nil || host == "" {
+			return fmt.Errorf("%w: %q must be host:port", ErrInvalidDNSUpstream, upstream)
+		}
+
+		number, convErr := strconv.Atoi(port)
+		if convErr != nil || number < 1 || number > 65535 {
+			return fmt.Errorf("%w: %q must be host:port", ErrInvalidDNSUpstream, upstream)
+		}
+	}
+
+	return nil
 }
 
 // loadConfig reads and parses a YAML policy file with path validation.

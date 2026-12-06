@@ -3,9 +3,13 @@ package render
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/g0lab/g0efilter/agent/policy"
 	"github.com/g0lab/g0efilter/controller/api/v1alpha1"
 )
 
@@ -98,7 +102,7 @@ func TestPortWithoutProtocolDefaultsToTCP(t *testing.T) {
 	}
 }
 
-// An unbracketed IPv6 literal with a port is ambiguous and the agent would reject it.
+// An unbracketed IPv6 literal with a port is ambiguous, and the agent would reject it.
 func TestIPv6LiteralsAreBracketed(t *testing.T) {
 	t.Parallel()
 
@@ -129,6 +133,22 @@ func TestIPv6LiteralsAreBracketed(t *testing.T) {
 				t.Errorf("networks = %v, want [%s]", got.Networks, tc.want)
 			}
 		})
+	}
+}
+
+// The agent refuses an IPv4-mapped entry, which the kernel's IPv4 sets cannot key,
+// so the controller refuses it at render rather than publish a policy no pod applies.
+func TestAnIPv4MappedNetworkIsRefused(t *testing.T) {
+	t.Parallel()
+
+	for _, ports := range [][]v1alpha1.EgressPort{nil, {{Protocol: "TCP", Port: 443}}} {
+		rule := networkRule("r", "::ffff:10.0.0.5")
+		rule.Ports = ports
+
+		_, err := Rules([]v1alpha1.EgressRule{rule})
+		if !errors.Is(err, ErrInvalidNetwork) {
+			t.Errorf("rendering ::ffff:10.0.0.5 with ports %v: err = %v, want ErrInvalidNetwork", ports, err)
+		}
 	}
 }
 
@@ -209,8 +229,9 @@ func TestRulesRejectsBadInput(t *testing.T) {
 		{name: "malformed cidr", rule: networkRule("bad", "10.0.0.0/99"), want: ErrInvalidNetwork},
 		{name: "empty network", rule: networkRule("bad", ""), want: ErrInvalidNetwork},
 		{name: "zero-padded prefix length", rule: networkRule("bad", "10.0.0.0/08"), want: ErrInvalidNetwork},
-		// A bare "*" would quietly allow every destination, defeating default-deny.
+		// The agent refuses a catch-all, which would quietly defeat default-deny.
 		{name: "catch-all domain", rule: domainRule("bad", "*"), want: ErrInvalidDomain},
+		{name: "catch-all of every label", rule: domainRule("bad", "*.*"), want: ErrInvalidDomain},
 		{name: "domain with a port", rule: domainRule("bad", "api.example.com:443"), want: ErrInvalidDomain},
 		{name: "domain with a path", rule: domainRule("bad", "example.com/api"), want: ErrInvalidDomain},
 		{name: "domain with whitespace", rule: domainRule("bad", "api example.com"), want: ErrInvalidDomain},
@@ -219,6 +240,14 @@ func TestRulesRejectsBadInput(t *testing.T) {
 		{name: "domain with invalid labels", rule: domainRule("bad", "-api.example.com"), want: ErrInvalidDomain},
 		{name: "domain with numeric suffix", rule: domainRule("bad", "api.123"), want: ErrInvalidDomain},
 		{name: "invalid regex", rule: domainRule("bad", `/[unterminated/`), want: ErrInvalidDomain},
+		// The agent reads a hex final label as an IPv4 address and refuses the name.
+		{name: "domain with a hex suffix", rule: domainRule("bad", "api.0x1f"), want: ErrInvalidDomain},
+		// Each of these parses in the agent, but as a different rule than the one written.
+		{name: "domain with a protocol", rule: domainRule("bad", "tcp/api.example.com:443"), want: ErrInvalidDomain},
+		{name: "regex with a port", rule: domainRule("bad", `/^api\.example\.com$/:443`), want: ErrInvalidDomain},
+		{name: "network with a port", rule: networkRule("bad", "10.0.0.5:443"), want: ErrInvalidNetwork},
+		{name: "network with a protocol", rule: networkRule("bad", "tcp/10.0.0.5:443"), want: ErrInvalidNetwork},
+		{name: "bracketed network", rule: networkRule("bad", "[2001:db8::1]"), want: ErrInvalidNetwork},
 		// A non-printable character would break the rendered YAML and take every
 		// other rule in the document down with it.
 		{name: "domain with a control character", rule: domainRule("bad", "a\u0001b.example.com"), want: ErrInvalidDomain},
@@ -371,7 +400,7 @@ func TestInternationalDomainPassesThrough(t *testing.T) {
 func TestDocumentIsValidAgentPolicy(t *testing.T) {
 	t.Parallel()
 
-	policy, err := Rules([]v1alpha1.EgressRule{
+	rendered, err := Rules([]v1alpha1.EgressRule{
 		domainRule("apis", "api.example.com"),
 		networkRule("dns", "10.96.0.10"),
 	})
@@ -379,7 +408,23 @@ func TestDocumentIsValidAgentPolicy(t *testing.T) {
 		t.Fatalf("render: %v", err)
 	}
 
-	got := policy.Document()
+	got := rendered.Document()
+
+	file := filepath.Join(t.TempDir(), "policy.yaml")
+
+	err = os.WriteFile(file, []byte(got), 0o600)
+	if err != nil {
+		t.Fatalf("write policy: %v", err)
+	}
+
+	loaded, err := policy.ReadFile(file)
+	if err != nil {
+		t.Fatalf("the agent refuses the rendered document: %v\n%s", err, got)
+	}
+
+	if !slices.Equal(loaded.AllowIPs, rendered.Networks) || !slices.Equal(loaded.AllowDomains, rendered.Domains) {
+		t.Errorf("the agent loaded ips %v and domains %v from:\n%s", loaded.AllowIPs, loaded.AllowDomains, got)
+	}
 
 	for _, want := range []string{
 		"allowlist:\n",

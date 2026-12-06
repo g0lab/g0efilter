@@ -36,10 +36,10 @@ func readHeadCases() []headCase {
 			false,
 		},
 		{
-			"multiple host headers uses first",
+			"multiple host headers are refused",
 			"GET / HTTP/1.1\r\nHost: first.com\r\nHost: second.com\r\n\r\n",
-			"first.com",
-			false,
+			"",
+			true,
 		},
 		{
 			"truncated request line",
@@ -68,7 +68,7 @@ func readHeadCases() []headCase {
 	}
 }
 
-func TestReadHeadWithTextprotoEdgeCases(t *testing.T) {
+func TestReadFirstHostEdgeCases(t *testing.T) {
 	t.Parallel()
 
 	for _, tt := range readHeadCases() {
@@ -77,7 +77,7 @@ func TestReadHeadWithTextprotoEdgeCases(t *testing.T) {
 
 			br := bufio.NewReader(strings.NewReader(tt.request))
 
-			host, head, err := readHeadWithTextproto(br)
+			host, head, err := readFirstHost(br)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}

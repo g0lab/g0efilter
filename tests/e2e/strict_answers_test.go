@@ -13,6 +13,8 @@ const (
 	// agentDNSPort is the DNS_PORT default, which the stack keeps.
 	agentDNSPort  = "65053"
 	unguardedPort = "65054"
+	// ttlLapseTimeout covers the 60 s floor on a resolved entry's timeout, with margin.
+	ttlLapseTimeout = 2 * time.Minute
 )
 
 // TestPhase25DNSStrictAnswers checks, against an upstream the suite controls, which answer
@@ -141,5 +143,26 @@ allowlist:
 		if got := s.AssertUDPDNSAnswer(t, resolverBeyond, "normal.strict.test"); got != fx.IP {
 			t.Fatalf("workload DNS resolved normal.strict.test to %s, want %s", got, fx.IP)
 		}
+	})
+
+	// The fixture answers with a 60 s TTL, the agent's floor, so this waits about a minute.
+	t.Run("a resolved address closes once its TTL lapses", func(t *testing.T) {
+		s.AssertUDPDNSAnswer(t, resolverBeyond, "normal.strict.test")
+		s.WaitForNFTSetElement(t, "ip", "g0efilter_v4", "resolved_allow_v4", fx.IP)
+
+		harness.Eventually(t, ttlLapseTimeout, 2*time.Second, func() (bool, string) {
+			for _, e := range s.NFTSetElements(t, "ip", "g0efilter_v4", "resolved_allow_v4") {
+				if e.Value == fx.IP {
+					return false, fx.IP + " is still in resolved_allow_v4"
+				}
+			}
+
+			return true, ""
+		})
+
+		mark := s.AgentLogMark(t)
+
+		s.AssertUnreachable(t, fx.URL())
+		s.AssertIPVerdictSince(t, mark, "BLOCKED", fx.IP, 8080, "TCP")
 	})
 }
