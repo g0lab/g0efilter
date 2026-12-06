@@ -12,8 +12,12 @@ artifact's signature.
 | Artifact | Signed with | Attestations |
 | --- | --- | --- |
 | Images `g0lab/g0efilter` and `g0lab/g0efilter-controller`, on Docker Hub and GHCR | Cosign | SLSA provenance and OpenVEX, plus an SPDX SBOM and BuildKit provenance in the image index |
-| Binary archives, listed in `checksums.txt` | Cosign (`checksums.txt.sigstore`) | SLSA provenance |
-| Helm charts, as release `.tgz` files and at `oci://ghcr.io/g0lab/helm` | Sigstore, through the attestation | SLSA provenance |
+| Binary archives, listed in `checksums.txt` | Cosign (`checksums.txt.sigstore`) | SLSA provenance, also attached as `archives.intoto.jsonl` |
+| Helm charts, as release `.tgz` files and at `oci://ghcr.io/g0lab/helm` | Sigstore, through the attestation | SLSA provenance, also attached as `charts.intoto.jsonl` |
+
+Each release also attaches each image's SBOM for each platform, such as
+`g0efilter_linux_amd64.spdx.json`: the document the signed image carries, which
+the release checks before it publishes.
 
 The images build on a digest-pinned
 [distroless](https://github.com/GoogleContainerTools/distroless) `static` base,
@@ -41,6 +45,16 @@ The same command verifies the controller image, a binary archive such as
 `g0efilter_X.Y.Z_linux_amd64.tar.gz`, a chart archive, or an OCI chart such as
 `oci://ghcr.io/g0lab/helm/g0efilter:X.Y.Z`. Add `--source-ref refs/tags/vX.Y.Z` to
 also require a particular release tag.
+
+To verify an archive or chart without GitHub's attestation API, pass the bundle the
+release attaches for it:
+
+```sh
+gh attestation verify g0efilter_X.Y.Z_linux_amd64.tar.gz \
+  --bundle archives.intoto.jsonl \
+  --repo g0lab/g0efilter \
+  --signer-workflow g0lab/g0efilter/.github/workflows/release-build.yaml
+```
 
 ## Image signatures
 

@@ -5,6 +5,7 @@
 [![CI (Go)](https://github.com/g0lab/g0efilter/actions/workflows/ci-go.yaml/badge.svg)](https://github.com/g0lab/g0efilter/actions/workflows/ci-go.yaml)
 [![Tests](https://github.com/g0lab/g0efilter/actions/workflows/test.yaml/badge.svg)](https://github.com/g0lab/g0efilter/actions/workflows/test.yaml)
 [![codecov](https://codecov.io/gh/g0lab/g0efilter/graph/badge.svg?token=owO27TfE79)](https://codecov.io/gh/g0lab/g0efilter)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/g0lab/g0efilter/badge)](https://scorecard.dev/viewer/?uri=github.com/g0lab/g0efilter)
 
 > [!NOTE]
 > Portions of this project were developed with the assistance of AI tools.

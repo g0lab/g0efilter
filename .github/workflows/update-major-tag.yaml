@@ -16,6 +16,8 @@ concurrency:
   group: major-tag-${{ inputs.major_version }}
   cancel-in-progress: false
 
+permissions: {}
+
 jobs:
   tag:
     runs-on: ubuntu-latest

@@ -122,10 +122,23 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: scripts/release.sh draft "$GITHUB_REF_NAME"
 
+      - name: Add the images' SBOMs to the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGES: ${{ steps.images.outputs.images }}
+        run: scripts/release.sh sboms "$GITHUB_REF_NAME" "$IMAGES"
+
       - name: Attest binary archives
+        id: attest-archives
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: dist/checksums.txt
+
+      - name: Add the archives' provenance to the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLE: ${{ steps.attest-archives.outputs.bundle-path }}
+        run: scripts/release.sh provenance "$GITHUB_REF_NAME" archives "$BUNDLE"
 
   attest-images:
     name: Attest ${{ matrix.image }}
@@ -260,9 +273,16 @@ jobs:
           done
 
       - name: Attest Helm charts
+        id: attest-charts
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: ${{ runner.temp }}/chart-subjects.txt
+
+      - name: Add the charts' provenance to the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUNDLE: ${{ steps.attest-charts.outputs.bundle-path }}
+        run: scripts/release.sh provenance "$GITHUB_REF_NAME" charts "$BUNDLE"
 
       # Helm repo users install through the release assets and the Pages index, so the
       # charts reach the draft only once pushed and attested, and the index waits for

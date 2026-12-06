@@ -11,7 +11,8 @@ Security fixes are provided only for the latest release and the main branch.
 
 Report vulnerabilities privately through GitHub:
 
-- Repository > **Security** > **Report a vulnerability**
+- [Report a vulnerability](https://github.com/g0lab/g0efilter/security/advisories/new)
+  (Repository > **Security** > **Report a vulnerability**).
 - Include reproduction steps, the affected version, and the impact.
 - Do not open a public issue or pull request with exploit details.
 

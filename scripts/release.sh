@@ -4,8 +4,10 @@
 #   images     builds, pushes and signs the images under TAG alone, and writes their
 #              digests to GITHUB_OUTPUT as images=IMAGES
 #   draft      creates or refreshes TAG's draft GitHub release with grouped notes and dist/
+#   sboms      adds to the draft the SPDX document each image in IMAGES carries, per platform
+#   provenance adds to the draft KIND's attestation BUNDLE, as KIND.intoto.jsonl
 #   verify     checks the release holds exactly its assets, signed, IMAGES are signed and
-#              each attached VEX document is one the release signed for its image
+#              each attached VEX document, SBOM and provenance is the one the release made
 #   publish    publishes the draft
 #   promote    moves vMAJOR and latest to the digests in IMAGES
 # Nothing a user follows (a published release, vMAJOR, latest) moves before verify passes.
@@ -26,6 +28,9 @@ IMAGES=(
   'g0efilter|agent/Containerfile|g0efilter g0efilter-grants|Controls network traffic leaving containers, without decrypting TLS'
   'g0efilter-controller|controller/Containerfile|g0efilter-controller|Injects the g0efilter sidecar into Kubernetes pods'
 )
+# kind|assets: each attestation attached as KIND.intoto.jsonl and the assets it covers, so
+# a release verifies without GitHub's API.
+PROVENANCE=('archives|*.tar.gz' 'charts|*.tgz')
 
 fail() {
   echo "::error::release: $*" >&2
@@ -39,7 +44,7 @@ need() {
   done
 }
 
-[ "$#" -ge 2 ] || fail "usage: release.sh artifacts|images|draft|verify|publish|promote TAG [IMAGES]"
+[ "$#" -ge 2 ] || fail "usage: release.sh artifacts|images|draft|sboms|provenance|verify|publish|promote TAG [...]"
 step="$1"
 tag="$2"
 images_json=''
@@ -47,11 +52,18 @@ case "$step" in
   artifacts | images | draft | publish)
     [ "$#" -eq 2 ] || fail "usage: release.sh $step TAG"
     ;;
-  verify | promote)
+  sboms | verify | promote)
     [ "$#" -eq 3 ] || fail "usage: release.sh $step TAG IMAGES, the images step's output"
     images_json="$3"
     ;;
-  *) fail "unknown step $step; choose from artifacts, images, draft, verify, publish, promote" ;;
+  provenance)
+    [ "$#" -eq 4 ] || fail "usage: release.sh provenance TAG KIND BUNDLE"
+    kind="$3"
+    bundle="$4"
+    known=" ${PROVENANCE[*]%%|*} "
+    [[ "$known" == *" $kind "* ]] || fail "unknown provenance $kind; choose from${known% }"
+    ;;
+  *) fail "unknown step $step; choose from artifacts, images, draft, sboms, provenance, verify, publish, promote" ;;
 esac
 [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
   fail "$tag is not a plain vX.Y.Z tag"
@@ -250,16 +262,65 @@ draft() {
   esac
 }
 
+ghcr_registry() {
+  printf '%s\n' "${REGISTRIES[@]}" | grep '^ghcr\.io/'
+}
+
+# sbom_name IMAGE PLATFORM names the release asset holding IMAGE's SBOM for PLATFORM.
+sbom_name() {
+  echo "${1}_linux_${2#linux/}.spdx.json"
+}
+
+# image_sbom REF PLATFORM prints the SPDX document BuildKit attached to REF for PLATFORM.
+image_sbom() {
+  docker buildx imagetools inspect "$1" --format "{{ json (index .SBOM \"$2\").SPDX }}" |
+    jq -e 'select(type == "object" and (.spdxVersion | type == "string"))'
+}
+
+# The SBOMs come from the digests buildx pushed, so they are the ones the signed images carry.
+sboms() {
+  need docker gh jq
+  local spec name digest platform file ghcr files=()
+  ghcr="$(ghcr_registry)"
+  mkdir -p "$DIST"
+  for spec in "${IMAGES[@]}"; do
+    name="${spec%%|*}"
+    digest="$(digest_of "$name")"
+    for platform in "${PLATFORMS[@]}"; do
+      file="$DIST/$(sbom_name "$name" "$platform")"
+      image_sbom "$ghcr/$name@$digest" "$platform" > "$file" || fail "$name@$digest carries no SBOM for $platform"
+      files+=("$file")
+    done
+  done
+  gh release upload "$tag" "${files[@]}" --clobber
+}
+
+# One Sigstore bundle per line, as gh attestation download writes them.
+provenance() {
+  need gh jq
+  [ -s "$bundle" ] || fail "$bundle is missing"
+  mkdir -p "$DIST"
+  jq -ec 'select(.mediaType | strings | startswith("application/vnd.dev.sigstore.bundle"))' "$bundle" \
+    > "$DIST/$kind.intoto.jsonl" || fail "$bundle is not a Sigstore bundle"
+  gh release upload "$tag" "$DIST/$kind.intoto.jsonl" --clobber
+}
+
 # expected_assets prints, sorted, every file the release of TAG must hold.
 expected_assets() {
-  local platform spec chart
+  local platform spec chart kind
   {
     printf '%s\n' checksums.txt checksums.txt.sigstore
+    for kind in "${PROVENANCE[@]%%|*}"; do
+      echo "$kind.intoto.jsonl"
+    done
     for platform in "${PLATFORMS[@]}"; do
       echo "g0efilter_${version}_linux_${platform#linux/}.tar.gz"
     done
     for spec in "${IMAGES[@]}"; do
       echo "${spec%%|*}.openvex.json"
+      for platform in "${PLATFORMS[@]}"; do
+        sbom_name "${spec%%|*}" "$platform"
+      done
     done
     for chart in "$ROOT"/deploy/helm/*/Chart.yaml; do
       echo "$(awk '/^name:/ { print $2; exit }' "$chart")-$(awk '/^version:/ { print $2; exit }' "$chart").tgz"
@@ -270,7 +331,7 @@ expected_assets() {
 # SECURITY: verify checks what was uploaded, against this run's signing identity
 # exactly, not the looser pattern users match every release with.
 verify() {
-  need gh jq cosign sha256sum
+  need gh jq cosign sha256sum docker
   [ -n "${GITHUB_REPOSITORY:-}" ] || fail "GITHUB_REPOSITORY is not set"
   local state
   state="$(release_state)" || exit 1
@@ -304,8 +365,22 @@ verify() {
       fail "$(basename "$file") has no provenance from this release"
   done
 
-  local spec name digest repo ghcr
-  ghcr="$(printf '%s\n' "${REGISTRIES[@]}" | grep '^ghcr\.io/')"
+  # SECURITY: an attached bundle must be this release's provenance for what it names,
+  # or someone verifying offline would trust a document the release never signed.
+  local entry kind pattern
+  for entry in "${PROVENANCE[@]}"; do
+    kind="${entry%%|*}"
+    pattern="${entry#*|}"
+    # shellcheck disable=SC2231 # the pattern must glob among the assets
+    for file in "$work"/assets/$pattern; do
+      gh attestation verify "$file" --bundle "$work/assets/$kind.intoto.jsonl" --repo "$GITHUB_REPOSITORY" \
+        --source-ref "refs/tags/$tag" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release-build.yaml" \
+        > /dev/null || fail "$kind.intoto.jsonl holds no provenance from this release for $(basename "$file")"
+    done
+  done
+
+  local spec name digest repo ghcr platform sbom
+  ghcr="$(ghcr_registry)"
   for spec in "${IMAGES[@]}"; do
     name="${spec%%|*}"
     digest="$(digest_of "$name")"
@@ -324,6 +399,13 @@ verify() {
       '[.[].verificationResult.statement.predicate] | any(. == $asset[0])' \
       "$work/$name.attestations.json" > /dev/null ||
       fail "$name.openvex.json is not the OpenVEX document this release signed for $name@$digest"
+    for platform in "${PLATFORMS[@]}"; do
+      sbom="$(sbom_name "$name" "$platform")"
+      image_sbom "$ghcr/$name@$digest" "$platform" > "$work/image.spdx.json" ||
+        fail "$name@$digest carries no SBOM for $platform"
+      jq -e --slurpfile asset "$work/assets/$sbom" '. == $asset[0]' "$work/image.spdx.json" > /dev/null ||
+        fail "$sbom is not the SBOM $name@$digest carries for $platform"
+    done
   done
   rm -rf "$work"
 }

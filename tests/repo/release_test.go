@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -133,6 +134,9 @@ func TestReleaseRefusesAnythingButAStepAndAPlainTag(t *testing.T) {
 		"a draft with digests":      {"draft", "v1.2.3", "{}"},
 		"a verify without digests":  {"verify", "v1.2.3"},
 		"a promote with extras":     {"promote", "v1.2.3", "{}", "extra"},
+		"sboms without digests":     {"sboms", "v1.2.3"},
+		"provenance without bundle": {"provenance", "v1.2.3", "archives"},
+		"provenance of a new kind":  {"provenance", "v1.2.3", "images", "bundle.json"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -368,6 +372,20 @@ func writeTreeFile(t *testing.T, path, content string) {
 	}
 }
 
+// releaseSBOMs are the SPDX documents the release's images carry, keyed by the asset
+// that holds each.
+func releaseSBOMs() map[string]string {
+	docs := map[string]string{}
+
+	for _, image := range []string{"g0efilter", "g0efilter-controller"} {
+		for _, arch := range []string{"amd64", "arm64"} {
+			docs[image+"_linux_"+arch+".spdx.json"] = `{"spdxVersion":"SPDX-2.3","name":"` + image + ` ` + arch + `"}`
+		}
+	}
+
+	return docs
+}
+
 // releaseAssets writes a draft's assets, each attached VEX document given by image.
 func releaseAssets(t *testing.T, vex map[string]string) string {
 	t.Helper()
@@ -376,7 +394,9 @@ func releaseAssets(t *testing.T, vex map[string]string) string {
 	files := map[string]string{
 		"g0efilter_1.2.3_linux_amd64.tar.gz": "amd64", "g0efilter_1.2.3_linux_arm64.tar.gz": "arm64",
 		"checksums.txt.sigstore": "{}", "demo-1.0.0.tgz": "chart",
+		"archives.intoto.jsonl": "{}", "charts.intoto.jsonl": "{}",
 	}
+	maps.Copy(files, releaseSBOMs())
 
 	var sums strings.Builder
 
@@ -396,13 +416,38 @@ func releaseAssets(t *testing.T, vex map[string]string) string {
 	return dir
 }
 
-// releaseVerifyStubs answers gh for a draft holding assets, whose images carry the
-// OpenVEX predicates signed gives for each, and passes every cosign check.
-func releaseVerifyStubs(t *testing.T, assets string, signed map[string][]string) (string, string) {
+// releaseDocker stubs docker for buildx imagetools inspect, answering each image's SBOM
+// for the platform its --format names from sboms, keyed as releaseSBOMs keys them.
+func releaseDocker(t *testing.T, bin string, sboms map[string]string) {
+	t.Helper()
+
+	dir := t.TempDir()
+	for name, doc := range sboms {
+		writeTreeFile(t, filepath.Join(dir, name), doc)
+	}
+
+	writeTreeFile(t, filepath.Join(bin, "docker"), `#!/usr/bin/env bash
+[ "$1 $2 $3 $5" = "buildx imagetools inspect --format" ] || exit 1
+name="${4##*/}"
+[[ "$6" =~ \"linux/([a-z0-9]+)\" ]] || exit 1
+cat `+dir+`/"${name%%@*}_linux_${BASH_REMATCH[1]}.spdx.json" 2> /dev/null || echo null
+`)
+
+	err := os.Chmod(filepath.Join(bin, "docker"), 0o700) //nolint:gosec // an executable test stub
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// releaseVerifyStubs stubs gh, cosign and docker for a draft of assets whose images carry
+// signed's OpenVEX and releaseSBOMs; gh refuses a bundle whose path holds refuse, if set.
+func releaseVerifyStubs(t *testing.T, assets string, signed map[string][]string, refuse string) (string, string) {
 	t.Helper()
 
 	bin, attestations := t.TempDir(), t.TempDir()
 	ghLog := filepath.Join(t.TempDir(), "gh")
+
+	releaseDocker(t, bin, releaseSBOMs())
 
 	for image, predicates := range signed {
 		var entries []string
@@ -422,9 +467,11 @@ case "$1 $2" in
     for arg; do [ "$prev" = --dir ] && dir="$arg"; prev="$arg"; done
     mkdir -p "$dir" && cp ` + assets + `/* "$dir"/ ;;
   "attestation verify")
+    [ -z "` + refuse + `" ] || [[ "$*" != *"--bundle "*"` + refuse + `"* ]] || exit 1
     case "$3" in
       oci://*) name="${3##*/}"; cat ` + attestations + `/"${name%%@*}".json ;;
     esac ;;
+  "release upload") ;;
   *) exit 1 ;;
 esac
 `
@@ -441,21 +488,26 @@ esac
 	return bin, ghLog
 }
 
-// runReleaseVerify runs verify from a fresh checkout of release.sh, its tools from bin.
-func runReleaseVerify(t *testing.T, bin, images string) ([]byte, error) {
+// runRelease runs release.sh with args from root, a releaseCheckout, its tools from bin.
+func runRelease(t *testing.T, bin, root string, args ...string) ([]byte, error) {
 	t.Helper()
 
-	root := releaseCheckout(t)
-
 	//nolint:gosec // the copied release script with test-chosen arguments
-	cmd := exec.CommandContext(t.Context(), "bash", filepath.Join(root, "scripts", "release.sh"),
-		"verify", "v1.2.3", images)
+	cmd := exec.CommandContext(t.Context(), "bash", append([]string{filepath.Join(root, "scripts", "release.sh")},
+		args...)...)
 	cmd.Env = []string{
 		"PATH=" + bin + ":" + filepath.Dir(requireJQ(t)) + ":/usr/bin:/bin", "HOME=" + root,
 		"GIT_CONFIG_NOSYSTEM=1", "GITHUB_REPOSITORY=example/app", "TMPDIR=" + t.TempDir(),
 	}
 
 	return cmd.CombinedOutput() //nolint:wrapcheck // the test reads the exit as it is
+}
+
+// runReleaseVerify runs verify from a fresh checkout of release.sh, its tools from bin.
+func runReleaseVerify(t *testing.T, bin, images string) ([]byte, error) {
+	t.Helper()
+
+	return runRelease(t, bin, releaseCheckout(t), "verify", "v1.2.3", images)
 }
 
 // checkVEXVerified checks verify asked gh for the agent's VEX from this release alone.
@@ -514,7 +566,7 @@ func TestReleaseVerifyRequiresEachAttachedVEXDocumentToBeOneTheReleaseSigned(t *
 				attestations["g0efilter"] = tc.signed
 			}
 
-			bin, ghLog := releaseVerifyStubs(t, assets, attestations)
+			bin, ghLog := releaseVerifyStubs(t, assets, attestations, "")
 			out, err := runReleaseVerify(t, bin, images)
 
 			if tc.want == "pass" {
@@ -532,4 +584,209 @@ func TestReleaseVerifyRequiresEachAttachedVEXDocumentToBeOneTheReleaseSigned(t *
 			}
 		})
 	}
+}
+
+// releaseDigests is an images step output naming one digest for every image.
+func releaseDigests() (string, string) {
+	digest := "sha256:" + strings.Repeat("0a", 32)
+
+	return digest, `{"g0efilter":{"digest":"` + digest + `"},"g0efilter-controller":{"digest":"` + digest + `"}}`
+}
+
+// releaseVEXSigned attaches and signs one VEX document for every image.
+func releaseVEXSigned(t *testing.T) (string, map[string][]string) {
+	t.Helper()
+
+	const vex = `{"statements":[]}`
+
+	return releaseAssets(t, map[string]string{"g0efilter": vex, "g0efilter-controller": vex}),
+		map[string][]string{"g0efilter": {vex}, "g0efilter-controller": {vex}}
+}
+
+// SECURITY: users read the attached SBOMs to judge what the images hold, so each must be
+// the document the signed image carries for its platform.
+func TestReleaseVerifyRequiresEachAttachedSBOMToBeTheOneItsImageCarries(t *testing.T) {
+	t.Parallel()
+
+	digest, images := releaseDigests()
+	asset := "g0efilter_linux_arm64.spdx.json"
+
+	for name, tc := range map[string]struct {
+		carried *string
+		want    string // in the output; a refusal unless it is "pass"
+	}{
+		"the same document, its keys in another order": {
+			new(`{"name":"g0efilter arm64","spdxVersion":"SPDX-2.3"}`), "pass",
+		},
+		"another document": {
+			new(`{"spdxVersion":"SPDX-2.3","name":"something else"}`),
+			asset + " is not the SBOM g0efilter@" + digest + " carries for linux/arm64",
+		},
+		"no SBOM on the image": {nil, "g0efilter@" + digest + " carries no SBOM for linux/arm64"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assets, signed := releaseVEXSigned(t)
+			bin, _ := releaseVerifyStubs(t, assets, signed, "")
+
+			carried := releaseSBOMs()
+			if tc.carried == nil {
+				delete(carried, asset)
+			} else {
+				carried[asset] = *tc.carried
+			}
+
+			releaseDocker(t, bin, carried)
+
+			out, err := runReleaseVerify(t, bin, images)
+			if tc.want == "pass" {
+				if err != nil {
+					t.Fatalf("verify refused: %v\n%s", err, out)
+				}
+
+				return
+			}
+
+			if err == nil || !bytes.Contains(out, []byte("::error::release: "+tc.want)) {
+				t.Errorf("verify = %v; want a refusal saying %q:\n%s", err, tc.want, out)
+			}
+		})
+	}
+}
+
+// SECURITY: someone verifying offline trusts the attached bundles, so each must verify
+// as this release's provenance for every asset it covers.
+func TestReleaseVerifyRequiresEachAttachedProvenanceToVerifyForWhatItCovers(t *testing.T) {
+	t.Parallel()
+
+	_, images := releaseDigests()
+
+	t.Run("every bundle verifies for its assets", func(t *testing.T) {
+		t.Parallel()
+
+		assets, signed := releaseVEXSigned(t)
+		bin, ghLog := releaseVerifyStubs(t, assets, signed, "")
+
+		out, err := runReleaseVerify(t, bin, images)
+		if err != nil {
+			t.Fatalf("verify refused: %v\n%s", err, out)
+		}
+
+		calls := readFile(t, ghLog)
+		for _, want := range []string{
+			"g0efilter_1.2.3_linux_amd64.tar.gz --bundle", "g0efilter_1.2.3_linux_arm64.tar.gz --bundle",
+			"demo-1.0.0.tgz --bundle",
+			"archives.intoto.jsonl --repo example/app --source-ref refs/tags/v1.2.3 " +
+				"--signer-workflow example/app/.github/workflows/release-build.yaml",
+			"charts.intoto.jsonl --repo example/app",
+		} {
+			if !strings.Contains(calls, want) {
+				t.Errorf("gh calls lack %q:\n%s", want, calls)
+			}
+		}
+	})
+
+	t.Run("a bundle that does not verify", func(t *testing.T) {
+		t.Parallel()
+
+		assets, signed := releaseVEXSigned(t)
+		bin, _ := releaseVerifyStubs(t, assets, signed, "charts.intoto.jsonl")
+
+		out, err := runReleaseVerify(t, bin, images)
+		want := "::error::release: charts.intoto.jsonl holds no provenance from this release for demo-1.0.0.tgz"
+
+		if err == nil || !bytes.Contains(out, []byte(want)) {
+			t.Errorf("verify = %v; want a refusal saying %q:\n%s", err, want, out)
+		}
+	})
+}
+
+// The provenance step attaches what actions/attest wrote as one compact line, the JSON
+// lines gh attestation verify --bundle reads, and refuses anything but a Sigstore bundle.
+func TestReleaseAttachesAnAttestationBundleAsOneLine(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		bundle string
+		want   string // the attached line, or a refusal
+	}{
+		"a Sigstore bundle": {
+			"{\n  \"mediaType\": \"application/vnd.dev.sigstore.bundle.v0.3+json\",\n  \"dsseEnvelope\": {}\n}\n",
+			`{"mediaType":"application/vnd.dev.sigstore.bundle.v0.3+json","dsseEnvelope":{}}`,
+		},
+		"another document": {`{"statements":[]}`, "is not a Sigstore bundle"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			root := releaseCheckout(t)
+			bundle := filepath.Join(t.TempDir(), "bundle.json")
+			writeTreeFile(t, bundle, tc.bundle)
+
+			bin, ghLog := releaseVerifyStubs(t, t.TempDir(), nil, "")
+
+			out, err := runRelease(t, bin, root, "provenance", "v1.2.3", "charts", bundle)
+			if strings.HasPrefix(tc.want, "{") {
+				attached := filepath.Join(root, "dist", "charts.intoto.jsonl")
+				if err != nil || readFile(t, attached) != tc.want+"\n" ||
+					!strings.Contains(readFile(t, ghLog), "release upload v1.2.3 "+attached+" --clobber") {
+					t.Errorf("provenance = %v, attached %q; want %q uploaded:\n%s", err, readFile(t, attached), tc.want, out)
+				}
+
+				return
+			}
+
+			if err == nil || !bytes.Contains(out, []byte(tc.want)) || exists(ghLog) {
+				t.Errorf("provenance = %v; want a refusal saying %q before any upload:\n%s", err, tc.want, out)
+			}
+		})
+	}
+}
+
+// The sboms step attaches the SPDX document each image carries at the digest buildx
+// pushed, per platform, and refuses an image that carries none.
+func TestReleaseAttachesTheSBOMEachImageCarries(t *testing.T) {
+	t.Parallel()
+
+	_, images := releaseDigests()
+
+	t.Run("every image carries one", func(t *testing.T) {
+		t.Parallel()
+
+		root := releaseCheckout(t)
+		bin, ghLog := releaseVerifyStubs(t, t.TempDir(), nil, "")
+
+		out, err := runRelease(t, bin, root, "sboms", "v1.2.3", images)
+		if err != nil {
+			t.Fatalf("sboms refused: %v\n%s", err, out)
+		}
+
+		upload := readFile(t, ghLog)
+		for asset, doc := range releaseSBOMs() {
+			got := readFile(t, filepath.Join(root, "dist", asset))
+			if strings.Join(strings.Fields(got), "") != strings.Join(strings.Fields(doc), "") {
+				t.Errorf("%s = %s, want %s", asset, got, doc)
+			}
+
+			if !strings.Contains(upload, filepath.Join(root, "dist", asset)) {
+				t.Errorf("%s was not uploaded:\n%s", asset, upload)
+			}
+		}
+	})
+
+	t.Run("an image without one", func(t *testing.T) {
+		t.Parallel()
+
+		bin, _ := releaseVerifyStubs(t, t.TempDir(), nil, "")
+		carried := releaseSBOMs()
+		delete(carried, "g0efilter-controller_linux_amd64.spdx.json")
+		releaseDocker(t, bin, carried)
+
+		out, err := runRelease(t, bin, releaseCheckout(t), "sboms", "v1.2.3", images)
+		if err == nil || !bytes.Contains(out, []byte("g0efilter-controller@sha256:")) ||
+			!bytes.Contains(out, []byte("carries no SBOM for linux/amd64")) {
+			t.Errorf("sboms = %v; want a refusal naming the image without one:\n%s", err, out)
+		}
+	})
 }

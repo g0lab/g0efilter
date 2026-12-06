@@ -3,18 +3,80 @@ package repo_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"go.yaml.in/yaml/v4"
 )
 
+type workflowStep struct {
+	Uses string `yaml:"uses"`
+}
+
+// scorecardActions are the only actions api.scorecard.dev accepts in the job that runs
+// ossf/scorecard-action when it publishes; g0efilter cannot be among them.
+func scorecardActions() []string {
+	return []string{
+		"actions/checkout", "ossf/scorecard-action", "actions/upload-artifact",
+		"github/codeql-action/upload-sarif", "step-security/harden-runner",
+	}
+}
+
+// filtersEgress reports whether a job runs g0efilter, as the published action or this one.
+func filtersEgress(steps []workflowStep) bool {
+	return slices.ContainsFunc(steps, func(step workflowStep) bool {
+		return strings.HasPrefix(step.Uses, "g0lab/g0efilter@") || step.Uses == "./"
+	})
+}
+
+// publishesScorecard reports whether a job is the Scorecard job, the one job allowed to
+// skip the filter: it runs ossf/scorecard-action and only actions the API accepts.
+func publishesScorecard(steps []workflowStep) bool {
+	runs := false
+
+	for _, step := range steps {
+		action, _, pinned := strings.Cut(step.Uses, "@")
+		if !pinned || !slices.Contains(scorecardActions(), action) {
+			return false
+		}
+
+		runs = runs || action == "ossf/scorecard-action"
+	}
+
+	return runs
+}
+
+func TestOnlyTheScorecardJobMaySkipTheEgressFilter(t *testing.T) {
+	t.Parallel()
+
+	scorecard := workflowStep{"ossf/scorecard-action@0123"}
+	checkout := workflowStep{"actions/checkout@0123"}
+
+	for name, tc := range map[string]struct {
+		steps []workflowStep
+		want  bool
+	}{
+		"the Scorecard job":                  {[]workflowStep{checkout, scorecard}, true},
+		"a job that never runs Scorecard":    {[]workflowStep{checkout}, false},
+		"Scorecard beside another action":    {[]workflowStep{scorecard, {"actions/setup-go@0123"}}, false},
+		"Scorecard beside a run step":        {[]workflowStep{scorecard, {""}}, false},
+		"an allowed action under a new name": {[]workflowStep{scorecard, {"actions/checkout-x@0123"}}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := publishesScorecard(tc.steps); got != tc.want {
+				t.Errorf("publishesScorecard = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestEveryWorkflowJobFiltersEgress(t *testing.T) {
 	t.Parallel()
 
-	type step struct {
-		Uses string `yaml:"uses"`
-	}
+	type step = workflowStep
 
 	type job struct {
 		// Uses calls a reusable workflow, whose own jobs this test checks.
@@ -48,17 +110,7 @@ func TestEveryWorkflowJobFiltersEgress(t *testing.T) {
 				continue
 			}
 
-			filtered := false
-
-			for _, step := range job.Steps {
-				if strings.HasPrefix(step.Uses, "g0lab/g0efilter@") || step.Uses == "./" {
-					filtered = true
-
-					break
-				}
-			}
-
-			if !filtered {
+			if !filtersEgress(job.Steps) && !publishesScorecard(job.Steps) {
 				t.Errorf("%s job %q does not run g0efilter", filepath.Base(name), id)
 			}
 		}

@@ -1,0 +1,6 @@
+---
+paths:
+  # GitHub added cache-mode in September 2026; actionlint 1.7.12 and earlier predate it.
+  .github/workflows/scorecard.yaml:
+    ignore:
+      - 'unexpected key "cache-mode" for "workflow" section'
