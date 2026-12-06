@@ -17,6 +17,9 @@ name: Scorecard
     - cron: '15 14 * * 0'
   push:
     branches: ['main']
+  # From main only: the job skips any other branch. scorecard-action calls this trigger
+  # experimental; it supports push and schedule.
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
