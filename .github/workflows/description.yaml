@@ -20,9 +20,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Filter egress
-        uses: g0lab/g0efilter@7bde2bb7854c0c95ea6ecd65477b1643fa125ae6 # v0.11.1
+        uses: g0lab/g0efilter@c0d11a455a6c597f4166f301c0f597446f88523c # v0.11.2
         with:
-          image: 'docker.io/g0lab/g0efilter:v0.11.1@sha256:0cbe36ab457b8084d1b4ebcaa12089303f10307174090a47b3be57981d5ecbb9'
+          image: 'docker.io/g0lab/g0efilter:v0.11.2@sha256:1bfe59462bb3153c9c840cd1c5bee86045c40ffced934311a2d6e8812f86f8f6'
           egress-policy: block
           allowed-domains: |
             hub.docker.com
