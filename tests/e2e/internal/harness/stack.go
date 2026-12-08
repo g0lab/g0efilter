@@ -168,6 +168,14 @@ func start(t *testing.T, cfg StackConfig, shared bool) *Stack {
 		t.Fatalf("create compose stack: %v", err)
 	}
 
+	s := &Stack{
+		Config:        cfg,
+		Compose:       stack,
+		PolicyFile:    policyFile,
+		shared:        shared,
+		ownsPolicyDir: ownsPolicyDir,
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), startupTimeout)
 	defer cancel()
 
@@ -180,15 +188,8 @@ func start(t *testing.T, cfg StackConfig, shared bool) *Stack {
 				WithPollInterval(time.Second)).
 		Up(ctx, compose.Wait(true), compose.RemoveOrphans(true))
 	if err != nil {
+		s.abandon(t)
 		t.Fatalf("start compose stack (mode=%s): %v", cfg.Mode, err)
-	}
-
-	s := &Stack{
-		Config:        cfg,
-		Compose:       stack,
-		PolicyFile:    policyFile,
-		shared:        shared,
-		ownsPolicyDir: ownsPolicyDir,
 	}
 
 	s.Agent = serviceContainer(ctx, t, stack, agentService)
@@ -349,6 +350,26 @@ func (s *Stack) acquire(t *testing.T) {
 
 func ownsTest(owner, name string) bool {
 	return owner != "" && (name == owner || strings.HasPrefix(name, owner+"/"))
+}
+
+// abandon reports and removes a stack that failed to start, which no cleanup owns
+// yet; an agent that exited early is still found, with its exit code and log.
+func (s *Stack) abandon(t *testing.T) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(context.Background(), logFetchTimeout)
+	agent, err := s.Compose.ServiceContainer(ctx, agentService)
+
+	cancel()
+
+	if err == nil {
+		s.Agent = agent
+	} else {
+		t.Logf("no %s container to diagnose: %v", agentService, err)
+	}
+
+	s.DumpDiagnostics(t)
+	s.down()
 }
 
 func (s *Stack) down() {
