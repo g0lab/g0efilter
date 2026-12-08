@@ -1,6 +1,6 @@
 # Image vulnerability scans
 
-g0efilter v0.11.3, scanned 2026-12-07 for linux/amd64 and linux/arm64 by Grype v0.122.1 and Trivy 0.77.0, with each image's signed OpenVEX document applied. Every run is listed under [Image Scan](https://github.com/g0lab/g0efilter/actions/workflows/image-scan.yaml); to repeat a scan, see [Vulnerabilities and VEX](https://github.com/g0lab/g0efilter/blob/main/docs/verifying.md#vulnerabilities-and-vex).
+g0efilter v0.11.3, scanned 2026-12-08 for linux/amd64 and linux/arm64 by Grype v0.122.1 and Trivy 0.77.0, with each image's signed OpenVEX document applied. Every run is listed under [Image Scan](https://github.com/g0lab/g0efilter/actions/workflows/image-scan.yaml); to repeat a scan, see [Vulnerabilities and VEX](https://github.com/g0lab/g0efilter/blob/main/docs/verifying.md#vulnerabilities-and-vex).
 
 ## g0efilter
 
