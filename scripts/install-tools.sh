@@ -14,7 +14,7 @@ COSIGN_CHECKSUMS_SHA256=b49a1a585b46c225a951e4138da2a233cdd2396867b5aeaa13f6405e
 # Built from source: Helm's binaries live off GitHub, where Renovate cannot repin a
 # digest, and Go's checksum database verifies every module go install fetches.
 # renovate: datasource=go depName=helm.sh/helm/v4
-HELM_VERSION=v4.3.2
+HELM_VERSION=v4.3.3
 
 die() {
   echo "::error::install-tools: $*" >&2
