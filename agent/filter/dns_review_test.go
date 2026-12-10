@@ -289,17 +289,7 @@ func TestASilentUpstreamLeavesTimeForTheNext(t *testing.T) {
 func stalledTCPUpstream(t *testing.T) string {
 	t.Helper()
 
-	var lc net.ListenConfig
-
-	pc, err := lc.ListenPacket(t.Context(), "udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ln, err := lc.Listen(t.Context(), "tcp", pc.LocalAddr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
+	pc, ln := listenUpstream(t, true)
 
 	done := make(chan struct{})
 

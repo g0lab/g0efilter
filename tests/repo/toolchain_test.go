@@ -1,7 +1,6 @@
 package repo_test
 
 import (
-	"encoding/json"
 	"io/fs"
 	"path/filepath"
 	"regexp"
@@ -16,6 +15,9 @@ var (
 	golangImageRef    = regexp.MustCompile(`golang:\d`)
 	builderPattern    = regexp.MustCompile(`(?m)^FROM (?:--platform=\S+ )?golang:(([^-\s]+)\S*)`)
 	exactPatch        = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	// The files Renovate's dockerfile manager reads by default (lib/modules/manager/dockerfile).
+	dockerfileName = regexp.MustCompile(`(^|/|\.)([Dd]ocker|[Cc]ontainer)file$|(^|/)([Dd]ocker|[Cc]ontainer)file[^/]*$`)
+	ignoredDir     = regexp.MustCompile(`^\*\*/([^/*]+)/\*\*$`)
 )
 
 func workflowFiles(t *testing.T) []string {
@@ -195,55 +197,187 @@ func TestWorkflowGoVersionsAgree(t *testing.T) {
 func TestRenovateCoversEveryWorkflowGoPin(t *testing.T) {
 	t.Parallel()
 
-	patterns := renovateGoPatterns(t)
+	managers := goVersionManagers(t)
 
 	for workflow := range workflowGoVersions(t) {
 		path := ".github/workflows/" + workflow
 
-		matched := slices.ContainsFunc(patterns, func(p *regexp.Regexp) bool {
-			return p.MatchString(path)
-		})
-
-		if !matched {
+		if !slices.ContainsFunc(managers, func(m goVersionManager) bool { return m.reads(path) }) {
 			t.Errorf("%s pins a Go version but no Renovate managerFilePatterns entry matches it", path)
 		}
 	}
 }
 
-func renovateGoPatterns(t *testing.T) []*regexp.Regexp {
+// goVersionManager is a customManager resolving the Go toolchain version, compiled: the
+// files it reads and the pins it finds in them.
+type goVersionManager struct {
+	depName     string
+	files, pins []*regexp.Regexp
+}
+
+func goVersionManagers(t *testing.T) []goVersionManager {
 	t.Helper()
 
-	var config struct {
-		CustomManagers []struct {
-			DatasourceTemplate  string   `json:"datasourceTemplate"`
-			ManagerFilePatterns []string `json:"managerFilePatterns"`
-		} `json:"customManagers"`
-	}
+	var managers []goVersionManager
 
-	file := readFile(t, filepath.Join("..", "..", ".github", "renovate.json"))
-
-	err := json.Unmarshal([]byte(file), &config)
-	if err != nil {
-		t.Fatalf("parse renovate.json: %v", err)
-	}
-
-	patterns := make([]*regexp.Regexp, 0, len(config.CustomManagers))
-
-	for _, manager := range config.CustomManagers {
+	for _, manager := range readRenovateConfig(t).CustomManagers {
 		if manager.DatasourceTemplate != "golang-version" {
 			continue
 		}
 
-		for _, pattern := range manager.ManagerFilePatterns {
-			patterns = append(patterns, compileRenovatePattern(t, pattern))
+		if strategy := manager.MatchStringsStrategy; strategy != "" && strategy != "any" {
+			t.Fatalf("a golang-version customManager uses matchStringsStrategy %q, which this test does not model", strategy)
 		}
+
+		if manager.DepNameTemplate == "" {
+			t.Fatal("a golang-version customManager has no depNameTemplate, which this test needs")
+		}
+
+		m := goVersionManager{depName: manager.DepNameTemplate}
+
+		for _, pattern := range manager.ManagerFilePatterns {
+			m.files = append(m.files, compileRenovatePattern(t, pattern))
+		}
+
+		for _, match := range manager.MatchStrings {
+			re, err := regexp.Compile(match)
+			if err != nil {
+				t.Fatalf("compile matchString %q: %v", match, err)
+			}
+
+			m.pins = append(m.pins, re)
+		}
+
+		managers = append(managers, m)
 	}
 
-	if len(patterns) == 0 {
+	if len(managers) == 0 {
 		t.Fatal("no Renovate customManager resolves the Go toolchain version")
 	}
 
-	return patterns
+	return managers
+}
+
+func (m goVersionManager) reads(name string) bool {
+	return slices.ContainsFunc(m.files, func(p *regexp.Regexp) bool { return p.MatchString(name) })
+}
+
+// pinsIn is each pin m finds in name, every match its own update, as Renovate's default
+// matchStringsStrategy treats them.
+func (m goVersionManager) pinsIn(t *testing.T, name string) []renovateDep {
+	t.Helper()
+
+	content := readFile(t, filepath.Join("..", "..", name))
+
+	var pins []renovateDep
+
+	for _, re := range m.pins {
+		for range re.FindAllStringIndex(content, -1) {
+			pins = append(pins, renovateDep{manager: "custom.regex", datasource: "golang-version", name: m.depName, file: name})
+		}
+	}
+
+	return pins
+}
+
+// renovateIgnores reads ignorePaths as the **/DIR/** globs renovate.json lists, and fails
+// on any other shape rather than misread it.
+func renovateIgnores(t *testing.T, ignorePaths []string, name string) bool {
+	t.Helper()
+
+	for _, pattern := range ignorePaths {
+		match := ignoredDir.FindStringSubmatch(pattern)
+		if match == nil {
+			t.Fatalf("ignorePaths entry %q is not a **/DIR/** glob this test can read", pattern)
+		}
+
+		if strings.Contains("/"+name, "/"+match[1]+"/") {
+			return true
+		}
+	}
+
+	return false
+}
+
+// goToolchainPins is each Go pin Renovate moves in a release, found as it finds them: every
+// golang-version manager match, and every golang FROM line its dockerfile manager reads.
+func goToolchainPins(t *testing.T) []renovateDep {
+	t.Helper()
+
+	ignorePaths := readRenovateConfig(t).IgnorePaths
+	managers := goVersionManagers(t)
+
+	var pins []renovateDep
+
+	for _, name := range trackedFiles(t) {
+		if renovateIgnores(t, ignorePaths, name) {
+			continue
+		}
+
+		for _, manager := range managers {
+			if manager.reads(name) {
+				pins = append(pins, manager.pinsIn(t, name)...)
+			}
+		}
+
+		if dockerfileName.MatchString(name) {
+			for range builderPattern.FindAllStringIndex(readFile(t, filepath.Join("..", "..", name)), -1) {
+				pins = append(pins, renovateDep{manager: "dockerfile", datasource: "docker", name: "golang", file: name})
+			}
+		}
+	}
+
+	if !slices.ContainsFunc(pins, isBuilderImage) || !slices.ContainsFunc(pins, isVersionPin) {
+		t.Fatalf("found %d Go pins, not both version pins and builder images; the count no longer finds them", len(pins))
+	}
+
+	return pins
+}
+
+func isBuilderImage(pin renovateDep) bool { return pin.datasource == "docker" }
+
+func isVersionPin(pin renovateDep) bool { return pin.datasource == "golang-version" }
+
+// Only the golang-version pins soak, and Renovate counts just the updates past theirs, so a
+// release must wait for every pin or its group opens with the builder images alone.
+func TestRenovateHoldsAGoReleaseUntilEveryPinHasSoaked(t *testing.T) {
+	t.Parallel()
+
+	rules := readRenovateRules(t)
+	pins := goToolchainPins(t)
+
+	for _, pin := range pins {
+		for _, update := range []string{"minor", "patch"} {
+			pin.updateType = update
+
+			if group := renovateSetting(t, rules, pin, "groupName"); group != "go toolchain" {
+				t.Errorf("a %s update of %s in %s joins group %v, want go toolchain", update, pin.name, pin.file, group)
+			}
+
+			if size := renovateSetting(t, rules, pin, "minimumGroupSize"); size != float64(len(pins)) {
+				t.Errorf("a %s update of %s in %s waits for %v updates, want %d, one per Go pin",
+					update, pin.name, pin.file, size, len(pins))
+			}
+		}
+	}
+}
+
+// Renovate also refreshes the builder images' digest on its own, which no workflow pin
+// follows, so a refresh must not wait for them.
+func TestRenovateLetsABuilderDigestRefreshOpenWithoutTheWorkflowPins(t *testing.T) {
+	t.Parallel()
+
+	rules := readRenovateRules(t)
+	builders := slices.DeleteFunc(goToolchainPins(t), isVersionPin)
+
+	for _, pin := range builders {
+		pin.updateType = "digest"
+
+		if size, _ := renovateSetting(t, rules, pin, "minimumGroupSize").(float64); size > float64(len(builders)) {
+			t.Errorf("a digest refresh of %s in %s waits for %v updates, but only the %d builder images move",
+				pin.name, pin.file, size, len(builders))
+		}
+	}
 }
 
 // Renovate reads a pattern wrapped in slashes as a regex; anything else is a glob

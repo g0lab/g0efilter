@@ -207,10 +207,17 @@
       "groupName": "go toolchain"
     },
     {
-      "description": "Docker Hub refuses tag pages past 10, so golang's tag list comes back without timestamps and the default timestamp-required holds its builder images back forever. The golang-version pin in the same group still soaks.",
+      "description": "Docker Hub refuses tag pages past 10, so golang's tag list comes back without timestamps and the default timestamp-required holds its builder images back forever. The golang-version pins in the same group still soak, and the next rule holds the group for them.",
       "matchPackageNames": ["golang"],
       "matchDatasources": ["docker"],
       "minimumReleaseAgeBehaviour": "timestamp-optional"
+    },
+    {
+      "description": "Only the golang-version pins soak, so a Go release opened the group with the builder images alone, failing tests/repo for two days until the pins caught up. Renovate counts only updates past their soak, so this holds the branch until every Go pin is; tests/repo/toolchain_test.go keeps it equal to their count. A digest refresh moves only the images, so it is left out.",
+      "matchPackageNames": ["go", "golang"],
+      "matchDatasources": ["golang-version", "docker"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "minimumGroupSize": 15
     },
     {
       "description": "curl and k3s in examples/ are throwaway demo peers, wanted at whatever latest is rather than at a recorded version; un-ignoring examples/ would otherwise start pinning them. The E2E harness pins its own by digest (tests/e2e/internal/harness), which Renovate moves. Images only: the bare regexes also froze testcontainers-go/modules/k3s.",

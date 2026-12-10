@@ -18,12 +18,18 @@ var (
 	ciLintVersion   = regexp.MustCompile(`(?m)^\s*GOLANGCI_LINT_VERSION:\s*'([^']+)'`)
 )
 
+type renovateManager struct {
+	DatasourceTemplate   string   `json:"datasourceTemplate"`
+	DepNameTemplate      string   `json:"depNameTemplate"`
+	ManagerFilePatterns  []string `json:"managerFilePatterns"`
+	MatchStrings         []string `json:"matchStrings"`
+	MatchStringsStrategy string   `json:"matchStringsStrategy"`
+}
+
 type renovateConfig struct {
-	CustomManagers []struct {
-		ManagerFilePatterns []string `json:"managerFilePatterns"`
-		MatchStrings        []string `json:"matchStrings"`
-	} `json:"customManagers"`
-	PackageRules []struct {
+	CustomManagers []renovateManager `json:"customManagers"`
+	IgnorePaths    []string          `json:"ignorePaths"`
+	PackageRules   []struct {
 		Enabled           *bool    `json:"enabled"`
 		MatchDatasources  []string `json:"matchDatasources"`
 		MatchPackageNames []string `json:"matchPackageNames"`
@@ -327,20 +333,28 @@ func renovateMatches(t *testing.T, rule map[string]any, dep renovateDep) bool {
 	return true
 }
 
-// renovateEnabled applies the rules in order, as Renovate does: the last match setting
-// enabled wins.
-func renovateEnabled(t *testing.T, rules []map[string]any, dep renovateDep) bool {
+// renovateSetting applies the rules in order, as Renovate does: the last match setting
+// key wins, and nil means none sets it.
+func renovateSetting(t *testing.T, rules []map[string]any, dep renovateDep, key string) any {
 	t.Helper()
 
-	enabled := true
+	var value any
 
 	for _, rule := range rules {
-		if on, set := rule["enabled"].(bool); set && renovateMatches(t, rule, dep) {
-			enabled = on
+		if v, set := rule[key]; set && renovateMatches(t, rule, dep) {
+			value = v
 		}
 	}
 
-	return enabled
+	return value
+}
+
+func renovateEnabled(t *testing.T, rules []map[string]any, dep renovateDep) bool {
+	t.Helper()
+
+	on, set := renovateSetting(t, rules, dep, "enabled").(bool)
+
+	return !set || on
 }
 
 // Renovate owns the g0efilter pins set-version.sh never rewrites: each workflow's action
