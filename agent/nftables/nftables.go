@@ -388,11 +388,12 @@ table ip g0efilter_v4 {
     chain egress_allowlist_v4 {
         type filter hook output priority filter; policy accept;
 
-        # Always allow loopback-bound traffic
-        oifname "lo" accept
-
         # Allow already established connections
         ct state established,related accept
+
+        # Always allow traffic to this host's own addresses, judged after any NAT: the
+        # output interface would still read lo for loopback traffic a NAT sent elsewhere.
+        fib daddr type local accept
 
         # Bypass g0efilter's marked traffic
         %s
@@ -430,6 +431,10 @@ table ip g0efilter_nat_v4 {
         # Bypass g0efilter's marked traffic
         %s
 
+        # Loopback-bound traffic stays on the host, where the filter chain always allows
+        # it; a later NAT that sends it off the host still meets that chain's policy.
+        oifname "lo" return
+
         # Return if allow-listed IP
         ip daddr @allow_daddr_v4 return
 
@@ -459,11 +464,12 @@ table ip6 g0efilter_v6 {
     chain egress_allowlist_v6 {
         type filter hook output priority filter; policy accept;
 
-        # Always allow loopback-bound traffic
-        oifname "lo" accept
-
         # Allow already established connections
         ct state established,related accept
+
+        # Always allow traffic to this host's own addresses, judged after any NAT: the
+        # output interface would still read lo for loopback traffic a NAT sent elsewhere.
+        fib daddr type local accept
 
         # Bypass g0efilter's marked traffic
         %s
@@ -500,6 +506,10 @@ table ip6 g0efilter_nat_v6 {
         # Bypass g0efilter's marked traffic
         %s
 
+        # Loopback-bound traffic stays on the host, where the filter chain always allows
+        # it; a later NAT that sends it off the host still meets that chain's policy.
+        oifname "lo" return
+
         # Return if allow-listed IP
         ip6 daddr @allow_daddr_v6 return
 
@@ -530,11 +540,12 @@ table ip g0efilter_v4 {
     chain egress_allowlist_v4 {
         type filter hook output priority filter; policy accept;
 
-        # Always allow loopback-bound traffic
-        oifname "lo" accept
-
         # Allow already established connections
         ct state established,related accept
+
+        # Always allow traffic to this host's own addresses, judged after any NAT: the
+        # output interface would still read lo for loopback traffic a NAT sent elsewhere.
+        fib daddr type local accept
 
         # Bypass g0efilter's marked traffic
         %s
@@ -568,11 +579,12 @@ table ip6 g0efilter_v6 {
     chain egress_allowlist_v6 {
         type filter hook output priority filter; policy accept;
 
-        # Always allow loopback-bound traffic
-        oifname "lo" accept
-
         # Allow already established connections
         ct state established,related accept
+
+        # Always allow traffic to this host's own addresses, judged after any NAT: the
+        # output interface would still read lo for loopback traffic a NAT sent elsewhere.
+        fib daddr type local accept
 
         # Bypass g0efilter's marked traffic
         %s
@@ -622,11 +634,12 @@ table ip g0efilter_v4 {
     chain egress_allowlist_v4 {
         type filter hook output priority filter; policy drop;
 
-        # Always allow loopback-bound traffic
-        oifname "lo" accept
-
         # Allow already established connections
         ct state established,related accept
+
+        # Always allow traffic to this host's own addresses, judged after any NAT: the
+        # output interface would still read lo for loopback traffic a NAT sent elsewhere.
+        fib daddr type local accept
 
         # Bypass g0efilter's marked traffic
         %s
@@ -676,11 +689,12 @@ table ip6 g0efilter_v6 {
     chain egress_allowlist_v6 {
         type filter hook output priority filter; policy drop;
 
-        # Always allow loopback-bound traffic
-        oifname "lo" accept
-
         # Allow already established connections
         ct state established,related accept
+
+        # Always allow traffic to this host's own addresses, judged after any NAT: the
+        # output interface would still read lo for loopback traffic a NAT sent elsewhere.
+        fib daddr type local accept
 
         # Bypass g0efilter's marked traffic
         %s
@@ -737,11 +751,12 @@ table ip g0efilter_v4 {
     chain egress_allowlist_v4 {
         type filter hook output priority filter; policy accept;
 
-        # Always allow loopback-bound traffic
-        oifname "lo" accept
-
         # Allow already established connections
         ct state established,related accept
+
+        # Always allow traffic to this host's own addresses, judged after any NAT: the
+        # output interface would still read lo for loopback traffic a NAT sent elsewhere.
+        fib daddr type local accept
 
         # Bypass g0efilter's marked traffic
         %s
@@ -773,11 +788,12 @@ table ip g0efilter_v4 {
     chain egress_allowlist_v4 {
         type filter hook output priority filter; policy drop;
 
-        # Always allow loopback-bound traffic
-        oifname "lo" accept
-
         # Allow already established connections
         ct state established,related accept
+
+        # Always allow traffic to this host's own addresses, judged after any NAT: the
+        # output interface would still read lo for loopback traffic a NAT sent elsewhere.
+        fib daddr type local accept
 
         # Bypass g0efilter's marked traffic
         %s
@@ -852,6 +868,10 @@ table ip g0efilter_nat_v4 {
         # Bypass g0efilter's marked traffic
         %s
 
+        # Loopback-bound traffic stays on the host, where the filter chain always allows
+        # it; a later NAT that sends it off the host still meets that chain's policy.
+        oifname "lo" return
+
         # Return if allow-listed IP
         ip daddr @allow_daddr_v4 return
 
@@ -884,11 +904,12 @@ table ip6 g0efilter_v6 {
     chain egress_allowlist_v6 {
         type filter hook output priority filter; policy drop;
 
-        # Always allow loopback-bound traffic
-        oifname "lo" accept
-
         # Allow already established connections
         ct state established,related accept
+
+        # Always allow traffic to this host's own addresses, judged after any NAT: the
+        # output interface would still read lo for loopback traffic a NAT sent elsewhere.
+        fib daddr type local accept
 
         # Bypass g0efilter's marked traffic
         %s
@@ -935,6 +956,10 @@ table ip6 g0efilter_nat_v6 {
         # Bypass g0efilter's marked traffic
         %s
 
+        # Loopback-bound traffic stays on the host, where the filter chain always allows
+        # it; a later NAT that sends it off the host still meets that chain's policy.
+        oifname "lo" return
+
         # Return if allow-listed IP
         ip6 daddr @allow_daddr_v6 return
 
@@ -967,11 +992,12 @@ table ip6 g0efilter_v6 {
     chain egress_allowlist_v6 {
         type filter hook output priority filter; policy accept;
 
-        # Always allow loopback-bound traffic
-        oifname "lo" accept
-
         # Allow already established connections
         ct state established,related accept
+
+        # Always allow traffic to this host's own addresses, judged after any NAT: the
+        # output interface would still read lo for loopback traffic a NAT sent elsewhere.
+        fib daddr type local accept
 
         # Bypass g0efilter's marked traffic
         %s

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/g0lab/g0efilter/agent/policy"
+	"golang.org/x/sys/unix"
 )
 
 // Kernel tests program nftables for real, so they only run when asked, inside a
@@ -453,6 +454,156 @@ func TestKernelTrafficFollowsPolicy(t *testing.T) {
 	}
 
 	_ = conn.Close()
+}
+
+func kernelListen(t *testing.T, addr string) *net.TCPListener {
+	t.Helper()
+
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("listen %s: %v", addr, err)
+	}
+
+	t.Cleanup(func() { _ = ln.Close() })
+
+	tcp, ok := ln.(*net.TCPListener)
+	if !ok {
+		t.Fatalf("listen %s gave a %T", addr, ln)
+	}
+
+	return tcp
+}
+
+// acceptedBy dials addr and reports whether ln took the connection, which lands in one
+// listener's queue only.
+func acceptedBy(t *testing.T, ln *net.TCPListener, addr string) bool {
+	t.Helper()
+
+	conn, err := (&net.Dialer{Timeout: 2 * time.Second}).DialContext(t.Context(), "tcp", addr)
+	if err != nil {
+		t.Fatalf("dial %s: %v", addr, err)
+	}
+
+	defer func() { _ = conn.Close() }()
+
+	_ = ln.SetDeadline(time.Now().Add(2 * time.Second))
+
+	peer, err := ln.Accept()
+	if err != nil {
+		return false
+	}
+
+	_ = peer.Close()
+
+	return true
+}
+
+// SECURITY: loopback-bound traffic skips the proxies, so a local service on 443 is
+// reached directly, but the filter chain judges where a NAT sends it, on any port: the
+// output interface still reads lo for a packet a NAT sent elsewhere.
+func TestKernelLoopbackSkipsTheProxiesButNotThePolicy(t *testing.T) {
+	requireKernel(t)
+	trafficNet(t)
+	applyForTest(t, httpsPolicy("192.0.2.10"))
+
+	kernelListen(t, "127.0.0.1:18443")
+	kernelListen(t, "[::1]:18443")
+
+	for _, addr := range []string{"127.0.0.2:443", "[::1]:443", "198.51.100.1:443"} {
+		if !acceptedBy(t, kernelListen(t, addr), addr) {
+			t.Errorf("a connection to %s went to the proxy, not the service there", addr)
+		}
+	}
+
+	nftCLI(t, laterNATTable, "-f", "-")
+	t.Cleanup(func() {
+		// t.Context is already canceled when cleanups run.
+		_ = exec.Command("nft", "delete", "table", "ip", "later_nat").Run() //nolint:noctx // see above
+	})
+
+	// A loopback source can never leave the host, so these come from g0test's address.
+	// 8443 is a port g0efilter never redirects.
+	src := netip.MustParseAddr("198.51.100.1")
+	for _, dst := range []string{"127.0.0.3:443", "127.0.0.3:8443", "127.0.0.4:443", "127.0.0.4:8443"} {
+		sendSYN(t, src, netip.MustParseAddrPort(dst))
+	}
+
+	for name, sent := range map[string]bool{"unlisted": false, "allowed": true} {
+		seen, passed := nftCounter(t, "later_nat", name+"_seen"), nftCounter(t, "later_nat", name+"_sent")
+		if seen < 2 || (passed > 0) != sent {
+			t.Errorf("%s: %d rewritten packets reached the filter chain and %d passed it, want them sent: %t",
+				name, seen, passed, sent)
+		}
+	}
+}
+
+// laterNATTable rewrites loopback-bound connections off the host after g0efilter's NAT,
+// and counts each rewritten packet before and after g0efilter's filter chain.
+const laterNATTable = `table ip later_nat {
+    counter unlisted_seen {}
+    counter unlisted_sent {}
+    counter allowed_seen {}
+    counter allowed_sent {}
+
+    chain nat {
+        type nat hook output priority -99;
+        ip daddr 127.0.0.3 dnat to 192.0.2.99
+        ip daddr 127.0.0.4 dnat to 192.0.2.10
+    }
+
+    chain seen {
+        type filter hook output priority -10;
+        ip daddr 192.0.2.99 counter name "unlisted_seen"
+        ip daddr 192.0.2.10 counter name "allowed_seen"
+    }
+
+    chain sent {
+        type filter hook output priority 10;
+        ip daddr 192.0.2.99 counter name "unlisted_sent"
+        ip daddr 192.0.2.10 counter name "allowed_sent"
+    }
+}
+`
+
+// sendSYN starts a TCP connection from src to dst without waiting for it: TCP sends the
+// SYN through the output hooks before a non-blocking connect returns.
+func sendSYN(t *testing.T, src netip.Addr, dst netip.AddrPort) {
+	t.Helper()
+
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("socket: %v", err)
+	}
+
+	t.Cleanup(func() { _ = unix.Close(fd) })
+
+	err = unix.Bind(fd, &unix.SockaddrInet4{Addr: src.As4()})
+	if err != nil {
+		t.Fatalf("bind %s: %v", src, err)
+	}
+
+	err = unix.Connect(fd, &unix.SockaddrInet4{Port: int(dst.Port()), Addr: dst.Addr().As4()})
+	if err != nil && !errors.Is(err, unix.EINPROGRESS) {
+		t.Fatalf("connect %s: %v", dst, err)
+	}
+}
+
+func nftCounter(t *testing.T, table, name string) int {
+	t.Helper()
+
+	fields := strings.Fields(nftCLI(t, "", "list", "counter", "ip", table, name))
+
+	i := slices.Index(fields, "packets")
+	if i < 0 || i+1 >= len(fields) {
+		t.Fatalf("counter %s has no packet count: %v", name, fields)
+	}
+
+	n, err := strconv.Atoi(fields[i+1])
+	if err != nil {
+		t.Fatalf("counter %s: %v", name, err)
+	}
+
+	return n
 }
 
 func TestKernelRejectedReplacementKeepsThePreviousPolicy(t *testing.T) {
