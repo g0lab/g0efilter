@@ -10,8 +10,8 @@ g0efilter v0.11.4, scanned 2026-12-10 for linux/amd64 and linux/arm64 by Grype v
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Grype v0.122.1 | amd64 | 0 | 0 | 0 | 0 | 0 | 0 |
 | Grype v0.122.1 | arm64 | 0 | 0 | 0 | 0 | 0 | 0 |
-| Trivy 0.77.0 | amd64 | 0 | 0 | 0 | 0 | 4 | 0 |
-| Trivy 0.77.0 | arm64 | 0 | 0 | 0 | 0 | 4 | 0 |
+| Trivy 0.77.0 | amd64 | 0 | 0 | 0 | 0 | 2 | 0 |
+| Trivy 0.77.0 | arm64 | 0 | 0 | 0 | 0 | 2 | 0 |
 
 ### Findings
 
