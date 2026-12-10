@@ -2,6 +2,11 @@
 
 ## From 0.11: tighter defaults
 
+- **Loopback.** Traffic to the workload's own addresses is allowed by where it
+  goes after any NAT, not by the interface it first took, so loopback traffic a
+  NAT rule sends to another host now meets the policy. In `https` mode, a local
+  service on port 80 or 443, such as another container in the pod, is reached
+  directly; the proxies refused it unless the policy named it.
 - **Notification URLs.** The agent now sends alerts itself rather than through
   shoutrrr, with the same URL format. It refuses `skiptlsverify` under any
   spelling, OAuth2 token refresh for `smtp`, and named templates for `generic`; a

@@ -21,6 +21,10 @@ pass through directly. Other traffic is handled by `FILTER_MODE`.
 - Only `dns-strict` ties connections to the addresses allowed names resolved to,
   so use it for untrusted workloads, with a resolver you control: whatever it
   answers for an allowed name opens, special-purpose addresses aside.
+- Traffic to the workload's own addresses, loopback included, always passes: in
+  `https` mode without the proxies, while the DNS modes still send loopback DNS
+  queries to the DNS proxy. A NAT rule that sends it to another host meets the
+  policy like any other traffic.
 - No mode closes internal ranges on its own: an allowed name that resolves to a
   private address opens it. Where internal ranges must stay closed whatever the
   policy says, add a CNI network policy or an upstream firewall.

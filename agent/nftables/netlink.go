@@ -29,6 +29,7 @@ const (
 
 	kwTable   = "table"
 	kwDaddr   = "daddr"
+	kwType    = "type"
 	familyIP  = "ip"
 	familyIP6 = "ip6"
 
@@ -533,7 +534,7 @@ func (c chainDecl) build(table *nft.Table) (*nft.Chain, error) {
 		return chain, nil
 	}
 
-	args, ok := matchPattern([]string{"type", "$", "hook", "$", "priority", "$"}, c.decl)
+	args, ok := matchPattern([]string{kwType, "$", "hook", "$", "priority", "$"}, c.decl)
 	if !ok {
 		return nil, fmt.Errorf("%w: chain %s declaration %v", errRulesetSyntax, c.name, c.decl)
 	}
@@ -755,6 +756,7 @@ type rulePattern struct {
 var rulePatterns = []rulePattern{
 	{[]string{"$", kwDaddr, ".", "meta", "l4proto", ".", "th", "dport", "$"}, ruleCompiler.daddrProtoPortIn},
 	{[]string{"fib", kwDaddr, ".", "iif", "oifname", "$"}, ruleCompiler.fibOifname},
+	{[]string{"fib", kwDaddr, kwType, "local"}, ruleCompiler.fibDaddrLocal},
 	{[]string{"$", kwDaddr, "$"}, ruleCompiler.daddr},
 	{[]string{"oifname", "$"}, ifnameMatch(expr.MetaKeyOIFNAME)},
 	{[]string{"iifname", "$"}, ifnameMatch(expr.MetaKeyIIFNAME)},
@@ -762,7 +764,7 @@ var rulePatterns = []rulePattern{
 	{[]string{"ct", "status", "$"}, ruleCompiler.ctStatus},
 	{[]string{"meta", "mark", "$"}, ruleCompiler.metaMark},
 	{[]string{"$", "dport", "$"}, ruleCompiler.dport},
-	{[]string{"$", "type", "$"}, ruleCompiler.icmpType},
+	{[]string{"$", kwType, "$"}, ruleCompiler.icmpType},
 	{[]string{"log", "prefix", "$", "group", "$"}, ruleCompiler.log},
 	{[]string{"redirect", "to", "$"}, ruleCompiler.redirect},
 	{[]string{"jump", "$"}, ruleCompiler.jump},
@@ -980,6 +982,15 @@ func (c ruleCompiler) fibOifname(args []string) ([]expr.Any, error) {
 	return []expr.Any{
 		&expr.Fib{Register: 1, FlagDADDR: true, FlagIIF: true, ResultOIFNAME: true},
 		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: name},
+	}, nil
+}
+
+// fibDaddrLocal routes the destination as it stands, after any NAT, and matches one of
+// this host's own addresses.
+func (ruleCompiler) fibDaddrLocal([]string) ([]expr.Any, error) {
+	return []expr.Any{
+		&expr.Fib{Register: 1, FlagDADDR: true, ResultADDRTYPE: true},
+		&expr.Cmp{Op: expr.CmpOpEq, Register: 1, Data: binaryutil.NativeEndian.PutUint32(unix.RTN_LOCAL)},
 	}, nil
 }
 

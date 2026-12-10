@@ -116,6 +116,9 @@ about a minute: the fixture answers with a 60-second TTL, the agent's floor.
   policy stays in force and the reload failures are counted.
 - Phase 27 sends traffic straight to the active proxies' ports from another host,
   against a control listener in the agent's namespace; phase 25 covers dns-strict.
+  In `https`, it also reaches a service on the workload's loopback without the
+  proxies, and adds a NAT rule of its own that sends loopback traffic to an
+  unlisted address, which the filter must block.
 - Phase 28, in `https`, pipelines a request for a denied host behind an allowed
   one on one connection, expecting only the allowed one's answer, and sends HTTP/3
   (UDP 443) to an allowed name's address.

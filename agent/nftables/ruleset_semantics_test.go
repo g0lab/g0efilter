@@ -178,6 +178,51 @@ func TestRulesetSemanticsHTTPSDefaultDenyChains(t *testing.T) {
 	)
 }
 
+// A local service on 80 or 443 is reached directly, not filtered by name in the proxies;
+// DNS modes still send loopback queries, such as to systemd-resolved, to the DNS proxy.
+func TestRulesetSemanticsOnlyHTTPSModeLeavesLoopbackUnproxied(t *testing.T) {
+	t.Parallel()
+
+	for name, cfg := range rulesetVariants() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ruleset := GenerateRuleset(cfg)
+			for _, table := range []string{"ip g0efilter_nat_v4", "ip6 g0efilter_nat_v6"} {
+				body := tableBody(t, ruleset, table)
+				skip := strings.Index(body, `oifname "lo" return`)
+				redirect := strings.Index(body, "redirect to :")
+
+				switch {
+				case cfg.Mode != actions.ModeHTTPS && skip >= 0:
+					t.Errorf("%s leaves loopback unproxied in %s mode:\n%s", table, cfg.Mode, body)
+				case cfg.Mode == actions.ModeHTTPS && (skip < 0 || redirect < skip):
+					t.Errorf("%s redirects loopback-bound traffic to the proxies:\n%s", table, body)
+				}
+			}
+		})
+	}
+}
+
+// SECURITY: the output interface still reads lo for loopback-bound traffic a NAT sent
+// elsewhere, so every filter chain trusts only a destination that is still local.
+func TestRulesetSemanticsFilterChainsAllowLocalTrafficByItsDestination(t *testing.T) {
+	t.Parallel()
+
+	for name, cfg := range rulesetVariants() {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			ruleset := GenerateRuleset(cfg)
+			for _, table := range []string{"ip g0efilter_v4", "ip6 g0efilter_v6"} {
+				body := tableBody(t, ruleset, table)
+				assertHasAll(t, body, "fib daddr type local accept")
+				assertLacksAll(t, body, "oifname")
+			}
+		})
+	}
+}
+
 // Regression for #118: every filter chain must drop invalid conntrack state before any
 // log rule, else out-of-state packets on closed flows are misreported as policy blocks.
 func TestRulesetSemanticsInvalidStateDroppedBeforeAnyLog(t *testing.T) {
