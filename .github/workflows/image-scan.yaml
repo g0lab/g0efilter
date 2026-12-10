@@ -11,11 +11,9 @@ run-name: Scan the latest release's images
 on:
   schedule:
     - cron: '0 20 * * *'
-  # Release publishes with GITHUB_TOKEN, which starts no release event, so follow its run,
-  # however it ended: a release can publish and a later step still fail.
-  workflow_run:
-    workflows: [Release]
-    types: [completed]
+  # Release calls this once its build ends, however it ended: a release can publish and a
+  # later step still fail. The repository's Actions policy refuses workflow_run.
+  workflow_call:
   workflow_dispatch:
   pull_request:
     paths:
@@ -151,8 +149,14 @@ jobs:
   publish:
     name: Publish the results
     needs: [release, scan]
-    # Also when the release failed to verify, to mark the badges unverified.
-    if: ${{ !cancelled() && needs.release.result != 'skipped' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    # Also when the release failed to verify, to mark the badges unverified. A release's
+    # run calls this on its tag's push; every other run that publishes is on main.
+    if: ${{ !cancelled() && needs.release.result != 'skipped' && ((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
+    # signed-commit.sh only fast-forwards, and a release's run and the schedule's do not
+    # share the workflow's group, so one publishes at a time.
+    concurrency:
+      group: image-scan-publish
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -191,7 +195,7 @@ jobs:
   alert:
     name: Alert on critical vulnerabilities
     needs: [release, scan, publish]
-    if: ${{ !cancelled() && needs.release.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && ((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

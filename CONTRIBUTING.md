@@ -126,7 +126,8 @@ generated deepcopy methods, CRDs, controller RBAC, and Helm CRD templates.
    `vX.Y.Z`. Once
    `scripts/release.sh verify` passes, it publishes the draft, moves the images'
    `vMAJOR` and `latest` tags, updates the Helm index on `gh-pages`, and moves the
-   `vMAJOR` git tag.
+   `vMAJOR` git tag. Once the build ends, however it ended, Release runs
+   **Image Scan** on the latest release.
 
 If a job fails before **Verify and publish** has published the release, nothing
 users follow has moved: the release is still a draft and the images exist only

@@ -633,6 +633,45 @@ func TestImageScanReportListsEveryFindingWithTheScannersThatFoundIt(t *testing.T
 	}
 }
 
+// Trivy reports a vulnerability once for each binary it is in, and the agent image holds two.
+func TestImageScanReportCountsAVulnerabilityInSeveralFilesOnce(t *testing.T) {
+	t.Parallel()
+
+	suppressed := map[string]any{
+		"Type": "vulnerability", "Status": "not_affected", "Statement": "vulnerable_code_not_in_execute_path",
+		"Source": "/vex.json", "Finding": trivyVuln(suppressedID(0), "MEDIUM", "stdlib", "v1.27.4", ""),
+	}
+	targets := []string{"app/g0efilter", "app/g0efilter-grants"}
+	results := make([]map[string]any, 0, len(targets))
+
+	for _, target := range targets {
+		results = append(results, map[string]any{
+			"Target": target, "Class": "lang-pkgs", "Type": "gobinary",
+			"Vulnerabilities": []map[string]any{
+				trivyVuln("CVE-2026-0001", "UNKNOWN", "golang.org/x/net", "v0.63.0", "0.64.0"),
+			},
+			"ExperimentalModifiedFindings": []map[string]any{suppressed},
+		})
+	}
+
+	report := scanJQ(t, scanSummary(t, map[string]string{
+		"grype-g0efilter":            grypeResult(t, 0),
+		"trivy-g0efilter":            mustJSON(t, map[string]any{"Results": results}),
+		"grype-g0efilter-controller": grypeResult(t, 0),
+		"trivy-g0efilter-controller": trivyResult(t, 0),
+	}), "report($repo)", "-r", "--arg", "repo", "example/app")
+
+	for _, want := range []string{
+		"| Trivy 0.9.0 | amd64 | 0 | 0 | 0 | 0 | 1 | 1 |",
+		"| Trivy 0.9.0 | arm64 | 0 | 0 | 0 | 0 | 1 | 1 |",
+		"| `golang.org/x/net` | `v0.63.0` | `0.64.0` | `/app/g0efilter` `/app/g0efilter-grants` (go) | Trivy |",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("report lacks %q:\n%s", want, report)
+		}
+	}
+}
+
 // Real output: Grype gives a suppressed finding's status, Trivy also its justification,
 // and the image's signed VEX document both; the report shows the document's verdict.
 func TestImageScanReportShowsWhatVEXSuppressedWithItsSignedVerdict(t *testing.T) {

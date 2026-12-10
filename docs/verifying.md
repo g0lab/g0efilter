@@ -130,8 +130,8 @@ It describes the vulnerabilities known when the release was built.
 Vulnerabilities published later are caught by the daily scan and fixed in a new
 release.
 
-Every day and after each run of the Release workflow, however it ended, the Image
-Scan workflow runs the same scans on
+Every day, and as part of each run of the Release workflow however its build ended,
+the Image Scan workflow runs the same scans on
 the latest release's `linux/amd64` and `linux/arm64` images, with Grype and Trivy
 pinned by digest, and publishes the results to the
 [`image-scans` branch](https://github.com/g0lab/g0efilter/tree/image-scans), and
@@ -147,6 +147,7 @@ to each run's summary page, pull requests included.
   the release's VEX documents could not be verified, so no image was scanned. It
   ends with the day it was scanned, so one the daily run has stopped updating shows
   its age.
-- The report links each vulnerability to its OSV entry and names the file in the
-  image it was found in. It lists each finding a VEX statement suppressed, with the
-  status and justification the image's signed VEX document gives it.
+- The report links each vulnerability to its OSV entry and names each file in the
+  image it was found in, counting it once however many files hold it. It lists each
+  finding a VEX statement suppressed, with the status and justification the image's
+  signed VEX document gives it.

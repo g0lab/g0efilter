@@ -26,6 +26,18 @@ jobs:
       packages: write
     secrets: inherit
 
+  # Scans the latest release however the build ended, so a published release is scanned
+  # even when a later step failed.
+  image-scan:
+    name: Image scan
+    needs: build
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/image-scan.yaml
+    # The union of what image-scan.yaml's jobs ask for; each job takes only its own.
+    permissions:
+      attestations: read
+      contents: write
+
   update-major-tag:
     name: Move major version tag
     needs: build

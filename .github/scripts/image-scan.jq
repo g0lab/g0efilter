@@ -167,6 +167,12 @@ def counts:
   (reduce .[] as $f ({}; .[$f.severity] += 1)) as $c
   | reduce severities[] as $s ({}; .[$s] = ($c[$s] // 0));
 
+# A scanner reports a vulnerability once for each file it is in, so the report and
+# badges count it once per package and version.
+def finding_key: [.id, .package, .installed];
+
+def distinct: group_by(finding_key) | map(min_by(.severity | rank));
+
 def first_set: map(select(. != null and . != "")) | first // "";
 
 # combined(f): an image's findings in f from every scan that finished, one per
@@ -175,7 +181,7 @@ def first_set: map(select(. != null and . != "")) | first // "";
 def combined(f):
   [.scans[] | select(.status == "ok") | .scanner as $scanner | .platform as $platform
     | f[] | . + {scanner: $scanner, platform: $platform}]
-  | group_by([.id, .package, .installed])
+  | group_by(finding_key)
   | map(.[0] + {
       severity: (map(.severity) | min_by(rank)),
       fixed: (map(.fixed[]) | unique),
@@ -308,10 +314,10 @@ def report($repository):
         "",
         "| Scanner | Platform | Critical | High | Medium | Low | Unknown | Suppressed by VEX |",
         "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
-        ($image.scans[] | (.findings | counts) as $c
+        ($image.scans[] | (.findings | distinct | counts) as $c
           | "| \(.scanner | title) \($versions[.scanner]) | \(.platform) | "
             + if .status == "ok" then
-                "\($c.critical) | \($c.high) | \($c.medium) | \($c.low) | \($c.unknown) | \(.suppressed | length) |"
+                "\($c.critical) | \($c.high) | \($c.medium) | \($c.low) | \($c.unknown) | \(.suppressed | distinct | length) |"
               else "\(.status | outcome) | | | | | |" end),
         "",
         (if [$image.scans[] | select(.status != "ok")] == [] then empty
