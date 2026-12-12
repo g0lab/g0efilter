@@ -15,8 +15,8 @@ require (
 )
 
 require (
-	golang.org/x/net v0.64.0 // indirect
-	golang.org/x/text v0.44.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
+	golang.org/x/text v0.45.0 // indirect
 )
 
 replace github.com/g0lab/g0efilter/agent => ../agent
