@@ -173,19 +173,16 @@ func TestDispatchConnAbandonsQueuedConnectionOnCancel(t *testing.T) {
 
 	var handled atomic.Bool
 
-	//nolint:unparam // must satisfy the handler signature
-	handler := func(_ net.Conn, _ *hostMatcher, _ Options) error {
-		handled.Store(true)
-
-		return nil
-	}
-
 	returned := make(chan struct{})
 
 	go func() {
 		defer close(returned)
 
-		dispatchConn(ctx, sem, server, handler, patternRules(nil), Options{Logger: lg}, "https")
+		dispatchConn(ctx, sem, server, func(_ net.Conn, _ *hostMatcher, _ Options) error {
+			handled.Store(true)
+
+			return nil
+		}, patternRules(nil), Options{Logger: lg}, "https")
 	}()
 
 	select {

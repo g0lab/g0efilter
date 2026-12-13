@@ -885,6 +885,7 @@ func applyLoadedPolicy(ctx context.Context, cfg config, pol *policy.Policy, lg *
 }
 
 // withClusterResolvers allows the pod's own resolver on port 53; only https mode lacks a DNS proxy.
+// A permissive ruleset needs no rule and refuses port-constrained entries, so learning adds none.
 func withClusterResolvers(
 	cfg config,
 	allowIPs []string,
@@ -892,7 +893,8 @@ func withClusterResolvers(
 	resolvers []string,
 	lg *slog.Logger,
 ) []string {
-	if cfg.mode != actions.ModeHTTPS || defaultAllow || !cfg.allowClusterResolver || len(resolvers) == 0 {
+	if cfg.mode != actions.ModeHTTPS || defaultAllow || cfg.learningMode || !cfg.allowClusterResolver ||
+		len(resolvers) == 0 {
 		return allowIPs
 	}
 

@@ -6,8 +6,8 @@ set -euo pipefail
 # A release download pins the SHA-256 of the release's checksums file, which pins each
 # binary; Renovate's github-release-attachments recomputes it with each new version.
 # renovate: datasource=github-release-attachments depName=golangci/golangci-lint
-GOLANGCI_LINT_VERSION=v2.15.0
-GOLANGCI_LINT_CHECKSUMS_SHA256=364f56cb7ef4555e42bb1754b432b0f40bd914477d962c5888c8a8b5378ce8b6
+GOLANGCI_LINT_VERSION=v2.16.0
+GOLANGCI_LINT_CHECKSUMS_SHA256=0a5ac511a2cc975ef51a0f7f488fad2a4b8a4b9ad0171456ea9d020f1c7f00b8
 # renovate: datasource=github-release-attachments depName=sigstore/cosign
 COSIGN_VERSION=v3.1.6
 COSIGN_CHECKSUMS_SHA256=b49a1a585b46c225a951e4138da2a233cdd2396867b5aeaa13f6405e7968281d
