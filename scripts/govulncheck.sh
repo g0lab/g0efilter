@@ -11,4 +11,4 @@ if [ -n "${GOOS:-}${GOARCH:-}" ]; then
   target=(-exec "env GOOS=${GOOS:-$(env -u GOOS -u GOARCH go env GOOS)} GOARCH=${GOARCH:-$(env -u GOOS -u GOARCH go env GOARCH)}")
 fi
 
-exec env -u GOOS -u GOARCH GOWORK=off go run "${target[@]}" golang.org/x/vuln/cmd/govulncheck@v1.10.0 "$@"
+exec env -u GOOS -u GOARCH GOWORK=off go run "${target[@]}" golang.org/x/vuln/cmd/govulncheck@v1.11.0 "$@"
