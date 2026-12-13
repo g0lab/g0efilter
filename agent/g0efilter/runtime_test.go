@@ -232,6 +232,18 @@ func TestClusterResolversAreAllowedOnlyWhereTheWorkloadDialsThemDirectly(t *test
 	}
 }
 
+// Learning mode applies a permissive ruleset, which refuses port-constrained entries.
+func TestLearningModeOpensNoClusterResolverRule(t *testing.T) {
+	t.Parallel()
+
+	cfg := config{mode: "https", allowClusterResolver: true, learningMode: true}
+
+	got := withClusterResolvers(cfg, []string{"1.1.1.1"}, false, []string{"10.96.0.10"}, discardLogger())
+	if !reflect.DeepEqual(got, []string{"1.1.1.1"}) {
+		t.Errorf("allowIPs = %v, want the policy's alone", got)
+	}
+}
+
 // The policy's slice is reused across reloads, so appending in place would accumulate rules.
 func TestClusterResolverAllowDoesNotMutateThePolicySlice(t *testing.T) {
 	t.Parallel()

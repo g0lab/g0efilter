@@ -13,7 +13,10 @@ func TestPhase08Learning(t *testing.T) {
 	t.Parallel()
 
 	mode := harness.ModeFromEnv(t)
-	s := harness.StartStack(t, harness.LearningConfig(t, mode))
+	cfg := harness.LearningConfig(t, mode)
+	// A routable Docker upstream, as some hosts have, must still let learning mode start.
+	cfg.AgentDNS = agentResolver
+	s := harness.StartStack(t, cfg)
 
 	s.AssertReachable(t, "https://denied.g0lab.com")
 

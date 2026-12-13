@@ -269,7 +269,7 @@ func listenHealthFile(ctx context.Context, path string) (net.Listener, error) {
 		return nil, fmt.Errorf("listen for health checks on %s: %w", path, err)
 	}
 
-	err = os.Chmod(path, healthSocketMode)
+	err = os.Chmod(path, healthSocketMode) //nolint:gosec // a relay in g0efilter's group must connect
 	if err != nil {
 		_ = listener.Close()
 

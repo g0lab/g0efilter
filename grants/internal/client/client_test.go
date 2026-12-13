@@ -13,6 +13,15 @@ import (
 	"github.com/g0lab/g0efilter/grants/internal/wire"
 )
 
+func reply(t *testing.T, w http.ResponseWriter, v any) {
+	t.Helper()
+
+	err := json.NewEncoder(w).Encode(v)
+	if err != nil {
+		t.Errorf("encode reply: %v", err)
+	}
+}
+
 // An approval is not settled until the filter applies it, so a caller never
 // connects before the grant is in force.
 func TestAwaitWaitsForAnApprovalToBeInForce(t *testing.T) {
@@ -35,7 +44,7 @@ func TestAwaitWaitsForAnApprovalToBeInForce(t *testing.T) {
 			t.Errorf("poll %d sent no wait; long polls keep the relay from being hammered", polls.Load())
 		}
 
-		_ = json.NewEncoder(w).Encode(st)
+		reply(t, w, st)
 	}))
 	defer server.Close()
 
@@ -54,7 +63,7 @@ func TestAwaitStopsAtADenial(t *testing.T) {
 	t.Parallel()
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(wire.RequestStatus{ID: "r1", Status: wire.StatusDenied})
+		reply(t, w, wire.RequestStatus{ID: "r1", Status: wire.StatusDenied})
 	}))
 	defer server.Close()
 
@@ -71,7 +80,7 @@ func TestARelayErrorCarriesItsMessage(t *testing.T) {
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
-		_ = json.NewEncoder(w).Encode(wire.Error{Error: "too many requests"})
+		reply(t, w, wire.Error{Error: "too many requests"})
 	}))
 	defer server.Close()
 
