@@ -151,8 +151,8 @@ run_setup 0 "Lockdown applied" "lockdown-runner true applies lockdown" \
 run_setup 1 "requires a GitHub-hosted runner" "lockdown-runner rejects non-hosted runner" \
   LOCKDOWN_RUNNER=true RUNNER_ENVIRONMENT=self-hosted
 
-# Lockdown must lock the Docker socket before disabling sudo: the reverse order
-# would leave the socket world-accessible once sudo is gone.
+# Lockdown must lock the Docker socket, and hand the policy the filter rereads to root,
+# before disabling sudo: either left after would stay the runner's once sudo is gone.
 : > "$WORK/sudo.log"
 env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" \
   LOCKDOWN_RUNNER=true RUNNER_ENVIRONMENT=github-hosted \
@@ -160,9 +160,11 @@ env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" \
 got_seq="$(cat "$WORK/sudo.log" 2>/dev/null)"
 want_seq="chown root:root /var/run/docker.sock
 chmod 0600 /var/run/docker.sock
+chown -R root:root $WORK/tmp/g0efilter
+chmod -R go-w $WORK/tmp/g0efilter
 chmod 000 /usr/bin/sudo"
 if [ "$got_seq" = "$want_seq" ]; then
-  echo "ok: lockdown locks socket before disabling sudo"
+  echo "ok: lockdown locks the socket and the policy before disabling sudo"
   pass=$((pass + 1))
 else
   echo "FAIL: lockdown command sequence"
@@ -432,6 +434,81 @@ env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" \
   DOCKER_CALLS="$WORK/docker.log" bash "$SETUP" > /dev/null 2>&1
 ! grep -Fq -- 'NOTIFICATION_URLS' "$WORK/docker.log"
 check $? "no notification config when the input is unset"
+
+# resolvers.awk keeps the nameservers the filter can forward to, in order, and every other
+# line: a loopback stub's own forwards would come back through the filter.
+resolv_in="$WORK/resolv.in"
+printf '%s\n' 'nameserver 127.0.0.53' 'nameserver 192.0.2.53' 'search example.internal' \
+  'nameserver 2001:DB8::53' 'nameserver ::1' 'nameserver 0.0.0.0' 'nameserver fe80::1%eth0' \
+  'options edns0 trust-ad' > "$resolv_in"
+want="nameserver 192.0.2.53
+search example.internal
+nameserver 2001:DB8::53
+options edns0 trust-ad"
+expect "the resolver file keeps each upstream in order and drops loopback and unusable ones" \
+  test "$(awk -f "$HERE/resolvers.awk" "$resolv_in")" = "$want"
+
+printf 'nameserver 127.0.0.53\noptions edns0 trust-ad\n' > "$resolv_in"
+got="$(awk -f "$HERE/resolvers.awk" "$resolv_in")" && [[ "$got" != *nameserver* ]]
+check $? "a host stub alone leaves no resolver to forward to"
+
+# The filter resolves its own lookups (alerts, OTLP) through the resolvers it forwards to,
+# read-only: a host stub's forwards of them would meet its rules and be sinkholed.
+for mode in dns dns-strict; do
+  rm -rf "$WORK/tmp"
+  : > "$WORK/docker.log"
+  env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" \
+    DOCKER_CALLS="$WORK/docker.log" FILTER_MODE="$mode" \
+    bash "$SETUP" > /dev/null 2>&1
+  status=$?
+  conf="$WORK/tmp/g0efilter/resolv.conf"
+  upstreams="$(awk '$1 == "nameserver" {ip = $2; if (ip ~ /:/) ip = "[" ip "]"
+    printf "%s%s:53", sep, ip; sep = ","}' "$conf" 2> /dev/null)"
+  [ "$status" -eq 0 ] && [ -n "$upstreams" ] &&
+    grep -Fq -- "-e DNS_UPSTREAMS=$upstreams " "$WORK/docker.log" &&
+    grep -Fq -- "-v $conf:/etc/resolv.conf:ro " "$WORK/docker.log"
+  check $? "in $mode the filter resolves its own lookups through its DNS upstreams, read-only"
+done
+
+# baseline_ips MODE: the IPs setup.sh allows without being asked, one a line.
+baseline_ips() {
+  rm -rf "$WORK/tmp"
+  env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" DOCKER_CALLS="$WORK/docker.log" \
+    FILTER_MODE="$1" bash "$SETUP" > /dev/null 2>&1 || return 1
+  awk '/^  ips:/ {ips = 1; next} ips && /^    - / {gsub(/^    - '\''|'\''$/, ""); print}' \
+    "$WORK/tmp/g0efilter/policy/policy.yaml"
+}
+
+# Azure's platform addresses and the resolvers open only on the ports they serve, where
+# the filter can enforce a port; plain dns mode cannot, so it keeps whole addresses.
+platform="tcp/168.63.129.16:80 tcp/168.63.129.16:32526 udp/168.63.129.16:53
+tcp/168.63.129.16:53 udp/168.63.129.16:67 tcp/169.254.169.254:80"
+for mode in https dns-strict; do
+  ok=1
+  if ips="$(baseline_ips "$mode")" && [ -z "$(sort <<< "$ips" | uniq -d)" ] &&
+    ! grep -Ev '^(tcp|udp)/.+:[0-9]+$' <<< "$ips" > /dev/null; then
+    ok=0
+    for want in $platform $(awk '$1 == "nameserver" {ip = $2; if (ip ~ /:/) ip = "[" ip "]"
+      print "udp/" ip ":53", "tcp/" ip ":53"}' "$WORK/tmp/g0efilter/resolv.conf"); do
+      grep -Fxq -- "$want" <<< "$ips" || ok=1
+    done
+  fi
+  check "$ok" "in $mode the baseline opens Azure and the resolvers only on their own ports, once each"
+done
+
+ips="$(baseline_ips dns)" && grep -Fxq 168.63.129.16 <<< "$ips" &&
+  grep -Fxq 169.254.169.254 <<< "$ips" && ! grep -E '^(tcp|udp)/' <<< "$ips" > /dev/null
+check $? "in dns mode, which cannot enforce a port, the baseline keeps whole addresses"
+
+rm -rf "$WORK/tmp"
+: > "$WORK/docker.log"
+env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" \
+  DOCKER_CALLS="$WORK/docker.log" bash "$SETUP" > /dev/null 2>&1
+! grep -Fq -- ':/etc/resolv.conf' "$WORK/docker.log"
+check $? "https mode keeps the host's resolver, whose lookups it never redirects"
+
+grep -Fq -- "-v $WORK/tmp/g0efilter/policy/:/app/policy/:ro " "$WORK/docker.log"
+check $? "the filter mounts its policy read-only"
 
 # run_main <input-env...>: runs the real entrypoint, so the test covers what the
 # workflow inputs become in the container, not just setup.sh.

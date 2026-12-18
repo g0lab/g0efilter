@@ -1,4 +1,6 @@
 const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
 
 function curlOK(target, retry) {
   const args = [
@@ -50,6 +52,25 @@ if (process.env.INPUT_LOCKDOWN === "true") {
     failures.push("docker access should be denied under lockdown (stopped g0efilter)");
   } else {
     console.log("OK: docker access denied");
+  }
+
+  // Nor rewrite the policy the filter rereads, or add a file beside it. Appending
+  // nothing tests the write without changing the policy.
+  const policyDir = path.join(process.env.RUNNER_TEMP || "/tmp", "g0efilter", "policy");
+  for (const [what, write] of [
+    ["rewrite the policy", () => fs.appendFileSync(path.join(policyDir, "policy.yaml"), "")],
+    ["add a file beside the policy", () => fs.writeFileSync(path.join(policyDir, "planted.yaml"), "")],
+  ]) {
+    try {
+      write();
+      failures.push(`a later step could ${what} under lockdown`);
+    } catch (err) {
+      if (err.code === "EACCES" || err.code === "EPERM") {
+        console.log(`OK: cannot ${what}`);
+      } else {
+        failures.push(`could not tell whether a later step can ${what}: ${err.message}`);
+      }
+    }
   }
 }
 
