@@ -5,7 +5,7 @@
 #   image-scan.sh release DIR           verify each image's OpenVEX document into DIR
 #   image-scan.sh scan SCANNER DIR OUT  scan each image in DIR on each platform with grype or trivy
 #   image-scan.sh publish DIR           commit the badges and report to the image-scans branch
-#   image-scan.sh unverified            commit unverified badges: the release did not verify
+#   image-scan.sh unverified [TAG]      commit unverified badges: the release did not verify
 #   image-scan.sh report DIR            write the report to the run's summary page
 #   image-scan.sh alert DIR             fail, listing each critical vulnerability
 #
@@ -42,7 +42,7 @@ workdir() {
 }
 
 usage() {
-  fail "usage: image-scan.sh release DIR | scan SCANNER DIR OUT | publish DIR | unverified | report DIR | alert DIR"
+  fail "usage: image-scan.sh release DIR | scan SCANNER DIR OUT | publish DIR | unverified [TAG] | report DIR | alert DIR"
 }
 
 platforms_json() {
@@ -92,6 +92,8 @@ cmd_release() {
     fail "could not look up the latest release of $repo"
   [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
     fail "the latest release, '$tag', is not a plain vX.Y.Z tag"
+  # Before verifying, so marking it unverified can tell whether a newer one replaced it.
+  [ -z "${GITHUB_OUTPUT:-}" ] || echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   retry gh release download "$tag" --repo "$repo" --pattern '*.openvex.json' --dir "$WORK/assets" --clobber ||
     fail "could not download the VEX documents attached to $tag"
@@ -238,6 +240,17 @@ warn_incomplete() {
   warn "incomplete coverage: ${absent//;/; }"
 }
 
+# superseded TAG: true, warning why, once TAG is no longer the latest release. A run
+# scheduled before a release can finish after the release's own run: its badges stay.
+superseded() {
+  local repo latest
+  repo="$(repository)"
+  latest="$(retry gh release view --repo "$repo" --json tagName --jq .tagName)" ||
+    fail "could not look up the latest release of $repo"
+  [ "$latest" != "$1" ] || return 1
+  warn "$1 is no longer the latest release, $latest is: its badges stay, and this run's summary keeps $1's"
+}
+
 cmd_publish() {
   [ "$#" -eq 1 ] || usage
   local dir="$1" repo image tag
@@ -250,6 +263,9 @@ cmd_publish() {
   tag="$(jq -r .tag "$WORK/summary.json")"
   # Published either way: a badge that kept yesterday's count would look current.
   warn_incomplete "$WORK/summary.json" || true
+  if superseded "$tag"; then
+    return 0
+  fi
 
   pages_checkout
   jq -r -L "$HERE" --arg repo "$repo" 'include "image-scan"; report($repo)' \
@@ -261,10 +277,14 @@ cmd_publish() {
   pages_commit "Scan $tag images"
 }
 
+# TAG is the release that did not verify; without one (its lookup failed) it is marked.
 cmd_unverified() {
-  [ "$#" -eq 0 ] || usage
+  [ "$#" -le 1 ] || usage
   local repo image platforms
   repo="$(repository)"
+  if [ -n "${1:-}" ] && superseded "$1"; then
+    return 0
+  fi
   platforms="$(platforms_json)"
   workdir
   pages_checkout

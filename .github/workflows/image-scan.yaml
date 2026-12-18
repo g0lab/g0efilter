@@ -7,7 +7,8 @@ run-name: Scan the latest release's images
 # badges and a report to the image-scans branch (.github/scripts/image-scan.sh). A scan
 # that gave no result shows as incomplete, and a release that did not verify as
 # unverified, so a badge never keeps an earlier count. Every run puts the report on its
-# summary page; a pull request that changes the scan runs it without publishing.
+# summary page; a pull request that changes the scan runs it without publishing, and a
+# run whose release a newer one has replaced publishes nothing over it.
 on:
   schedule:
     - cron: '0 20 * * *'
@@ -40,6 +41,10 @@ jobs:
     permissions:
       contents: read  # Check out the scripts and look up the latest release.
       attestations: read  # Verify each image's OpenVEX attestation.
+    # Written before verifying, so publish can tell whether a newer release replaced a tag
+    # that failed; with none, the badges are marked unverified as before.
+    outputs:
+      tag: ${{ steps.verify.outputs.tag }}
     steps:
       - name: Filter egress
         uses: g0lab/g0efilter@85fba8d7a6b7728559df570bda9cb91aa8b71044 # v0.11.4
@@ -56,6 +61,7 @@ jobs:
           persist-credentials: false
 
       - name: Verify each image's OpenVEX attestation
+        id: verify
         env:
           GH_TOKEN: ${{ github.token }}
         run: .github/scripts/image-scan.sh release "$RUNNER_TEMP/release"
@@ -188,7 +194,8 @@ jobs:
         if: ${{ needs.release.result == 'failure' }}
         env:
           GH_TOKEN: ${{ github.token }}
-        run: .github/scripts/image-scan.sh unverified
+          TAG: ${{ needs.release.outputs.tag }}
+        run: .github/scripts/image-scan.sh unverified "$TAG"
 
   # Runs after publishing, so a critical finding fails the run without holding back the
   # results. GitHub emails whoever started the run: on the schedule, the cron's last editor.
