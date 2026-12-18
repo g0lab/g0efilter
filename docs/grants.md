@@ -10,13 +10,20 @@ default-deny policy. A grant is one protocol, host and port, such as
 enforce a port, so g0efilter rejects such grants there.
 
 ```
- workload (pod, VM, CI job)                              anywhere
- +----------------------------------------------+       +-----------------------+
- | agent         | relay        | g0efilter     |  TLS  | approval service      |
- | request_egress|  identity,   |  enforces     |------>|  checks the identity  |
- | (MCP, CLI,    |  verifies,   |  policy +     |<------|  and limits, notifies,|
- |  HTTP) ------>|  writes ---->|  grants file  |signed |  people approve       |
- +----------------------------------------------+ sets  +-----------------------+
+ workload (pod, VM or CI job)                    anywhere
+
+ agent
+   |
+   |  request_egress (MCP, CLI or HTTP)
+   v
+ relay  ----- request + workload identity ---->  approval service
+        <-------- signed grant set ------------  checks identity and limits,
+   |               (both over TLS)               notifies, a person approves
+   |
+   |  verifies the set, writes the grants file
+   v
+ g0efilter
+    enforces the policy plus the grants file
 ```
 
 - **g0efilter** enforces the policy plus a [grants file](policy.md#grants-file).
