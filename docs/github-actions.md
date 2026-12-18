@@ -42,8 +42,17 @@ for a working example.
 
 The Action always permits GitHub's
 [runner communication domains](https://docs.github.com/actions/reference/runners/self-hosted-runners)
-and the runner's DNS resolvers. Add any package or container registries that the
-job needs.
+the runner's DNS resolvers, and the Azure platform addresses a hosted runner needs.
+In `https` and `dns-strict` each address is open only on the ports it serves: the
+resolvers on 53, `168.63.129.16` on 53, 67, 80 and 32526, and `169.254.169.254` on
+80, as [Microsoft lists them](https://learn.microsoft.com/azure/virtual-desktop/azurecommunicationips).
+Plain `dns` mode cannot enforce a port, so it opens the whole address. Add any
+package or container registries that the job needs.
+
+In `dns` and `dns-strict`, setup fails unless the runner names a
+resolver outside loopback (systemd-resolved's upstream file first, else
+`/etc/resolv.conf`): the proxy forwards to it, and a loopback stub's own lookups
+would come back through the filter.
 
 > [!NOTE]
 > Only GitHub-hosted Ubuntu runners are supported. Later containers are filtered
@@ -131,6 +140,11 @@ Keep the URLs in repository or organization secrets: they carry tokens. Each URL
 is masked in the log and passed to the container through the environment, not the
 command line where any process on the runner could read it.
 
+The services need no `allowed-domains` entry: g0efilter's own traffic skips its
+rules. In `dns` and `dns-strict` it resolves their hosts through the same
+resolvers the proxy forwards to, rather than a stub such as systemd-resolved,
+whose forwards meet the policy.
+
 Alerts are titled with `identity`, which defaults to `<owner>/<repo>/<workflow>`.
 Set it when several workflows notify the same channel.
 
@@ -164,8 +178,9 @@ See [configuration](configuration.md#notifications) for the full rule syntax.
 ## Lockdown mode
 
 A later step can normally remove the filter through passwordless `sudo` or the
-Docker socket. Set `lockdown-runner: true` to disable both after the filter
-starts.
+Docker socket, or rewrite the policy it rereads. Set `lockdown-runner: true` to
+disable both and hand the policy to root after the filter starts, so it holds for
+the rest of the job.
 
 ```yaml
 - uses: g0lab/g0efilter@v0

@@ -217,7 +217,7 @@
       "matchPackageNames": ["go", "golang"],
       "matchDatasources": ["golang-version", "docker"],
       "matchUpdateTypes": ["minor", "patch"],
-      "minimumGroupSize": 15
+      "minimumGroupSize": 16
     },
     {
       "description": "curl and k3s in examples/ are throwaway demo peers, wanted at whatever latest is rather than at a recorded version; un-ignoring examples/ would otherwise start pinning them. The E2E harness pins its own by digest (tests/e2e/internal/harness), which Renovate moves. Images only: the bare regexes also froze testcontainers-go/modules/k3s.",

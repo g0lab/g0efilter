@@ -21,10 +21,13 @@ func gatedWorkflows() []string {
 	}
 }
 
-// advisoryJobs report on a pull request without blocking it, so they stay out of the result
+// advisoryJobs report without blocking a merge or a release, so they stay out of the result
 // job's needs. Listing one here is the only way out of the required check.
 func advisoryJobs() map[string]bool {
-	return map[string]bool{}
+	return map[string]bool{
+		// It scans what already shipped, which only the release it would block can fix.
+		".github/workflows/ci-go.yaml:release-scan": true,
+	}
 }
 
 type workflow struct {

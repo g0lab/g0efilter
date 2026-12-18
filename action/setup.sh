@@ -63,6 +63,9 @@ apply_lockdown() {
   # Fail closed: a failed hardening step must abort, not silently report success.
   sudo chown root:root /var/run/docker.sock
   sudo chmod 0600 /var/run/docker.sock
+  # The filter rereads its policy and resolver config from here: root's, no step can widen them.
+  sudo chown -R root:root "$WORKDIR"
+  sudo chmod -R go-w "$WORKDIR"
   sudo chmod 000 /usr/bin/sudo
   echo "Lockdown applied: later sudo and Docker access disabled; teardown will be skipped"
 }
@@ -101,12 +104,35 @@ BASE_DOMAINS=(
 
 # DNS must keep working under default-deny: allow the host's upstream resolvers
 # and the Azure DNS/metadata endpoints GitHub-hosted runners depend on.
-BASE_IPS=("168.63.129.16" "169.254.169.254")
+# systemd-resolved's upstream file first: /etc/resolv.conf names only its stub there.
 RESOLV_SRC="/run/systemd/resolve/resolv.conf"
 [ -f "$RESOLV_SRC" ] || RESOLV_SRC="/etc/resolv.conf"
-while read -r ip; do
-  BASE_IPS+=("$ip")
-done < <(awk '/^nameserver/ {print $2}' "$RESOLV_SRC" 2>/dev/null || true)
+RESOLV_CONF="$WORKDIR/resolv.conf"
+awk -f "$HERE/resolvers.awk" "$RESOLV_SRC" > "$RESOLV_CONF" 2> /dev/null || : > "$RESOLV_CONF"
+mapfile -t RESOLVERS < <(awk '$1 == "nameserver" {print $2}' "$RESOLV_CONF")
+
+BASE_IPS=()
+add_base_ip() {
+  local ip
+  for ip in "$@"; do
+    [[ " ${BASE_IPS[*]} " == *" $ip "* ]] || BASE_IPS+=("$ip")
+  done
+}
+
+# Plain dns mode refuses a port it cannot enforce, so it keeps whole addresses. Elsewhere
+# each gets only the ports Microsoft lists for it
+# (learn.microsoft.com/azure/virtual-desktop/azurecommunicationips): WireServer's agent,
+# DNS and DHCP, and the metadata service over HTTP.
+if [ "$MODE" = "dns" ]; then
+  add_base_ip 168.63.129.16 169.254.169.254 "${RESOLVERS[@]}"
+else
+  add_base_ip tcp/168.63.129.16:80 tcp/168.63.129.16:32526 udp/168.63.129.16:53 \
+    tcp/168.63.129.16:53 udp/168.63.129.16:67 tcp/169.254.169.254:80
+  for ip in "${RESOLVERS[@]}"; do
+    [[ "$ip" == *:* ]] && ip="[$ip]"
+    add_base_ip "udp/$ip:53" "tcp/$ip:53"
+  done
+fi
 
 INPUT_DOMAINS=()
 while read -r d; do
@@ -186,7 +212,7 @@ DOCKER_ARGS=(
   --network host
   --cap-drop ALL --cap-add NET_ADMIN
   --security-opt no-new-privileges
-  -v "$WORKDIR/policy/:/app/policy/"
+  -v "$WORKDIR/policy/:/app/policy/:ro"
   -e POLICY_PATH=/app/policy/policy.yaml
   -e FILTER_MODE="$MODE"
   -e ENFORCE="$ENFORCE"
@@ -216,9 +242,18 @@ fi
 # Host :53 is systemd-resolved, so forward to the host's real resolvers: with every
 # :53 redirected, Docker's 127.0.0.11 is absent and a dead upstream kills runner DNS.
 if [ "$MODE" = "dns" ] || [ "$MODE" = "dns-strict" ]; then
-  # Match v4 and v6 resolvers; bracket v6 for host:port form.
-  UPSTREAMS=$(awk '/^nameserver[ \t]+[0-9a-fA-F:.]+/ {ip=$2; if (ip ~ /:/) ip="[" ip "]"; printf "%s%s:53", sep, ip; sep=","}' "$RESOLV_SRC" 2>/dev/null)
-  [ -n "$UPSTREAMS" ] && DOCKER_ARGS+=(-e DNS_UPSTREAMS="$UPSTREAMS")
+  if [ "${#RESOLVERS[@]}" -eq 0 ]; then
+    echo "::error::$MODE mode needs a resolver to forward to, but $RESOLV_SRC names none outside loopback"
+    exit 1
+  fi
+  UPSTREAMS=""
+  for ip in "${RESOLVERS[@]}"; do
+    [[ "$ip" == *:* ]] && ip="[$ip]"
+    UPSTREAMS+="${UPSTREAMS:+,}$ip:53"
+  done
+  # The agent's own lookups (alerts, OTLP) skip the filter, but a stub's forwards of them
+  # do not: it asks the same resolvers directly, or an unlisted alert host is sinkholed.
+  DOCKER_ARGS+=(-e DNS_UPSTREAMS="$UPSTREAMS" -v "$RESOLV_CONF:/etc/resolv.conf:ro")
   DOCKER_ARGS+=(-e DNS_PORT=65053)
 fi
 

@@ -87,6 +87,20 @@
   still follow the newest release; set `image: docker.io/g0lab/g0efilter:latest`
   to follow the floating tag whatever the pin. Its post step also prints the
   filter's warnings and errors to the job log.
+- **GitHub Action alerts.** In `dns` and `dns-strict`, an alert to a host the
+  allowlist did not name was lost (`notification.post_failed`, a dial to
+  `0.0.0.0`): the agent asked systemd-resolved, whose forwards met the policy.
+  It now asks the runner's upstream resolvers directly, so an `allowed-domains`
+  entry kept only for an alert service can go. Loopback nameservers are no
+  longer used as upstreams, and setup fails in those modes when the runner names
+  no other.
+- **GitHub Action lockdown.** `lockdown-runner` now also hands the filter's policy
+  to root before disabling `sudo`. A later step could rewrite it, and the filter
+  applied the change within seconds.
+- **GitHub Action baseline.** In `https` and `dns-strict`, the runner's resolvers
+  and Azure's platform addresses are open only on the ports they serve, not every
+  port: see [GitHub Actions](github-actions.md#inputs). A job that reached another
+  port on one of them needs it in `allowed-ips` (`tcp/168.63.129.16:8080`).
 - **DNS under Docker.** Where the host's resolver is not a loopback stub, Docker's
   embedded resolver forwards from the container's own namespace. In `https` mode
   those lookups were blocked: the agent now allows the upstreams Docker records

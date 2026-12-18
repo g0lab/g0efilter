@@ -849,6 +849,64 @@ func TestImageScanAlertFailsOnlyOnACriticalVulnerability(t *testing.T) {
 	}
 }
 
+// latestRelease stubs gh: tag is the latest release, and any other call fails.
+func latestRelease(tag string) string {
+	return `[ "$1 $2" = "release view" ] && echo ` + tag + ` || exit 99`
+}
+
+// A run scheduled before a release can finish after the release's own, which already
+// published: it must leave that release's badges, whether it scanned or failed to verify.
+func TestImageScanLeavesTheBadgesOfANewerReleaseAlone(t *testing.T) {
+	t.Parallel()
+
+	files := scanFiles(t, map[string]string{
+		"grype-g0efilter": grypeResult(t, 0), "trivy-g0efilter": trivyResult(t, 0),
+		"grype-g0efilter-controller": grypeResult(t, 0), "trivy-g0efilter-controller": trivyResult(t, 0),
+	})
+	files["release.json"] = scanRelease
+
+	for name, args := range map[string][]string{
+		"a scan of the older release":         {"publish", writeScanFiles(t, files)},
+		"the older release failing to verify": {"unverified", "v1.2.3"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			capture := filepath.Join(t.TempDir(), "pages")
+			stubs := map[string]string{"git": pagesGit(capture), "gh": latestRelease("v1.2.4")}
+
+			out, code := runScript(t, scanEnv(t, stubs, append(scannerImages(), "GITHUB_REPOSITORY=example/app")...),
+				imageScan, args...)
+			if code != 0 || !strings.Contains(out, "v1.2.3 is no longer the latest release, v1.2.4 is") {
+				t.Fatalf("exit %d, output %q; want a warning that v1.2.4 replaced it", code, out)
+			}
+
+			if exists(capture) {
+				t.Errorf("a superseded run staged the badges")
+			}
+		})
+	}
+}
+
+// The tag goes to the job's output before anything is verified, so a release that then
+// fails to verify can still be told apart from a newer one.
+func TestImageScanNamesTheReleaseBeforeVerifyingIt(t *testing.T) {
+	t.Parallel()
+
+	output := filepath.Join(t.TempDir(), "output")
+	stubs := map[string]string{"gh": latestRelease("v1.2.3")}
+
+	out, code := runScript(t, scanEnv(t, stubs, "GITHUB_REPOSITORY=example/app", "GITHUB_OUTPUT="+output),
+		imageScan, "release", t.TempDir())
+	if code != 1 || !strings.Contains(out, "could not download the VEX documents attached to v1.2.3") {
+		t.Fatalf("exit %d, output %q; want the download to fail after the lookup", code, out)
+	}
+
+	if got := readFile(t, output); got != "tag=v1.2.3\n" {
+		t.Errorf("GITHUB_OUTPUT = %q, want the release's tag", got)
+	}
+}
+
 // pagesGit stubs git: an old shields.io badge in the worktree, which publishing must
 // clear, and what is staged copied to capture for the test to read. Nothing commits.
 func pagesGit(capture string) string {
@@ -900,8 +958,10 @@ func TestImageScanPublishesIncompleteBadgesWhileAScanIsMissing(t *testing.T) {
 	})
 	files["release.json"] = scanRelease
 
-	out, code := runScript(t, scanEnv(t, map[string]string{"git": pagesGit(capture)},
-		append(scannerImages(), "GITHUB_REPOSITORY=example/app")...), imageScan, "publish", writeScanFiles(t, files))
+	stubs := map[string]string{"git": pagesGit(capture), "gh": latestRelease("v1.2.3")}
+
+	out, code := runScript(t, scanEnv(t, stubs, append(scannerImages(), "GITHUB_REPOSITORY=example/app")...),
+		imageScan, "publish", writeScanFiles(t, files))
 	if code != 0 || !strings.Contains(out,
 		"::warning::image-scan: incomplete coverage: g0efilter-controller: trivy arm64 did not finish") {
 		t.Fatalf("exit %d, output %q; want a published run warning of the missing scan", code, out)
@@ -927,13 +987,29 @@ func TestImageScanPublishesIncompleteBadgesWhileAScanIsMissing(t *testing.T) {
 	}
 }
 
+// With no tag, its lookup failed and nothing says a newer release replaced it.
 func TestImageScanMarksTheBadgesUnverifiedWhenTheReleaseDidNotVerify(t *testing.T) {
 	t.Parallel()
 
-	capture := filepath.Join(t.TempDir(), "pages")
+	for name, args := range map[string][]string{
+		"the latest release":       {"unverified", "v1.2.3"},
+		"a release it never named": {"unverified"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	out, code := runScript(t, scanEnv(t, map[string]string{"git": pagesGit(capture)}, "GITHUB_REPOSITORY=example/app"),
-		imageScan, "unverified")
+			unverifiedBadges(t, args)
+		})
+	}
+}
+
+func unverifiedBadges(t *testing.T, args []string) {
+	t.Helper()
+
+	capture := filepath.Join(t.TempDir(), "pages")
+	stubs := map[string]string{"git": pagesGit(capture), "gh": latestRelease("v1.2.3")}
+
+	out, code := runScript(t, scanEnv(t, stubs, "GITHUB_REPOSITORY=example/app"), imageScan, args...)
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, out)
 	}

@@ -138,6 +138,12 @@ jobs:
       - name: Non-allowlisted HTTP host is blocked
         run: .github/scripts/egress-probe.sh denied-http http://denied.g0lab.com
 
+      - name: Azure's platform addresses stay reachable on the ports they serve
+        run: .github/scripts/egress-probe.sh platform-reach
+
+      - name: An Azure platform address is closed on any other port
+        run: .github/scripts/egress-probe.sh tcp-denied 168.63.129.16 8080
+
   post-egress:
     name: Post hook filtering
     needs: build
@@ -300,7 +306,7 @@ jobs:
         run: .github/scripts/egress-probe.sh nft-ipv6-tables
 
       - name: IPv6 egress to a non-allowlisted domain is blocked
-        run: .github/scripts/egress-probe.sh denied https://denied.g0lab.com -6 --max-time 10
+        run: .github/scripts/egress-probe.sh denied-ipv6 https://denied.g0lab.com --max-time 10
 
   non-web-ports:
     name: Non-web ports
@@ -349,7 +355,7 @@ jobs:
 
       # Host nftables rules must keep egress closed after the container dies.
       - name: Egress stays closed after the filter dies
-        run: .github/scripts/egress-probe.sh denied https://denied.g0lab.com
+        run: .github/scripts/egress-probe.sh closed https://denied.g0lab.com
 
   dns-strict:
     name: DNS strict mode
@@ -372,12 +378,19 @@ jobs:
           image: g0efilter:action-test
           mode: dns-strict
           allowed-domains: probe.g0lab.com
+          # The probe Worker's static page, on no allowlist: any HTTP status it answers the
+          # alert with proves the filter resolved it outside its own rules. It keeps nothing.
+          notification-urls: generic://unlisted.g0lab.com/g0efilter-action-test
+          log-level: DEBUG
 
       - name: Allowed domain resolves and connects
         run: .github/scripts/egress-probe.sh reach https://probe.g0lab.com
 
       - name: Non-allowlisted domain is blocked
         run: .github/scripts/egress-probe.sh denied https://denied.g0lab.com
+
+      - name: The alert host resolves outside the filter
+        run: .github/scripts/egress-probe.sh own-lookup unlisted.g0lab.com
 
       # Unlike dns mode, dns-strict drops unresolved, non-allowlisted IPs.
       - name: Hardcoded IP never resolved is dropped
@@ -387,6 +400,9 @@ jobs:
         run: |
           .github/scripts/egress-probe.sh docker-reach default https://probe.g0lab.com
           .github/scripts/egress-probe.sh docker-denied default https://1.1.1.1 --max-time 10
+
+      - name: Azure's platform addresses stay reachable on the ports they serve
+        run: .github/scripts/egress-probe.sh platform-reach
 
   lockdown:
     name: Runner lockdown
