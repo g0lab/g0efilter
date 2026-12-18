@@ -5,10 +5,29 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SETUP="$HERE/setup.sh"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
+
+# setup.sh reads the host's resolver file, so the suite runs a copy of the action reading
+# RESOLV_FILE instead: a host naming only a loopback resolver would fail each dns mode test.
+ACTION="$WORK/checkout-resolv/action"
+RESOLV_FILE="$WORK/resolv.src"
+mkdir -p "$ACTION"
+cp -R "$HERE"/. "$ACTION"/
+cp "$HERE/../VERSION" "$WORK/checkout-resolv/VERSION"
+sed "s|^RESOLV_SRC=\"/run/systemd/resolve/resolv.conf\"\$|RESOLV_SRC=\"$RESOLV_FILE\"|" \
+  "$HERE/setup.sh" > "$ACTION/setup.sh"
+if ! grep -Fqx "RESOLV_SRC=\"$RESOLV_FILE\"" "$ACTION/setup.sh"; then
+  echo "FAIL: setup.sh no longer reads systemd-resolved's file first, so the suite cannot give it one"
+  exit 1
+fi
+SETUP="$ACTION/setup.sh"
+
+HOST_RESOLVERS=('nameserver 127.0.0.53' 'nameserver 192.0.2.53' 'nameserver 2001:db8::53')
+# resolvers LINE...: the resolver file setup.sh reads, one line each.
+resolvers() { printf '%s\n' "$@" > "$RESOLV_FILE"; }
+resolvers "${HOST_RESOLVERS[@]}"
 
 # Stub docker: run/ps/rm succeed, and the container declares the agent's healthcheck,
 # which passes, so the accept path exits 0 without a real container.
@@ -440,10 +459,12 @@ check $? "no notification config when the input is unset"
 resolv_in="$WORK/resolv.in"
 printf '%s\n' 'nameserver 127.0.0.53' 'nameserver 192.0.2.53' 'search example.internal' \
   'nameserver 2001:DB8::53' 'nameserver ::1' 'nameserver 0.0.0.0' 'nameserver fe80::1%eth0' \
-  'options edns0 trust-ad' > "$resolv_in"
+  'nameserver ::01' 'nameserver 0:0:0:0:0:0:0:0' 'nameserver 0:0:0:0:0:ffff:127.0.0.1' \
+  'nameserver ::ffff:7f00:1' 'nameserver ::ffff:192.0.2.54' 'options edns0 trust-ad' > "$resolv_in"
 want="nameserver 192.0.2.53
 search example.internal
 nameserver 2001:DB8::53
+nameserver ::ffff:192.0.2.54
 options edns0 trust-ad"
 expect "the resolver file keeps each upstream in order and drops loopback and unusable ones" \
   test "$(awk -f "$HERE/resolvers.awk" "$resolv_in")" = "$want"
@@ -462,13 +483,21 @@ for mode in dns dns-strict; do
     bash "$SETUP" > /dev/null 2>&1
   status=$?
   conf="$WORK/tmp/g0efilter/resolv.conf"
-  upstreams="$(awk '$1 == "nameserver" {ip = $2; if (ip ~ /:/) ip = "[" ip "]"
-    printf "%s%s:53", sep, ip; sep = ","}' "$conf" 2> /dev/null)"
-  [ "$status" -eq 0 ] && [ -n "$upstreams" ] &&
-    grep -Fq -- "-e DNS_UPSTREAMS=$upstreams " "$WORK/docker.log" &&
+  [ "$status" -eq 0 ] &&
+    grep -Fq -- "-e DNS_UPSTREAMS=192.0.2.53:53,[2001:db8::53]:53 " "$WORK/docker.log" &&
     grep -Fq -- "-v $conf:/etc/resolv.conf:ro " "$WORK/docker.log"
   check $? "in $mode the filter resolves its own lookups through its DNS upstreams, read-only"
 done
+
+# With no resolver outside loopback the dns modes have nothing to forward to, so they refuse
+# to start; https forwards nothing, so it still starts.
+resolvers 'nameserver 127.0.0.53' 'options edns0 trust-ad'
+for mode in dns dns-strict; do
+  expect "in $mode a host naming only a loopback resolver is refused" \
+    refuses "$mode mode needs a resolver to forward to" "$SETUP" FILTER_MODE="$mode"
+done
+run_setup 0 "g0efilter is active" "in https a host naming only a loopback resolver still starts"
+resolvers "${HOST_RESOLVERS[@]}"
 
 # baseline_ips MODE: the IPs setup.sh allows without being asked, one a line.
 baseline_ips() {
@@ -518,7 +547,7 @@ run_main() {
   : > "$WORK/docker.log"
   env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" \
     DOCKER_CALLS="$WORK/docker.log" "$@" \
-    "$NODE" "$HERE/main.js" > /dev/null 2>&1
+    "$NODE" "$ACTION/main.js" > /dev/null 2>&1
 }
 
 run_main "INPUT_NOTIFICATION-IGNORE=*.telemetry.example.com" &&
