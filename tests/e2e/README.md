@@ -144,14 +144,16 @@ the same server. It needs no internet beyond pulling the release images.
 
 It then loads each image alike: 2,000 new HTTPS connections at a concurrency of 64
 while two bulk downloads run. From each stressed round it pairs the rates, the
-agent's CPU time per connection (`E2E_MAX_CPU_RATIO`) and its peak memory
-(`E2E_MAX_MEMORY_RATIO` of the release's, plus 8 MiB) with the release's, all from
-that same round, and checks each median. Docker's stats API reads CPU and memory
-from the host side, so they work for the distroless release image. Both agents run
-under the memory limit the sidecar ships with, as in a pod, and the candidate must
-come through the load without being killed for memory or restarting. Phases 11
-and 12 use that limit as their ceiling too. Every round's values and ratios are
-logged.
+agent's CPU time per connection (`E2E_MAX_CPU_RATIO`) and the peak of its own
+memory (`E2E_MAX_MEMORY_RATIO` of the release's, plus 8 MiB) with the release's,
+all from that same round, and checks each median. The kernel's socket buffers are
+logged but left out of that comparison: they follow each round's throughput,
+swinging by tens of MiB for either image, and the rate checks and the shipped limit
+below hold them. Docker's stats API reads CPU and memory from the host side, so
+they work for the distroless release image. Both agents run under the memory limit
+the sidecar ships with, as in a pod, and the candidate must come through the load
+without being killed for memory or restarting. Phases 11 and 12 use that limit as
+their ceiling too. Every round's values and ratios are logged.
 
 - A miss is measured once more, for the candidate and the image it missed against,
   and fails only if that misses too: a regression misses twice, where the host's
@@ -243,7 +245,7 @@ Each suite sets the policy it needs rather than inheriting the previous one's.
 | `E2E_NOTIFY_SINK_IMAGE` | pinned `busybox:stable` | gotify, ntfy and OTLP sink |
 | `E2E_MIN_THROUGHPUT_RATIO` | `0.7` | Lowest share of the last release's throughput the candidate may reach |
 | `E2E_MAX_CPU_RATIO` | `1.3` | Highest share of the last release's CPU per connection under load |
-| `E2E_MAX_MEMORY_RATIO` | `1.2` | Highest share of the last release's peak memory under load, plus 8 MiB |
+| `E2E_MAX_MEMORY_RATIO` | `1.2` | Highest share of the last release's own peak memory under load (socket buffers aside), plus 8 MiB |
 | `E2E_ANCHOR` | `false` | `true` also holds the candidate to `AnchorImage`, a fixed earlier release |
 | `E2E_MAX_MEMORY_MIB` | the sidecar's shipped limit (`resources.limits.memory` in `deploy/helm/g0efilter/values.yaml`) | Memory ceiling |
 | `E2E_MAX_MEMORY_GROWTH_MIB` | half the shipped limit | Memory growth allowance |

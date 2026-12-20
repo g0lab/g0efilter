@@ -111,8 +111,8 @@ func (s *Stack) AgentUsage(t *testing.T) Usage {
 	return usage
 }
 
-// SampleAgentMemory samples the agent's working set until the returned function is
-// called, which returns the sample with the highest.
+// SampleAgentMemory samples the agent's memory until the returned function is called,
+// which returns each figure's highest sample, so no peak is read at another's moment.
 func (s *Stack) SampleAgentMemory(t *testing.T) func() Usage {
 	t.Helper()
 
@@ -135,10 +135,7 @@ func (s *Stack) SampleAgentMemory(t *testing.T) func() Usage {
 
 			switch {
 			case err == nil:
-				if usage.Memory > peak.Memory {
-					peak = usage
-				}
-
+				peak = peak.highest(usage)
 				samples++
 			case ctx.Err() == nil && firstErr == nil:
 				firstErr = err
@@ -161,6 +158,13 @@ func (s *Stack) SampleAgentMemory(t *testing.T) func() Usage {
 		}
 
 		return peak
+	}
+}
+
+func (u Usage) highest(v Usage) Usage {
+	return Usage{
+		CPU: max(u.CPU, v.CPU), Memory: max(u.Memory, v.Memory),
+		Anon: max(u.Anon, v.Anon), Sock: max(u.Sock, v.Sock),
 	}
 }
 
