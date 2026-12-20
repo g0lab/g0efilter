@@ -314,8 +314,7 @@ func throughputPolicy(mode harness.FilterMode, ip string) string {
 // stressSample is one stressed round's rates and what the agent spent on it.
 type stressSample struct {
 	requests, bytes, cpuPerThousand float64
-	peak                            int64
-	peakUsage                       harness.Usage
+	peak                            harness.Usage
 }
 
 // stressed loads each indexed stack alike, under the memory limit the sidecar ships
@@ -333,9 +332,9 @@ func (b bench) stressed(t *testing.T, indexes []int) [][]stressSample {
 		rounds[i][round] = sample
 
 		t.Logf("under load, round %d, %s: %.4g conn/s, %.4g bytes/s, %.3g CPU s per 1000 conn, "+
-			"peak %d MiB (process %d MiB, socket buffers %d MiB)", round+1, b.names[i], sample.requests,
-			sample.bytes, sample.cpuPerThousand, harness.MiB(sample.peak), harness.MiB(sample.peakUsage.Anon),
-			harness.MiB(sample.peakUsage.Sock))
+			"peaks %d MiB in all, %d MiB its own, %d MiB socket buffers", round+1, b.names[i], sample.requests,
+			sample.bytes, sample.cpuPerThousand, harness.MiB(sample.peak.Memory), harness.MiB(sample.peak.Anon),
+			harness.MiB(sample.peak.Sock))
 	})
 
 	return rounds
@@ -343,16 +342,16 @@ func (b bench) stressed(t *testing.T, indexes []int) [][]stressSample {
 
 // pairedBy is pairedRatios of one field of each stressed round.
 func pairedBy(candidate, base []stressSample, field func(stressSample) float64) []float64 {
-	values := func(samples []stressSample) []float64 {
-		out := make([]float64, len(samples))
-		for i, sample := range samples {
-			out[i] = field(sample)
-		}
+	return pairedRatios(roundValues(candidate, field), roundValues(base, field))
+}
 
-		return out
+func roundValues(samples []stressSample, value func(stressSample) float64) []float64 {
+	out := make([]float64, 0, len(samples))
+	for _, sample := range samples {
+		out = append(out, value(sample))
 	}
 
-	return pairedRatios(values(candidate), values(base))
+	return out
 }
 
 // stressMisses checks the median of each round's ratios, every ratio from one round, so
@@ -385,8 +384,8 @@ func stressMisses(t *testing.T) func(candidate, base []stressSample, against bas
 			check("CPU per 1000 connections", cpu, against.cpu, true, releases)
 		}
 
-		check("peak memory under load", memoryRatios(candidate, base, against.memory), 1, true,
-			fmt.Sprintf("the allowance, %.0f%% of %s peak plus %d MiB", 100*against.memory, releases,
+		check("the agent's own peak memory under load", memoryRatios(candidate, base, against.memory), 1, true,
+			fmt.Sprintf("the allowance, %.0f%% of %s own peak plus %d MiB", 100*against.memory, releases,
 				harness.MiB(memorySlack)))
 
 		return misses
@@ -406,17 +405,39 @@ func cpuRatios(candidate, base []stressSample) []float64 {
 	return ratios
 }
 
-// memoryRatios is each round's candidate peak over that round's allowance: the
-// baseline's peak scaled by limit, plus memorySlack for garbage-collection timing.
+// memoryRatios is each round's candidate peak of its own memory over the baseline's scaled by
+// limit, plus memorySlack; socket buffers follow throughput, which the rate checks judge.
 func memoryRatios(candidate, base []stressSample, limit float64) []float64 {
-	ratios := make([]float64, 0, len(candidate))
+	return pairedRatios(
+		roundValues(candidate, func(s stressSample) float64 { return float64(s.peak.Anon) }),
+		roundValues(base, func(s stressSample) float64 { return limit*float64(s.peak.Anon) + memorySlack }))
+}
 
-	for round := range min(len(candidate), len(base)) {
-		allowed := limit*float64(base[round].peak) + memorySlack
-		ratios = append(ratios, float64(candidate[round].peak)/allowed)
+// Socket buffers swing with each round's throughput for either image alike, so the
+// gate holds only what the agent allocates itself.
+func TestTheMemoryGateHoldsTheAgentsOwnMemoryNotItsSocketBuffers(t *testing.T) {
+	t.Parallel()
+
+	sample := func(ownMiB, socketMiB int64) stressSample {
+		return stressSample{peak: harness.Usage{
+			Memory: (ownMiB + socketMiB) << 20, Anon: ownMiB << 20, Sock: socketMiB << 20,
+		}}
 	}
+	release := []stressSample{sample(10, 4)}
 
-	return ratios
+	for _, tc := range []struct {
+		name      string
+		candidate stressSample
+		within    bool
+	}{
+		{"socket buffers fifteen times the release's", sample(10, 60), true},
+		{"its own memory past 120% of the release's plus 8 MiB", sample(25, 4), false},
+	} {
+		ratio := memoryRatios([]stressSample{tc.candidate}, release, 1.2)[0]
+		if within := ratio <= 1; within != tc.within {
+			t.Errorf("%s: ratio %.2f, within the allowance = %v, want %v", tc.name, ratio, within, tc.within)
+		}
+	}
 }
 
 func stressRound(t *testing.T, s *harness.Stack, b *harness.BulkServer) stressSample {
@@ -432,7 +453,7 @@ func stressRound(t *testing.T, s *harness.Stack, b *harness.BulkServer) stressSa
 	spent := s.AgentUsage(t).CPU - before.CPU
 
 	return stressSample{
-		requests: requests, bytes: bytes, peak: peak.Memory, peakUsage: peak,
+		requests: requests, bytes: bytes, peak: peak,
 		cpuPerThousand: spent.Seconds() * 1000 / stressRequests,
 	}
 }
