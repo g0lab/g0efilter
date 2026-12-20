@@ -395,6 +395,37 @@ func TestRenovateMovesTheG0efilterPinsSetVersionLeavesToIt(t *testing.T) {
 	}
 }
 
+// A k8s.io minor ahead of controller-runtime fails to compile, so they share a group apart
+// from gomod, which would otherwise hold every other Go bump behind it.
+func TestRenovateMovesK8sWithControllerRuntimeApartFromTheRestOfGomod(t *testing.T) {
+	t.Parallel()
+
+	rules := readRenovateRules(t)
+
+	for _, tc := range []struct {
+		name, depType, group string
+	}{
+		{"k8s.io/api", "require", "k8s.io and controller-runtime"},
+		{"k8s.io/apiextensions-apiserver", "indirect", "k8s.io and controller-runtime"},
+		{"sigs.k8s.io/controller-runtime", "require", "k8s.io and controller-runtime"},
+		{"sigs.k8s.io/controller-runtime/tools/setup-envtest", "indirect", "k8s.io and controller-runtime"},
+		{"sigs.k8s.io/controller-tools", "indirect", "k8s.io and controller-runtime"},
+		{"k8s.io/klog/v2", "indirect", "gomod"},
+		{"sigs.k8s.io/yaml", "require", "gomod"},
+		{"golang.org/x/crypto", "require", "gomod"},
+	} {
+		for _, update := range []string{"minor", "patch"} {
+			dep := renovateDep{
+				manager: "gomod", datasource: "go", name: tc.name, file: "controller/go.mod",
+				depType: tc.depType, currentValue: "v0.1.0", updateType: update,
+			}
+			if got := renovateSetting(t, rules, dep, "groupName"); got != tc.group {
+				t.Errorf("a %s update of %s joins group %v, want %s", update, tc.name, got, tc.group)
+			}
+		}
+	}
+}
+
 // An indirect pseudo-version moves only by commit, which can need a host the filter blocks, and an
 // indirect major is a module path nothing imports; Renovate skips both and keeps tagged minors and patches.
 func TestRenovateSkipsIndirectPseudoVersionsAndMajorsButNotTaggedUpdates(t *testing.T) {

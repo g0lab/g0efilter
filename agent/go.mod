@@ -1,6 +1,6 @@
 module github.com/g0lab/g0efilter/agent
 
-go 1.27.0
+go 1.27.3
 
 require (
 	github.com/google/nftables v0.3.0

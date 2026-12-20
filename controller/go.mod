@@ -3,7 +3,7 @@
 // parser through the replace below, so it never renders an entry the agent refuses.
 module github.com/g0lab/g0efilter/controller
 
-go 1.27.0
+go 1.27.3
 
 require (
 	github.com/evanphx/json-patch/v5 v5.9.11

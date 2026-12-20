@@ -104,6 +104,18 @@
       "groupName": "gomod"
     },
     {
+      "description": "controller-runtime and controller-tools each build against one Kubernetes minor, so a k8s.io minor ahead of them fails to compile (k8s 0.38 moved to structured-merge-diff/v7 before controller-runtime did). Their own group, so the rest of gomod still merges and this one goes green once controller-runtime catches up. k8s.io/* takes the modules Kubernetes releases together; a single * stops at the slash in Renovate and in tests/repo, so k8s.io/klog/v2 stays in gomod.",
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchManagers": ["gomod"],
+      "matchPackageNames": [
+        "k8s.io/*",
+        "sigs.k8s.io/controller-runtime",
+        "sigs.k8s.io/controller-runtime/tools/setup-envtest",
+        "sigs.k8s.io/controller-tools"
+      ],
+      "groupName": "k8s.io and controller-runtime"
+    },
+    {
       "matchUpdateTypes": ["minor", "patch"],
       "matchManagers": ["github-actions"],
       "groupName": "github-actions"
@@ -175,7 +187,7 @@
       "groupName": "golangci-lint"
     },
     {
-      "description": "The go directive is the language floor, kept below the release toolchain on purpose so the modules still build with an older Go.",
+      "description": "The go directive is the language floor, kept below the release toolchain on purpose so the modules still build with an older Go. A dependency that needs a newer Go still raises one module's directive through go get; go.work and every module then move with it, which tests/repo checks.",
       "matchManagers": ["gomod"],
       "matchDatasources": ["golang-version"],
       "enabled": false
