@@ -47,9 +47,9 @@ jobs:
       tag: ${{ steps.verify.outputs.tag }}
     steps:
       - name: Filter egress
-        uses: g0lab/g0efilter@85fba8d7a6b7728559df570bda9cb91aa8b71044 # v0.11.4
+        uses: g0lab/g0efilter@58d4b07f374b4406564cb30a9a157b61cdbbe9ff # v0.11.5
         with:
-          image: 'docker.io/g0lab/g0efilter:v0.11.4@sha256:eca8c371de1235aac367ba87cdecdd308bfcd7c5f23c551739b3b0cd7eb11a0e'
+          image: 'docker.io/g0lab/g0efilter:v0.11.5@sha256:922d82a7a149a328a08433b3890c1fa1cd03c1620d33e2cd740bc29d693c7656'
           egress-policy: block
           allowed-domains: |
             ghcr.io
@@ -98,9 +98,9 @@ jobs:
               mirror.gcr.io
     steps:
       - name: Filter egress
-        uses: g0lab/g0efilter@85fba8d7a6b7728559df570bda9cb91aa8b71044 # v0.11.4
+        uses: g0lab/g0efilter@58d4b07f374b4406564cb30a9a157b61cdbbe9ff # v0.11.5
         with:
-          image: 'docker.io/g0lab/g0efilter:v0.11.4@sha256:eca8c371de1235aac367ba87cdecdd308bfcd7c5f23c551739b3b0cd7eb11a0e'
+          image: 'docker.io/g0lab/g0efilter:v0.11.5@sha256:922d82a7a149a328a08433b3890c1fa1cd03c1620d33e2cd740bc29d693c7656'
           egress-policy: block
           allowed-domains: ${{ matrix.allowed-domains }}
 
@@ -135,9 +135,9 @@ jobs:
       contents: read  # Check out the scripts.
     steps:
       - name: Filter egress
-        uses: g0lab/g0efilter@85fba8d7a6b7728559df570bda9cb91aa8b71044 # v0.11.4
+        uses: g0lab/g0efilter@58d4b07f374b4406564cb30a9a157b61cdbbe9ff # v0.11.5
         with:
-          image: 'docker.io/g0lab/g0efilter:v0.11.4@sha256:eca8c371de1235aac367ba87cdecdd308bfcd7c5f23c551739b3b0cd7eb11a0e'
+          image: 'docker.io/g0lab/g0efilter:v0.11.5@sha256:922d82a7a149a328a08433b3890c1fa1cd03c1620d33e2cd740bc29d693c7656'
           egress-policy: block
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -169,9 +169,9 @@ jobs:
       contents: write  # Commit the results to the image-scans branch.
     steps:
       - name: Filter egress
-        uses: g0lab/g0efilter@85fba8d7a6b7728559df570bda9cb91aa8b71044 # v0.11.4
+        uses: g0lab/g0efilter@58d4b07f374b4406564cb30a9a157b61cdbbe9ff # v0.11.5
         with:
-          image: 'docker.io/g0lab/g0efilter:v0.11.4@sha256:eca8c371de1235aac367ba87cdecdd308bfcd7c5f23c551739b3b0cd7eb11a0e'
+          image: 'docker.io/g0lab/g0efilter:v0.11.5@sha256:922d82a7a149a328a08433b3890c1fa1cd03c1620d33e2cd740bc29d693c7656'
           egress-policy: block
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -209,9 +209,9 @@ jobs:
       contents: read  # Check out the scripts.
     steps:
       - name: Filter egress
-        uses: g0lab/g0efilter@85fba8d7a6b7728559df570bda9cb91aa8b71044 # v0.11.4
+        uses: g0lab/g0efilter@58d4b07f374b4406564cb30a9a157b61cdbbe9ff # v0.11.5
         with:
-          image: 'docker.io/g0lab/g0efilter:v0.11.4@sha256:eca8c371de1235aac367ba87cdecdd308bfcd7c5f23c551739b3b0cd7eb11a0e'
+          image: 'docker.io/g0lab/g0efilter:v0.11.5@sha256:922d82a7a149a328a08433b3890c1fa1cd03c1620d33e2cd740bc29d693c7656'
           egress-policy: block
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

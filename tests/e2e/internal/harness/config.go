@@ -29,7 +29,7 @@ const (
 // candidate to. Renovate moves it to each new release.
 //
 // renovate: datasource=docker
-const ReleaseImage = "g0lab/g0efilter:v0.11.4@sha256:eca8c371de1235aac367ba87cdecdd308bfcd7c5f23c551739b3b0cd7eb11a0e"
+const ReleaseImage = "g0lab/g0efilter:v0.11.5@sha256:922d82a7a149a328a08433b3890c1fa1cd03c1620d33e2cd740bc29d693c7656"
 
 // AnchorImage is a fixed earlier release the weekly run also holds the candidate to,
 // so regressions too small to fail one release cannot stack up unseen across several.
