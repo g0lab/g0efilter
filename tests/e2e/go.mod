@@ -2,7 +2,7 @@
 // it stays out of the production modules.
 module github.com/g0lab/g0efilter/tests/e2e
 
-go 1.27.0
+go 1.27.3
 
 require (
 	github.com/moby/moby/api v1.57.1
