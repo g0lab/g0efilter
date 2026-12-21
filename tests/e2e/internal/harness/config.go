@@ -40,7 +40,7 @@ const AnchorImage = "g0lab/g0efilter:v0.11.2@sha256:1bfe59462bb3153c9c840cd1c5be
 // an upstream curl change (HTTP/3, ECH, larger handshakes) never changes the suite.
 //
 // renovate: datasource=docker
-const TesterImage = "alpine/curl:8.23.0@sha256:8692f68b4ecf2fdbf2b07cf17ba114702cfdceb1b374c9973ca8f0e6ced13d37"
+const TesterImage = "alpine/curl:8.24.0@sha256:4ad24d80f9df9753fcb9fc88242bb74b9144b42cfd06ef5d564a3a6a00095d66"
 
 // StackConfig describes a test stack.
 type StackConfig struct {
