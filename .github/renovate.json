@@ -75,6 +75,13 @@
         "# renovate: datasource=(?<datasource>github-release-attachments) depName=(?<depName>\\S+)\\n\\w+=(?<currentValue>\\S+)\\n\\w+=(?<currentDigest>[0-9a-f]{64})",
         "# renovate: datasource=(?<datasource>go) depName=(?<depName>\\S+)\\n\\w+=(?<currentValue>\\S+)"
       ]
+    },
+    {
+      "customType": "regex",
+      "description": "scripts/test-go.sh pins the Kubernetes release envtest runs the controller suite against. controller-tools publishes it as envtest-vX.Y.Z releases beside its own vX.Y.Z ones; Renovate drops any release extractVersion cannot match, so only stable envtest releases count.",
+      "managerFilePatterns": ["/^scripts/test-go\\.sh$/"],
+      "matchStrings": ["# renovate: datasource=(?<datasource>github-releases) depName=(?<depName>kubernetes-sigs/controller-tools)\\n\\w+=(?<currentValue>\\S+)"],
+      "extractVersionTemplate": "^envtest-v(?<version>\\d+\\.\\d+\\.\\d+)$"
     }
   ],
   "packageRules": [
@@ -113,6 +120,13 @@
         "sigs.k8s.io/controller-runtime/tools/setup-envtest",
         "sigs.k8s.io/controller-tools"
       ],
+      "groupName": "k8s.io and controller-runtime"
+    },
+    {
+      "description": "envtest's Kubernetes release, pinned in scripts/test-go.sh, joins the same group, so the API server the controller suite runs and the client-go it tests move in one reviewed PR.",
+      "matchUpdateTypes": ["minor", "patch"],
+      "matchDatasources": ["github-releases"],
+      "matchPackageNames": ["kubernetes-sigs/controller-tools"],
       "groupName": "k8s.io and controller-runtime"
     },
     {

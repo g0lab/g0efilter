@@ -24,8 +24,9 @@ scripts/test-kernel.sh   # nftables netlink against a real kernel, in Docker
 ```
 
 `scripts/test-go.sh` includes the controller's envtest suite, vet, lint, and a
-generated-file drift check. It installs envtest assets with the module's pinned
-`setup-envtest` tool.
+generated-file drift check. It installs envtest assets for the Kubernetes release
+it pins in `ENVTEST_K8S_VERSION`, using the module's pinned `setup-envtest` tool.
+Renovate moves that pin in the k8s.io and controller-runtime group.
 
 `VERSION` pins the release referenced by every manifest, doc and the injected
 sidecar image. It holds plain SemVer; tags carry a `v`. Change it only with
