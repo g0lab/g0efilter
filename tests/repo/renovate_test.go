@@ -112,15 +112,17 @@ func pinFromMatch(re *regexp.Regexp, match []string) renovatePin {
 func TestRenovateReadsEveryPinACommentMarks(t *testing.T) {
 	t.Parallel()
 
-	workflows := workflowFiles(t)
-	names := make([]string, 0, len(workflows)+1)
-	names = append(names, "scripts/install-tools.sh")
-	names = append(names, e2eGoFiles(t)...)
+	scripts, err := filepath.Glob(filepath.Join("..", "..", "scripts", "*.sh"))
+	if err != nil || len(scripts) == 0 {
+		t.Fatalf("list scripts: %v, found %d", err, len(scripts))
+	}
 
-	for _, workflow := range workflows {
-		rel, err := filepath.Rel(filepath.Join("..", ".."), workflow)
+	names := e2eGoFiles(t)
+
+	for _, file := range append(workflowFiles(t), scripts...) {
+		rel, err := filepath.Rel(filepath.Join("..", ".."), file)
 		if err != nil {
-			t.Fatalf("relative path of %s: %v", workflow, err)
+			t.Fatalf("relative path of %s: %v", file, err)
 		}
 
 		names = append(names, filepath.ToSlash(rel))
@@ -422,6 +424,41 @@ func TestRenovateMovesK8sWithControllerRuntimeApartFromTheRestOfGomod(t *testing
 			if got := renovateSetting(t, rules, dep, "groupName"); got != tc.group {
 				t.Errorf("a %s update of %s joins group %v, want %s", update, tc.name, got, tc.group)
 			}
+		}
+	}
+}
+
+// Unpinned, setup-envtest takes the newest Kubernetes release, so the API server under test
+// changed with no commit; pinned, it moves only with the client-go the controller builds on.
+func TestEnvtestRunsAPinnedKubernetesThatMovesWithTheK8sGroup(t *testing.T) {
+	t.Parallel()
+
+	script := readFile(t, filepath.Join("..", "..", "scripts", "test-go.sh"))
+	if calls, pinned := strings.Count(script, "setup-envtest use"),
+		strings.Count(script, `setup-envtest use -p path "$ENVTEST_K8S_VERSION"`); calls == 0 || calls != pinned {
+		t.Errorf("test-go.sh runs setup-envtest use %d times, %d with $ENVTEST_K8S_VERSION", calls, pinned)
+	}
+
+	pins := commentPins(t, "scripts/test-go.sh")
+
+	i := slices.IndexFunc(pins, func(p renovatePin) bool { return p.depName == "kubernetes-sigs/controller-tools" })
+	if i < 0 {
+		t.Fatal("Renovate reads no envtest pin from scripts/test-go.sh")
+	}
+
+	if !regexp.MustCompile(`^\d+\.\d+\.\d+$`).MatchString(pins[i].version) {
+		t.Errorf("test-go.sh pins envtest %q, not an exact release", pins[i].version)
+	}
+
+	rules := readRenovateRules(t)
+
+	for _, update := range []string{"minor", "patch"} {
+		dep := renovateDep{
+			manager: "custom.regex", datasource: pins[i].datasource, name: pins[i].depName,
+			file: "scripts/test-go.sh", currentValue: pins[i].version, updateType: update,
+		}
+		if got := renovateSetting(t, rules, dep, "groupName"); got != "k8s.io and controller-runtime" {
+			t.Errorf("a %s update of envtest joins group %v, want k8s.io and controller-runtime", update, got)
 		}
 	}
 }

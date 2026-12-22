@@ -442,7 +442,7 @@ func fakeGH(t *testing.T, checks, pulls, trees string) []string {
 
 	jq, err := exec.LookPath("jq")
 	if err != nil {
-		t.Skipf("jq is required: %v", err)
+		t.Fatalf("jq is required: %v", err)
 	}
 
 	bin := t.TempDir()

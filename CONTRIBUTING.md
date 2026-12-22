@@ -50,10 +50,11 @@ scripts/test-action.sh   # GitHub Action scripts and tests
 assets with the module's pinned `setup-envtest` tool. It requires
 `golangci-lint` and `jq`; workflow and chart linting also use `actionlint` and `helm` when
 installed and report a skip otherwise. `scripts/install-tools.sh` installs the pinned
-golangci-lint, cosign and Helm the workflows use. To run only the controller suite:
+golangci-lint, cosign and Helm the workflows use. To run only the controller suite,
+replace `X.Y.Z` with `ENVTEST_K8S_VERSION` from [scripts/test-go.sh](scripts/test-go.sh):
 
 ```sh
-KUBEBUILDER_ASSETS="$(GOWORK=off go -C controller tool setup-envtest use -p path)" \
+KUBEBUILDER_ASSETS="$(GOWORK=off go -C controller tool setup-envtest use -p path X.Y.Z)" \
   GOWORK=off go -C controller test ./...
 ```
 
