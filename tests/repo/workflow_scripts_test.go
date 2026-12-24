@@ -235,6 +235,7 @@ func TestE2ERelevanceJudgesAPullRequestByTheSuitesPaths(t *testing.T) {
 		{"agent code", []string{"agent/filter/a.go"}, "true"},
 		{"the workspace file", []string{"go.work"}, "true"},
 		{"the workflow itself", []string{".github/workflows/test.yaml"}, "true"},
+		{"the script that runs a shard", []string{".github/scripts/e2e-shard.sh"}, "true"},
 		{"a Kubernetes example", []string{"examples/kubernetes/pod.yaml"}, "true"},
 		{"docs only", []string{"docs/a.md", "README.md"}, "false"},
 		{"a lookalike directory", []string{"agentx/a.go", "examples/github/a.yaml"}, "false"},

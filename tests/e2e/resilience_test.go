@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,42 +43,35 @@ func TestPhase21Resilience(t *testing.T) {
 	assertProcessSurvived(t, s, mark)
 }
 
-type hostilePayload struct {
-	name    string
-	command string
-}
-
-func hostilePayloads() []hostilePayload {
-	return []hostilePayload{
-		{"truncated TLS record", `printf '\x16\x03\x01\xff\xff\x01' | nc -w2 probe.g0lab.com 443`},
-		{
-			"TLS record with oversized extensions",
-			`printf '\x16\x03\x01\x00\x05\x01\x00\xff\xfa\x00' | nc -w2 probe.g0lab.com 443`,
-		},
-		{"empty HTTP request line", `printf '\r\n\r\n' | nc -w2 probe.g0lab.com 80`},
-		{"unterminated HTTP header block", `printf 'GET / HTTP/1.1\r\nHost: ' | nc -w2 probe.g0lab.com 80`},
-		{"binary garbage as an HTTP request", `printf '\x00\x01\x02\x03\xff\xfe\xfd' | nc -w2 probe.g0lab.com 80`},
-		{
-			"DNS header with a missing question",
-			`printf '\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00' | nc -u -w2 1.1.1.1 53`,
-		},
-		{"two-byte DNS message", `printf '\x00\x00' | nc -u -w2 1.1.1.1 53`},
-		{
-			"DNS query with an overlong label",
-			`printf '\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\xff' | nc -u -w2 1.1.1.1 53`,
-		},
+func hostilePayloads() []string {
+	return []string{
+		// Truncated, then oversized extensions.
+		`printf '\x16\x03\x01\xff\xff\x01' | nc -w2 probe.g0lab.com 443`,
+		`printf '\x16\x03\x01\x00\x05\x01\x00\xff\xfa\x00' | nc -w2 probe.g0lab.com 443`,
+		// An empty request line, an unterminated header block, then binary.
+		`printf '\r\n\r\n' | nc -w2 probe.g0lab.com 80`,
+		`printf 'GET / HTTP/1.1\r\nHost: ' | nc -w2 probe.g0lab.com 80`,
+		`printf '\x00\x01\x02\x03\xff\xfe\xfd' | nc -w2 probe.g0lab.com 80`,
+		// A header with no question, two bytes, then an overlong label.
+		`printf '\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00' | nc -u -w2 1.1.1.1 53`,
+		`printf '\x00\x00' | nc -u -w2 1.1.1.1 53`,
+		`printf '\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\xff' | nc -u -w2 1.1.1.1 53`,
 	}
 }
 
 func sendHostileInput(t *testing.T, s *harness.Stack) {
 	t.Helper()
 
+	// Together, as each waits out its own timeout for an answer that never comes.
+	var together strings.Builder
+	for _, payload := range hostilePayloads() {
+		together.WriteString("(" + payload + ") >/dev/null 2>&1 & ")
+	}
+
 	for round := range 3 {
-		for _, payload := range hostilePayloads() {
-			res := s.ExecTester(t, "sh", "-lc", payload.command+" >/dev/null 2>&1 || true")
-			if res.Err != nil {
-				t.Fatalf("round %d, %s: %v", round, payload.name, res.Err)
-			}
+		res := s.ExecTester(t, "sh", "-lc", together.String()+"wait")
+		if res.Err != nil {
+			t.Fatalf("round %d of hostile input: %v", round, res.Err)
 		}
 	}
 

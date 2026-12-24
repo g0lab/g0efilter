@@ -72,7 +72,10 @@ func StartK3s(t *testing.T) *K3sCluster {
 	ctx, cancel := context.WithTimeout(context.Background(), k3sStartTimeout)
 	defer cancel()
 
-	container, err := k3s.Run(ctx, k3sImage, testcontainers.WithAlwaysPull())
+	// Kubelet refreshes a mounted ConfigMap on its sync, a minute apart by default, which
+	// is most of what the policy reload tests would otherwise wait for.
+	container, err := k3s.Run(ctx, k3sImage, testcontainers.WithAlwaysPull(),
+		testcontainers.WithCmdArgs("--kubelet-arg=sync-frequency=5s"))
 	if err != nil {
 		t.Fatalf("start k3s: %v", err)
 	}
@@ -167,6 +170,7 @@ func transientDockerFailure(out []byte) bool {
 		"connection reset by peer",
 		"temporary failure in name resolution",
 		"no such host",
+		"internal_error; received from peer",
 	} {
 		if strings.Contains(message, marker) {
 			return true

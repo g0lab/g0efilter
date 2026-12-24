@@ -11,6 +11,7 @@ E2E_PATHS=(
   agent/ controller/ deploy/ grants/ scripts/ tests/e2e/
   examples/helm/ examples/kubernetes/
   go.work VERSION .github/workflows/test.yaml .github/scripts/suite-relevant.sh
+  .github/scripts/e2e-shard.sh .github/scripts/e2e-tools.sh
 )
 ACTION_PATHS=(
   agent/ action/ action.yml .github/actions/ .github/test-actions/ .github/scripts/
