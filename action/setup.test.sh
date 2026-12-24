@@ -24,6 +24,9 @@ if ! grep -Fqx "RESOLV_SRC=\"$RESOLV_FILE\"" "$ACTION/setup.sh"; then
 fi
 SETUP="$ACTION/setup.sh"
 
+# direct-dns.sh changes the host's resolver, and has its own tests.
+printf '#!/bin/sh\necho called >> "%s"\n' "$WORK/direct-dns.log" > "$ACTION/direct-dns.sh"
+
 HOST_RESOLVERS=('nameserver 127.0.0.53' 'nameserver 192.0.2.53' 'nameserver 2001:db8::53')
 # resolvers LINE...: the resolver file setup.sh reads, one line each.
 resolvers() { printf '%s\n' "$@" > "$RESOLV_FILE"; }
@@ -169,6 +172,22 @@ run_setup 0 "Lockdown applied" "lockdown-runner true applies lockdown" \
   LOCKDOWN_RUNNER=true RUNNER_ENVIRONMENT=github-hosted
 run_setup 1 "requires a GitHub-hosted runner" "lockdown-runner rejects non-hosted runner" \
   LOCKDOWN_RUNNER=true RUNNER_ENVIRONMENT=self-hosted
+
+# direct_dns_calls ENVIRONMENT: how often setup restores direct DNS there.
+direct_dns_calls() {
+  : > "$WORK/direct-dns.log"
+  env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" RUNNER_ENVIRONMENT="$1" \
+    bash "$SETUP" > /dev/null 2>&1
+  grep -c called "$WORK/direct-dns.log"
+}
+
+if [ "$(direct_dns_calls github-hosted)" = 1 ] && [ "$(direct_dns_calls self-hosted)" = 0 ]; then
+  echo "ok: direct DNS is restored on GitHub-hosted runners only"
+  pass=$((pass + 1))
+else
+  echo "FAIL: direct DNS is restored on GitHub-hosted runners only"
+  fail=$((fail + 1))
+fi
 
 # Lockdown must lock the Docker socket, and hand the policy the filter rereads to root,
 # before disabling sudo: either left after would stay the runner's once sudo is gone.

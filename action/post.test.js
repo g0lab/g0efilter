@@ -12,6 +12,7 @@ const {
   parseLine,
   collectDecisions,
   collectProblems,
+  decisionLog,
   problemLog,
   problemsSection,
   escapeCell,
@@ -461,4 +462,21 @@ test("the summary lists problems only when there are some", () => {
     buildSummary("2026-01-01T00:00:00Z INF startup.ready mode=https", { manifest: MANIFEST, ignore: IGNORE_NOTHING }),
     /logged by g0efilter/,
   );
+});
+
+test("the job log counts the decisions its warnings leave out", () => {
+  const raw = [
+    "2026-01-02T03:04:05Z WRN https.blocked action=BLOCKED component=https host=denied.example.com",
+    "2026-01-02T03:04:05Z INF https.allowed action=ALLOWED component=https host=example.com",
+    "2026-01-02T03:04:06Z INF https.allowed action=ALLOWED component=https host=example.com",
+  ].join("\n");
+
+  assert.equal(
+    decisionLog(raw),
+    "g0efilter decisions: 1 blocked, 0 audited, 2 allowed (listed in the job summary).\n",
+  );
+});
+
+test("the job log says when the filter's logs were lost", () => {
+  assert.match(decisionLog("\n"), /could not be read/);
 });

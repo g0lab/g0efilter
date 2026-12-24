@@ -70,6 +70,11 @@ apply_lockdown() {
   echo "Lockdown applied: later sudo and Docker access disabled; teardown will be skipped"
 }
 
+# Before the resolvers are read below: it restarts systemd-resolved, which writes them.
+if [ "${RUNNER_ENVIRONMENT:-}" = "github-hosted" ]; then
+  "$HERE/direct-dns.sh"
+fi
+
 WORKDIR="${RUNNER_TEMP:-/tmp}/g0efilter"
 mkdir -p "$WORKDIR/policy"
 POLICY_FILE="$WORKDIR/policy/policy.yaml"

@@ -181,6 +181,15 @@ function problemLog(problems, token = randomUUID()) {
   ].join("\n");
 }
 
+// The log leaves decisions to the summary, so it counts them here: "no warnings" alone
+// would read as nothing blocked, and a filter whose logs were lost as a quiet one.
+function decisionLog(raw) {
+  if (!raw.trim()) return "g0efilter's logs could not be read, so its decisions are unknown.\n";
+
+  const { BLOCKED, AUDIT, ALLOWED } = collectDecisions(raw).totals;
+  return `g0efilter decisions: ${BLOCKED} blocked, ${AUDIT} audited, ${ALLOWED} allowed (listed in the job summary).\n`;
+}
+
 function problemsSection(problems) {
   if (problems.length === 0) return "";
 
@@ -419,7 +428,8 @@ function main() {
 
   maybeTeardown(lockdown);
 
-  process.stdout.write(problemLog(collectProblems(raw)));
+  process.stdout.write(decisionLog(raw));
+  if (raw.trim()) process.stdout.write(problemLog(collectProblems(raw)));
 
   if (process.env.GITHUB_STEP_SUMMARY) {
     fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + "\n");
@@ -436,6 +446,7 @@ module.exports = {
   parseLine,
   collectDecisions,
   collectProblems,
+  decisionLog,
   problemLog,
   problemsSection,
   escapeCell,

@@ -54,6 +54,13 @@ resolver outside loopback (systemd-resolved's upstream file first, else
 `/etc/resolv.conf`): the proxy forwards to it, and a loopback stub's own lookups
 would come back through the filter.
 
+Some GitHub-hosted runners are in a
+[trial of GitHub's own egress proxy](https://github.com/actions/runner-images/issues/15583):
+their resolver answers `api.github.com` with `127.0.0.2`, where a proxy dials onward,
+and behind the filter those connections end before TLS starts. On such a runner, setup
+points DNS back at systemd-resolved and stops the trial's two services
+(`action/direct-dns.sh`), says so in its log, and warns if it could not.
+
 > [!NOTE]
 > Only GitHub-hosted Ubuntu runners are supported. Later containers are filtered
 > when they use host networking, Docker's default bridge, or a `br-*`
@@ -72,7 +79,8 @@ The post step then writes an egress report to the job summary:
 - the mode, egress policy, and image that ran, with the digest of the image the
   container started from;
 - every warning or error the filter logged that is not a traffic decision, such as
-  a destination its proxy could not reach (`https.dst_conn_dial_error`), with a
+  a destination its proxy could not reach (`https.dst_conn_dial_error`) or one that
+  closed the connection without answering (`https.dst_conn_no_response`), with a
   count and the latest line;
 - a count of allowed, blocked, and audited decisions, by unique host;
 - every blocked host with its component and destination, with the blocks matching
@@ -85,8 +93,9 @@ The report is written even when nothing was blocked. The counts always cover eve
 decision, including the blocks folded away by `notification-ignore`.
 
 The post step also prints those warnings and errors to the job log, in a collapsed
-`g0efilter logged ...` group, so a failed step's log shows whether the filter was
-involved without opening the summary.
+`g0efilter logged ...` group, and a line counting the blocked, audited and allowed
+decisions, so a failed step's log shows whether the filter was involved without opening
+the summary.
 
 The default image is the release of the Action's own checkout, so a commit pin is
 as exact as a tag, and `@v0` or `@main` follow the newest release. To follow the
