@@ -99,10 +99,14 @@ a pod could bring its own sidecar, which the admission policy cannot tell apart.
 {{- if ne .Values.webhook.failurePolicy "Fail" -}}
 {{- fail "mandatory.enabled needs webhook.failurePolicy Fail: with Ignore, an unreachable webhook would admit a pod's own sidecar" -}}
 {{- end -}}
+{{- /* The admission policy reads the sidecar's release from its tag, so it refuses any other form. */ -}}
+{{- if and .Values.sidecar.image (not (regexMatch "^[^@]+:v[0-9]+[.][0-9]+[.][0-9]+(@sha256:[0-9a-f]{64})?$" .Values.sidecar.image)) -}}
+{{- fail (printf "mandatory.enabled needs sidecar.image tagged with its release (vX.Y.Z, optionally @sha256:...), got %q" .Values.sidecar.image) -}}
+{{- end -}}
 {{- $image := .Values.sidecar.image | default "docker.io/g0lab/g0efilter:" -}}
 {{- $allowed := false -}}
 {{- range .Values.mandatory.allowedImages -}}
-{{- if or (hasPrefix (printf "%s:" .) $image) (hasPrefix (printf "%s@" .) $image) -}}
+{{- if hasPrefix (printf "%s:" .) $image -}}
 {{- $allowed = true -}}
 {{- end -}}
 {{- end -}}

@@ -48,8 +48,14 @@ type Policy struct {
 	Networks []string
 }
 
-// DocumentFor keeps datapath settings and rules in one projected-file snapshot.
+// DocumentFor keeps datapath settings and rules in one projected-file snapshot. It
+// refuses the upstreams the agent would, with the agent's own check.
 func (p Policy) DocumentFor(spec v1alpha1.SidecarSpec) (string, error) {
+	err := policy.ValidateDNSUpstreams(spec.DNS.Upstreams)
+	if err != nil {
+		return "", fmt.Errorf("sidecar: %w", err)
+	}
+
 	runtime := struct {
 		Mode         string   `json:"mode"`
 		Enforcement  string   `json:"enforcement"`

@@ -2,10 +2,10 @@ package webhook
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 
-	"github.com/g0lab/g0efilter/agent/policy"
 	"github.com/g0lab/g0efilter/controller/api/v1alpha1"
 	"github.com/g0lab/g0efilter/controller/internal/render"
 	corev1 "k8s.io/api/core/v1"
@@ -28,9 +28,21 @@ type Validator struct {
 // still commit an unenforceable pair. That pair is never enforced: the reconciler keeps the
 // previous ConfigMap and pod admission re-renders the merged result before injecting.
 func (v *Validator) Handle(ctx context.Context, req admission.Request) admission.Response {
+	var subject metav1.PartialObjectMetadata
+
+	err := json.Unmarshal(req.Object.Raw, &subject)
+	if err != nil {
+		return admission.Errored(http.StatusBadRequest, err)
+	}
+
+	// Its remaining edits remove finalizers; refusing one would leave it terminating forever.
+	if subject.DeletionTimestamp != nil {
+		return admission.Allowed("the policy is being deleted")
+	}
+
 	var clusters v1alpha1.ClusterEgressPolicyList
 
-	err := v.Client.List(ctx, &clusters)
+	err = v.Client.List(ctx, &clusters)
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
@@ -140,20 +152,24 @@ func validateCandidate(
 	namespaceLabels map[string]string,
 	clusters []v1alpha1.ClusterEgressPolicy,
 ) error {
+	_, err := metav1.LabelSelectorAsSelector(&candidate.Spec.PodSelector)
+	if err != nil {
+		return fmt.Errorf("podSelector: %w", err)
+	}
+
 	baseline, err := render.ClusterRules(namespaceLabels, clusters)
 	if err != nil {
 		return fmt.Errorf("merge cluster baselines: %w", err)
 	}
 
-	_, err = render.RulesForMode(candidate.Spec.Sidecar.Mode, candidate.Spec.Egress, baseline)
+	rendered, err := render.RulesForMode(candidate.Spec.Sidecar.Mode, candidate.Spec.Egress, baseline)
 	if err != nil {
 		return fmt.Errorf("render rules: %w", err)
 	}
 
-	// The agent's own check, so admission refuses exactly the upstreams the sidecar would.
-	err = policy.ValidateDNSUpstreams(candidate.Spec.Sidecar.DNS.Upstreams)
+	_, err = rendered.DocumentFor(candidate.Spec.Sidecar)
 	if err != nil {
-		return fmt.Errorf("sidecar: %w", err)
+		return fmt.Errorf("render document: %w", err)
 	}
 
 	return nil

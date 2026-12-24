@@ -78,7 +78,8 @@ webhook:
 
 sidecar:
   # Image the webhook injects. Empty uses the controller binary's own default, which
-  # is pinned to the same release as this chart.
+  # is pinned to the same release as this chart. With mandatory.enabled it must be
+  # tagged vX.Y.Z, optionally pinned as vX.Y.Z@sha256:...
   image: ''
 
 # Mandatory filtering, for Kubernetes 1.30 or later. A ValidatingAdmissionPolicy
@@ -88,7 +89,7 @@ sidecar:
 # failurePolicy Fail.
 mandatory:
   enabled: false
-  # Repositories the sidecar image may come from, matched up to the tag or digest.
+  # Repositories the sidecar image may come from, matched up to the tag.
   # This also bounds the image an EgressPolicy may set in those namespaces.
   allowedImages:
     - docker.io/g0lab/g0efilter
@@ -160,8 +161,10 @@ topologySpreadConstraints:
 
 priorityClassName: ''
 
+# Keeps a replica admitting pods while nodes drain, as the webhook fails closed. Rendered
+# only for more than one replica: a budget for a single one would block every drain.
 podDisruptionBudget:
-  enabled: false
+  enabled: true
   minAvailable: 1
 
 extraArgs: []

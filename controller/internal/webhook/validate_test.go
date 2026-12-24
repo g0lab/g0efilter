@@ -299,3 +299,51 @@ func TestValidatorAdmitsABaselineOverAnAuditPolicyInAMandatoryNamespace(t *testi
 		t.Errorf("a baseline edit was refused over another policy's enforcement: %s", got.Result.Message)
 	}
 }
+
+// The CRD schema takes any operator, and one policy whose selector cannot be read
+// makes admission refuse every pod in its namespace.
+func TestValidatorRejectsAnUnreadablePodSelector(t *testing.T) {
+	t.Parallel()
+
+	v := newValidator(t, testNamespace(nil))
+	policy := policyWithRules(v1alpha1.SidecarSpec{}, domainRule("apis", []string{"api.example.com"}))
+	policy.Spec.PodSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: "app", Operator: "Equals"}}
+
+	got := validate(t, v, "EgressPolicy", policy)
+	if got.Allowed {
+		t.Fatal("a policy whose podSelector cannot be read was admitted")
+	}
+
+	if !strings.Contains(got.Result.Message, "podSelector") {
+		t.Errorf("denial message does not name the field: %s", got.Result.Message)
+	}
+}
+
+// Removing the last finalizer is an update. Refusing it over a spec that has since
+// become unenforceable would leave the policy, and its namespace, terminating forever.
+func TestValidatorLetsAnUnenforceablePolicyFinishDeleting(t *testing.T) {
+	t.Parallel()
+
+	deleted := metav1.Now()
+	port := v1alpha1.EgressPort{Port: 8443, Protocol: "TCP"}
+	mandatory := testNamespace(map[string]string{g0webhook.MandatoryLabel: "true"})
+
+	audit := policyWithRules(v1alpha1.SidecarSpec{Enforcement: "audit"}, domainRule("apis", []string{"api.example.com"}))
+	audit.DeletionTimestamp = &deleted
+
+	if got := validate(t, newValidator(t, mandatory), "EgressPolicy", audit); !got.Allowed {
+		t.Errorf("an EgressPolicy could not finish deleting: %s", got.Result.Message)
+	}
+
+	baseline := &v1alpha1.ClusterEgressPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "base", DeletionTimestamp: &deleted},
+		Spec: v1alpha1.ClusterEgressPolicySpec{
+			Egress: []v1alpha1.EgressRule{domainRule("logs", []string{"logs.example.com"}, port)},
+		},
+	}
+	existing := policyWithRules(v1alpha1.SidecarSpec{Mode: "https"}, domainRule("apis", []string{"api.example.com"}))
+
+	if got := validate(t, newValidator(t, testNamespace(nil), existing), "ClusterEgressPolicy", baseline); !got.Allowed {
+		t.Errorf("a ClusterEgressPolicy could not finish deleting: %s", got.Result.Message)
+	}
+}

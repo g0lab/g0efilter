@@ -268,6 +268,7 @@ Key chart values:
 | `mandatory.enabled` | `false` | Install the [mandatory filtering](#mandatory-filtering) admission policy. Needs Kubernetes 1.30 or later. |
 | `mandatory.allowedImages` | the released repositories | Repositories the sidecar image may come from in mandatory namespaces. |
 | `replicaCount` | `2` | Leader election keeps one replica reconciling; both serve admission. |
+| `podDisruptionBudget.enabled` | `true` | Keeps one replica serving admission while nodes drain. Rendered only when `replicaCount` is above 1. |
 | `metrics.service.enabled` | `false` | Also `metrics.serviceMonitor.enabled` for Prometheus Operator. |
 
 The release namespace is always excluded from injection. A failing webhook cannot
@@ -436,8 +437,8 @@ spec:
 ```
 
 `extraEnv` cannot override derived settings or replace the rendered policy with
-`ALLOWLIST_*`, `DENYLIST_*`, `DEFAULT_ACTION`, `LEARNING_MODE`, `POLICY_PATH`, or
-`POLICY_CONFIGMAP`. Nor can it set `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`ALLOWLIST_*`, `DENYLIST_*`, `DEFAULT_ACTION`, `LEARNING_MODE`, `ENFORCE_FLOOR`,
+`POLICY_PATH`, or `POLICY_CONFIGMAP`. Nor can it set `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` or
 `OTEL_EXPORTER_OTLP_LOGS_HEADERS`; use `otlp` instead. The CRD rejects these
 names. Other `OTEL_*` variables, such as `OTEL_SERVICE_NAME`,
@@ -535,7 +536,8 @@ equivalent cluster-specific policy when using that installation path.
   container and init container it filters, unless the container already drops
   `ALL`. A `CAP_`-prefixed drop does not count: Kubernetes takes names without
   the prefix. It refuses a pod whose containers are privileged or add `NET_RAW`,
-  `NET_ADMIN` or `ALL`: no drop contains those, so the filter could be bypassed.
+  `NET_ADMIN`, `SYS_ADMIN`, `BPF`, `SYS_MODULE`, `SYS_RAWIO` or `ALL`: no drop
+  contains those, so the filter could be bypassed.
 - In a pod that shares one process namespace (`shareProcessNamespace: true`) or
   the host's (`hostPID: true`), it also refuses a container that adds
   `SYS_PTRACE`: it could trace the agent and act with its `NET_ADMIN`.

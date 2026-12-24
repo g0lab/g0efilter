@@ -74,8 +74,9 @@ func TestPhase19KubernetesWorkload(t *testing.T) {
 	t.Run("SidecarSetsItsSoftMemoryLimit", func(t *testing.T) {
 		injectedSidecarSetsItsSoftMemoryLimit(t, cluster, injected)
 	})
-	t.Run("WebhookRefusesAContainerThatAddsNetRaw", func(t *testing.T) {
-		webhookRefusesAContainerThatAddsNetRaw(t, cluster)
+	t.Run("WebhookRefusesAContainerThatAddsABypassCapability", func(t *testing.T) {
+		webhookRefusesAContainerThatAdds(t, cluster, "NET_RAW")
+		webhookRefusesAContainerThatAdds(t, cluster, "SYS_ADMIN")
 	})
 	t.Run("WebhookHardensDebugContainers", func(t *testing.T) { webhookHardensDebugContainers(t, cluster, injected) })
 	t.Run("WebhookHardensAPrefixedDrop", func(t *testing.T) { webhookHardensAPrefixedDrop(t, cluster) })

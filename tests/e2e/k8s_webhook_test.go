@@ -276,7 +276,7 @@ func injectedSidecarSetsItsSoftMemoryLimit(t *testing.T, cluster *harness.K3sClu
 	cluster.WaitForPodLog(t, webhookNamespace, pod, "g0efilter", "soft_bytes="+strconv.FormatInt(shipped/4*3, 10))
 }
 
-func webhookRefusesAContainerThatAddsNetRaw(t *testing.T, cluster *harness.K3sCluster) {
+func webhookRefusesAContainerThatAdds(t *testing.T, cluster *harness.K3sCluster, capability string) {
 	t.Helper()
 
 	out, err := cluster.TryApplyManifest(t, fmt.Sprintf(`
@@ -294,10 +294,10 @@ spec:
       command: ['sleep', '120']
       securityContext:
         capabilities:
-          add: ['NET_RAW']
-`, webhookNamespace))
+          add: ['%s']
+`, webhookNamespace, capability))
 	if err == nil {
-		t.Fatalf("a pod adding NET_RAW was admitted: %s", out)
+		t.Fatalf("a pod adding %s was admitted: %s", capability, out)
 	}
 
 	if !strings.Contains(out, "cannot filter this pod") {

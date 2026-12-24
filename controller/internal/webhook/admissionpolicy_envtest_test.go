@@ -43,6 +43,8 @@ func startPolicyEnvtest(t *testing.T) client.Client {
 	}
 
 	environment := &envtest.Environment{}
+	// Named so the API server starts on a machine with no default route.
+	environment.ControlPlane.GetAPIServer().Configure().Set("advertise-address", "192.0.2.1")
 
 	cfg, err := environment.Start()
 	if err != nil {

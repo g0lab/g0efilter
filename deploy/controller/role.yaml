@@ -12,7 +12,6 @@ rules:
   - create
   - get
   - list
-  - patch
   - update
   - watch
 - apiGroups:
@@ -47,5 +46,4 @@ rules:
   - egresspolicies/status
   verbs:
   - get
-  - patch
   - update

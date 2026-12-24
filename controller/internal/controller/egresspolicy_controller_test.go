@@ -111,7 +111,6 @@ func getConfigMap(t *testing.T, c client.Client, name string) *corev1.ConfigMap 
 	return &configMap
 }
 
-//nolint:unparam // a general accessor; every current caller happens to want the same policy
 func getPolicy(t *testing.T, c client.Client, name string) *v1alpha1.EgressPolicy {
 	t.Helper()
 

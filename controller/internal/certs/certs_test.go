@@ -8,15 +8,20 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/g0lab/g0efilter/controller/internal/certs"
 	admissionregv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func options(t *testing.T) certs.Options {
@@ -33,7 +38,7 @@ func options(t *testing.T) certs.Options {
 }
 
 //nolint:ireturn // the fake builder returns the client interface
-func newClient(t *testing.T, objects ...client.Object) client.Client {
+func newClient(t *testing.T, objects ...client.Object) client.WithWatch {
 	t.Helper()
 
 	scheme := runtime.NewScheme()
@@ -294,4 +299,106 @@ func TestEnsureToleratesAMissingValidatingConfiguration(t *testing.T) {
 	}
 
 	readCert(t, opts.Dir)
+}
+
+func publishedBundle(t *testing.T, c client.Client, name string) []byte {
+	t.Helper()
+
+	var configuration admissionregv1.MutatingWebhookConfiguration
+
+	err := c.Get(context.Background(), client.ObjectKey{Name: name}, &configuration)
+	if err != nil {
+		t.Fatalf("get the webhook configuration: %v", err)
+	}
+
+	return configuration.Webhooks[0].ClientConfig.CABundle
+}
+
+// A configuration created after the controller, or replaced by a deploy tool, has no
+// caBundle, and under failurePolicy Fail no pod is admitted until it gets one.
+func TestARecreatedWebhookConfigurationIsTrustedAgainWithinMinutes(t *testing.T) {
+	t.Parallel()
+
+	opts := options(t)
+	c := newClient(t)
+
+	err := certs.Ensure(context.Background(), c, opts)
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		go func() { _ = certs.Renewer{Client: c, Opts: opts}.Start(ctx) }()
+
+		err := c.Create(ctx, webhookConfiguration(opts.WebhookName))
+		if err != nil {
+			t.Fatalf("create the webhook configuration: %v", err)
+		}
+
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+
+		if len(publishedBundle(t, c, opts.WebhookName)) == 0 {
+			t.Error("the caBundle was not published again")
+		}
+	})
+}
+
+// The serving certificate is reloaded whenever its file changes.
+func TestAnUnchangedCertificateIsNotRewritten(t *testing.T) {
+	t.Parallel()
+
+	opts := options(t)
+	c := newClient(t, webhookConfiguration(opts.WebhookName))
+
+	var before os.FileInfo
+
+	for range 2 {
+		err := certs.Ensure(context.Background(), c, opts)
+		if err != nil {
+			t.Fatalf("ensure: %v", err)
+		}
+
+		written, err := os.Stat(filepath.Join(opts.Dir, "tls.crt"))
+		if err != nil {
+			t.Fatalf("stat the certificate: %v", err)
+		}
+
+		if before != nil && !os.SameFile(before, written) {
+			t.Error("the certificate file was replaced by an identical one")
+		}
+
+		before = written
+	}
+}
+
+// Every replica publishes at startup, so on a new install one of them loses the race.
+func TestEnsureRetriesWhenAnotherReplicaPublishesFirst(t *testing.T) {
+	t.Parallel()
+
+	opts := options(t)
+	conflicts := 1
+	c := interceptor.NewClient(newClient(t, webhookConfiguration(opts.WebhookName)), interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, object client.Object, o ...client.UpdateOption) error {
+			if conflicts > 0 {
+				conflicts--
+
+				return apierrors.NewConflict(schema.GroupResource{Resource: "webhooks"}, object.GetName(), nil)
+			}
+
+			return c.Update(ctx, object, o...)
+		},
+	})
+
+	err := certs.Ensure(context.Background(), c, opts)
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+
+	if len(publishedBundle(t, c, opts.WebhookName)) == 0 {
+		t.Error("the caBundle was not published")
+	}
 }
