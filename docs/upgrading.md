@@ -1,5 +1,41 @@
 # Upgrading
 
+## From 0.11.5: settings now refused or honoured
+
+- **EgressPolicy.** A `podSelector` with an operator Kubernetes does not know is
+  refused; one such policy used to stop every pod in its namespace being admitted. A
+  `dns.upstreams` entry the sidecar would refuse now leaves the policy not Ready even
+  with the validating webhook off.
+- **Controller chart.** With `mandatory.enabled`, `sidecar.image` must be tagged
+  `vX.Y.Z`, optionally with `@sha256:...`: the admission policy already refused the
+  pods any other form produced.
+- **Workload capabilities.** The webhook refuses a pod, or a debug container, that adds
+  `SYS_ADMIN`, `BPF`, `SYS_MODULE` or `SYS_RAWIO`, as it does `NET_ADMIN`: each could
+  be used to get round the filter. Remove the capability, or run that pod unfiltered.
+- **Controller deployment.** Both installs now add a PodDisruptionBudget, the chart
+  only with more than one replica, and the controller's RBAC loses verbs it never used.
+- **HTTP keep-alive.** Each plain HTTP request on an open connection now meets the
+  policy in force, not the one the connection opened under. A change that restarts the
+  filter services, such as a denylist edit, closes idle HTTP connections at their next
+  request; clients reconnect.
+- **Policy typos.** A key g0efilter does not know is still ignored, and now logged as
+  `policy.unknown_keys`.
+- **International wildcards.** A wildcard entry written with non-ASCII letters now
+  matches the subdomains it names. It matched nothing before, so an allowlist blocked
+  them and a denylist let them through.
+- **Audit and learning modes.** Cleartext HTTP/2 on port 80, such as gRPC, passes
+  whole instead of being cut off after it was logged as passed.
+- **Kubernetes Events.** `KUBE_EVENTS_MAX=0` records none, as documented; it used to
+  mean the default of 10.
+- **Silent upstreams.** An allowed connection whose destination closes without sending
+  a byte is logged as `https.dst_conn_no_response` or `http.dst_conn_no_response`.
+- **Grants.** The relay refuses to start on a `RELAY_MAX_MINUTES` that is not a whole
+  number, and the MCP server and `request` on a `RELAY_WAIT` with no unit (`120`, not
+  `120s`); each used to mean the default. The approval service refuses a `maxPending`
+  or `maxPerHour` below 1.
+- **GitHub Action.** On a GitHub-hosted runner in GitHub's egress proxy trial, setup
+  restores direct DNS; see [GitHub Actions](github-actions.md).
+
 ## From 0.11: tighter defaults
 
 - **Loopback.** Traffic to the workload's own addresses is allowed by where it
