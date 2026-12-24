@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func render(t *testing.T, m *Metrics) string {
@@ -252,6 +253,59 @@ func TestHandlerServesTheRegistry(t *testing.T) {
 	if got := resp.Header.Get("Content-Type"); !strings.HasPrefix(got, "text/plain") {
 		t.Errorf("Content-Type = %q, want text/plain", got)
 	}
+}
+
+// stalledScraper is a client that never reads its response.
+type stalledScraper struct {
+	*httptest.ResponseRecorder
+
+	writing, release chan struct{}
+}
+
+func (s stalledScraper) Write(p []byte) (int, error) {
+	select {
+	case s.writing <- struct{}{}:
+	default:
+	}
+
+	<-s.release
+
+	return len(p), nil
+}
+
+// Every decision log counts itself, so a scrape that stalls must not stall filtering.
+func TestAScraperThatStopsReadingDoesNotBlockRecording(t *testing.T) {
+	t.Parallel()
+
+	m := New()
+	scraper := stalledScraper{httptest.NewRecorder(), make(chan struct{}, 1), make(chan struct{})}
+	served := make(chan struct{})
+
+	go func() {
+		defer close(served)
+
+		m.Handler().ServeHTTP(scraper, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil))
+	}()
+
+	<-scraper.writing
+
+	recorded := make(chan struct{})
+
+	go func() {
+		defer close(recorded)
+
+		m.RecordConnection("https", "ALLOWED")
+	}()
+
+	select {
+	case <-recorded:
+	case <-time.After(5 * time.Second):
+		t.Error("recording waited for the scraper")
+	}
+
+	close(scraper.release)
+	<-served
+	<-recorded
 }
 
 // The recording path runs from every filter goroutine.

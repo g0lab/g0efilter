@@ -578,6 +578,12 @@ func runForwardHTTP(t *testing.T, allow []string, requests string) []string {
 func runForwardHTTPWithOptions(t *testing.T, allow []string, requests string, opts Options) []string {
 	t.Helper()
 
+	return runForwardHTTPFrom(t, allow, strings.NewReader(requests), opts)
+}
+
+func runForwardHTTPFrom(t *testing.T, allow []string, requests io.Reader, opts Options) []string {
+	t.Helper()
+
 	backendConn, originConn := tcpPair(t)
 	proxyConn, clientConn := tcpPair(t)
 
@@ -612,7 +618,7 @@ func runForwardHTTPWithOptions(t *testing.T, allow []string, requests string, op
 	}()
 
 	opts.Logger = slog.New(slog.DiscardHandler)
-	br := bufio.NewReader(strings.NewReader(requests))
+	br := bufio.NewReader(requests)
 
 	fdone := make(chan struct{})
 

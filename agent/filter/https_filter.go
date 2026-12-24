@@ -210,11 +210,11 @@ func handleAllowedHTTPS(
 	}
 
 	// Connect and splice
-	return connectAndSpliceHTTPS(conn, buf, target, opts)
+	return connectAndSpliceHTTPS(conn, buf, target, sni, opts)
 }
 
 // connectAndSpliceHTTPS connects to destination server and splices data.
-func connectAndSpliceHTTPS(conn net.Conn, buf *bytes.Buffer, target string, opts Options) error {
+func connectAndSpliceHTTPS(conn net.Conn, buf *bytes.Buffer, target, sni string, opts Options) error {
 	dstConn, err := newDialerFromOptions(opts).Dial("tcp", target)
 	if err != nil {
 		logdstConnDialError(opts, componentHTTPS, conn, target, err)
@@ -233,9 +233,13 @@ func connectAndSpliceHTTPS(conn net.Conn, buf *bytes.Buffer, target string, opts
 	}
 
 	setConnTimeouts(conn, dstConn, opts)
-	bidirectionalCopy(conn, dstConn, buf, opts)
 
-	return nil
+	err = bidirectionalCopy(conn, dstConn, buf, opts)
+	if err != nil {
+		logdstConnNoResponse(opts, componentHTTPS, conn, target, sni, err)
+	}
+
+	return err
 }
 
 // peekClientHello extracts the SNI from a TLS ClientHello while preserving the

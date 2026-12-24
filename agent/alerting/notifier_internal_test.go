@@ -140,3 +140,42 @@ func waitFor(t *testing.T, done func() bool) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// A scan blocks thousands of distinct targets, each a table entry, so the table is
+// bounded and swept once a period; a target within its backoff stays quiet.
+func TestTheBackoffTableIsBoundedAndSweptOncePerPeriod(t *testing.T) {
+	t.Parallel()
+
+	n := &Notifier{recentAlerts: map[string]time.Time{}, backoffPeriod: time.Minute}
+	block := func(i int) BlockedConnectionInfo {
+		return BlockedConnectionInfo{SourceIP: "192.0.2.1", Destination: strconv.Itoa(i) + ".example.com", Component: "dns"}
+	}
+
+	if !n.shouldSendAlert(block(0)) || n.shouldSendAlert(block(0)) {
+		t.Fatal("a repeat within the backoff was not held back")
+	}
+
+	n.recentAlerts["lapsed"] = time.Now().Add(-2 * n.backoffPeriod)
+
+	for i := 1; i < maxRecentAlerts+100; i++ {
+		if !n.shouldSendAlert(block(i)) {
+			t.Fatalf("new target %d was held back", i)
+		}
+
+		if i == 1 && len(n.recentAlerts) != 3 {
+			t.Fatal("the table was swept again within one period")
+		}
+	}
+
+	if len(n.recentAlerts) != maxRecentAlerts {
+		t.Errorf("the table holds %d entries, want at most %d", len(n.recentAlerts), maxRecentAlerts)
+	}
+
+	n.recentAlerts["lapsed"] = time.Now().Add(-2 * n.backoffPeriod)
+	n.lastPrune = time.Now().Add(-2 * n.backoffPeriod)
+	n.shouldSendAlert(block(maxRecentAlerts + 100))
+
+	if _, kept := n.recentAlerts["lapsed"]; kept {
+		t.Error("an alert past its backoff was kept")
+	}
+}

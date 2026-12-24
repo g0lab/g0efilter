@@ -87,3 +87,27 @@ func TestMidNameWildcardInDenylist(t *testing.T) {
 		t.Error("explicit allow must override wildcard deny")
 	}
 }
+
+// Under default_action: allow, a denied wildcard that matches nothing fails open.
+func TestAnInternationalizedWildcardMatchesItsSubdomains(t *testing.T) {
+	t.Parallel()
+
+	patterns := NormalizePatterns([]string{"*.B\u00fccher.example"})
+
+	for host, want := range map[string]bool{
+		"www.xn--bcher-kva.example":     true,
+		"www.b\u00fccher.example":       true,
+		"xn--bcher-kva.example":         false,
+		"www.bucher.example":            false,
+		"www.xn--bcher-kva.example.net": false,
+	} {
+		if got := allowedHost(host, patterns); got != want {
+			t.Errorf("allowedHost(%q) = %v, want %v", host, got, want)
+		}
+
+		denied := Options{DefaultAllow: true, Denylist: patterns}
+		if got := hostPermitted(host, nil, denied); got == want {
+			t.Errorf("a denied wildcard permits %q = %v, want %v", host, got, !want)
+		}
+	}
+}

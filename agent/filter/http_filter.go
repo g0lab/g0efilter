@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/g0lab/g0efilter/agent/recovery"
 	"github.com/g0lab/g0efilter/agent/safeio"
 )
 
@@ -25,8 +26,14 @@ func Serve80(ctx context.Context, rules *Rules, opts Options) error {
 
 	opts.Denylist = NormalizePatterns(opts.Denylist)
 	opts.denyMatcher = newMatcher(opts.Denylist)
+	opts.current = currentRules(ctx, rules)
 
 	return serveTCP(ctx, opts.ListenAddr, opts.Logger, handleHTTP, rules, opts, "http")
+}
+
+// currentRules reads rules as they stand until ctx, the proxy's own, ends.
+func currentRules(ctx context.Context, rules *Rules) func() (*hostMatcher, bool) {
+	return func() (*hostMatcher, bool) { return rules.load().allow, ctx.Err() == nil }
 }
 
 // handleHTTP processes an individual HTTP connection for Host header filtering.
@@ -81,6 +88,12 @@ type firstRequest struct {
 	head []byte        // every byte consumed, for verbatim forwarding or a raw replay
 	host string        // the sanitized authority, empty when there is none
 	err  error
+}
+
+// passedOnRaw reports a head whose stream cannot be framed: one net/http refused, or an
+// HTTP/2 preface. Only audit and learning modes, which never block, pass either on.
+func passedOnRaw(req *http.Request, opts Options) bool {
+	return req == nil || (opts.AuditMode || opts.LearningMode) && req.Method == "PRI" && req.ProtoMajor == 2
 }
 
 type httpVerdict int
@@ -337,9 +350,8 @@ func connectAndSpliceHTTP(
 
 	setConnTimeouts(conn, backend, opts)
 
-	// Only audit and learning modes pass on a head net/http refused. Nothing can
-	// frame what follows it, so the consumed bytes are replayed and the rest spliced.
-	if first.req == nil {
+	// Nothing can frame what follows, so the consumed bytes are replayed and the rest spliced.
+	if passedOnRaw(first.req, opts) {
 		if len(first.head) > 0 {
 			_, writeErr := backend.Write(first.head)
 			if writeErr != nil && opts.Logger != nil {
@@ -347,9 +359,12 @@ func connectAndSpliceHTTP(
 			}
 		}
 
-		bidirectionalCopyWithBufferedReader(conn, backend, br, opts)
+		err = bidirectionalCopyWithBufferedReader(conn, backend, br, opts)
+		if err != nil {
+			logdstConnNoResponse(opts, componentHTTP, conn, target, first.host, err)
+		}
 
-		return nil
+		return err
 	}
 
 	forwardHTTPRequests(conn, backend, first, br, allowlist, target, opts)
@@ -371,9 +386,13 @@ func forwardHTTPRequests(
 
 	go func() {
 		defer close(done)
+		defer closeWrite(conn)
+		defer recovery.Guard(opts.Logger, componentHTTP)
 
-		relayResponses(conn, backend, upgraded, pending)
-		closeWrite(conn)
+		err := relayResponses(conn, backend, upgraded, pending)
+		if err != nil {
+			logdstConnNoResponse(opts, componentHTTP, conn, target, first.host, err)
+		}
 	}()
 
 	defer func() {
@@ -404,18 +423,22 @@ func filterRequestStream(
 
 			req, head, err = readRawHTTPRequestHead(br)
 			if err != nil {
+				pending.excuse()
+
 				return false
 			}
 
 			host := validateAndSanitizeHost(requestAuthority(req), sourceIP, sourcePort, opts)
 			if !authoriseForwardedRequest(conn, host, allowlist, destIP, destPort, opts) {
+				pending.excuse()
+
 				return true
 			}
 		}
 
 		pending.push(req.Method)
 
-		if !forwardRequest(backend, br, req, head) {
+		if !forwardRequest(backend, br, req, head, pending) {
 			return false
 		}
 
@@ -431,13 +454,21 @@ func filterRequestStream(
 	}
 }
 
-func forwardRequest(backend net.Conn, br *bufio.Reader, req *http.Request, head []byte) bool {
+func forwardRequest(
+	backend net.Conn, br *bufio.Reader, req *http.Request, head []byte, pending *pendingResponses,
+) bool {
 	_, err := backend.Write(head)
 	if err != nil {
 		return false
 	}
 
-	return copyRawHTTPRequestBody(backend, br, req) == nil
+	err = copyRawHTTPRequestBody(backend, br, req)
+	if err != nil {
+		// Either side may have cut the body short; the upstream is not blamed on a guess.
+		pending.excuse()
+	}
+
+	return err == nil
 }
 
 func closeWrite(c net.Conn) {
@@ -651,6 +682,21 @@ func copyRawLine(dst io.Writer, src *bufio.Reader, limit int) (string, error) {
 func authoriseForwardedRequest(
 	conn net.Conn, host string, allowlist *hostMatcher, destIP string, destPort int, opts Options,
 ) bool {
+	// SECURITY: a rule or grant withdrawn since the connection opened admits no
+	// further request on it, or keep-alive would outlast a revocation.
+	if opts.current != nil {
+		var serving bool
+
+		allowlist, serving = opts.current()
+		if !serving {
+			if opts.Logger != nil {
+				opts.Logger.Debug("http.policy_replaced", "host", host, "src", conn.RemoteAddr().String())
+			}
+
+			return false
+		}
+	}
+
 	permitted := hostPermittedBy(host, allowlist, opts)
 	reason := httpViolationReason(host, nil, opts)
 

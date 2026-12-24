@@ -85,14 +85,17 @@ volumes:
 ```
 
 A change confined to allowlist domains and [grants](#grants) applies in place:
-the proxies use the new list from the next lookup or connection without
-restarting, and a connection already admitted keeps the rules it started under.
+the proxies use the new list from the next lookup, connection or plain HTTP request
+without restarting. An HTTPS connection already open keeps going, as does an HTTP
+request already forwarded.
 Any other change, such as an IP, the denylist, `default_action` or the `runtime`
 block, rebuilds the ruleset and restarts the filter services, so a connection
-landing in that brief window is refused rather than allowed through. In
-`dns-strict`, removing or narrowing a domain also rebuilds, which clears the
+landing in that brief window is refused rather than allowed through, and an open HTTP
+connection takes no more requests. In `dns-strict`, removing or narrowing a domain also rebuilds, which clears the
 addresses it had resolved. The new policy is validated first: if it is rejected,
-the previous one keeps enforcing.
+the previous one keeps enforcing. A key g0efilter does not know, such as a misspelt
+`denylist`, is ignored and logged as `policy.unknown_keys`, so check for it after
+an edit.
 
 The file is hashed every five seconds; unchanged content does not reload. Send
 `SIGHUP` to apply a changed file immediately:
@@ -127,7 +130,7 @@ grants:
 - `expires` is an RFC 3339 time with a zone offset. A lapsed grant is ignored
   rather than rejected, so it can stay in the file until it is tidied up.
 - Grants apply and lapse in place, without reloading the file. A lapse stops new
-  lookups and connections; a connection already open stays open, as on any
+  lookups, connections and requests; a connection already open stays open, as on any
   reload. In `dns-strict`, addresses resolved under a grant expire with it.
 - Each grant that takes effect, lapses or is removed is a `POLICY`
   [decision record](#decision-records): `policy.grant_added`,

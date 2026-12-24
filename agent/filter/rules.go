@@ -13,6 +13,7 @@ type Rules struct {
 	current atomic.Pointer[ruleSet]
 }
 
+// ruleSet holds normalized patterns: dns-strict matches every rule on each query.
 type ruleSet struct {
 	allow     *hostMatcher
 	permanent []policy.DomainRule
@@ -34,13 +35,22 @@ func NewRules(allow []policy.DomainRule, grants []policy.Grant) *Rules {
 	return r
 }
 
-// Set replaces the rules. A query or connection already admitted keeps the set it
-// was admitted under, so one decision never mixes two policies.
+// Set replaces the rules. Each decision, on a query, connection or HTTP request, uses
+// one set throughout, so it never mixes two policies.
 func (r *Rules) Set(allow []policy.DomainRule, grants []policy.Grant) {
 	sorted := slices.Clone(grants)
+	for i := range sorted {
+		sorted[i].Rule.Pattern = normalizeDomain(sorted[i].Rule.Pattern)
+	}
+
+	permanent := slices.Clone(allow)
+	for i := range permanent {
+		permanent[i].Pattern = normalizeDomain(permanent[i].Pattern)
+	}
+
 	slices.SortStableFunc(sorted, func(a, b policy.Grant) int { return a.Lapses().Compare(b.Lapses()) })
 
-	r.current.Store(newRuleSet(slices.Clone(allow), sorted))
+	r.current.Store(newRuleSet(permanent, sorted))
 }
 
 // SECURITY: a grant stops admitting when it lapses here, at its expiry or its
@@ -95,7 +105,7 @@ func (s *ruleSet) openings(host string) []opening {
 	var out []opening
 
 	for _, g := range s.grants {
-		if !matchPattern(normalized, normalizeDomain(g.Rule.Pattern)) {
+		if !matchPattern(normalized, g.Rule.Pattern) {
 			continue
 		}
 

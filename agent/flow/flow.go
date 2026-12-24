@@ -13,14 +13,11 @@ import (
 var recentSynthetic = struct {
 	m      map[string]time.Time
 	mutex  sync.Mutex
-	writes int
+	pruned time.Time
 }{m: make(map[string]time.Time)}
 
 // suppressWindow is how long to suppress kernel nflog events after seeing a synthetic redirect.
 const suppressWindow = 5 * time.Second
-
-// pruneInterval controls how many writes between prune sweeps.
-const pruneInterval = 64
 
 // ID generates a deterministic hash identifier for a network flow using source, destination, and protocol.
 func ID(sourceIP string, sourcePort int, destinationIP string, destinationPort int, proto string) string {
@@ -47,15 +44,16 @@ func MarkSynthetic(flowID string) {
 	recentSynthetic.mutex.Lock()
 	defer recentSynthetic.mutex.Unlock()
 
-	recentSynthetic.m[flowID] = time.Now()
-	recentSynthetic.writes++
+	now := time.Now()
+	recentSynthetic.m[flowID] = now
 
-	if recentSynthetic.writes >= pruneInterval {
-		recentSynthetic.writes = 0
+	// One sweep per window meets each entry at most twice, so a mark costs the same
+	// however many connections a second there are.
+	if now.Sub(recentSynthetic.pruned) >= suppressWindow {
+		recentSynthetic.pruned = now
 
-		cutoff := time.Now().Add(-suppressWindow * 4)
 		for k, v := range recentSynthetic.m {
-			if v.Before(cutoff) {
+			if now.Sub(v) > suppressWindow {
 				delete(recentSynthetic.m, k)
 			}
 		}

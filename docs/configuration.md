@@ -44,7 +44,7 @@
 | `NOTIFICATION_IGNORE_DOMAINS` | Blocks that should not alert (see below) | unset |
 | `METRICS_ADDR` | Serve Prometheus metrics on this address, e.g. `:9095` (unset = disabled) | unset |
 | `KUBE_EVENTS` | Record the first denials as Kubernetes Events on the pod (needs a mounted ServiceAccount token and `create` on `events`) | `false` |
-| `KUBE_EVENTS_MAX` | Maximum distinct denials recorded as Events per pod | `10` |
+| `KUBE_EVENTS_MAX` | Maximum distinct denials recorded as Events per pod; `0` records none | `10` |
 | `NFLOG_BUFSIZE` | Netfilter log buffer size | `96` |
 | `NFLOG_QTHRESH` | Netfilter log queue threshold | `50` |
 | `MAX_CONNECTIONS` | Max concurrent connections per listener; excess is held via backpressure (`0` = unlimited) | `4096` |

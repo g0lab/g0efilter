@@ -323,7 +323,7 @@ func FuzzTheRelayDeliversEveryByteTheBackendSends(f *testing.F) {
 		client := &recordingConn{}
 		upgraded := make(chan bool, 1)
 
-		relayResponses(client, &streamClient{r: bytes.NewReader(stream)}, upgraded, pending)
+		_ = relayResponses(client, &streamClient{r: bytes.NewReader(stream)}, upgraded, pending)
 
 		if got := client.buf.Bytes(); !bytes.Equal(got, stream) {
 			t.Fatalf("the client received %q, the backend sent %q", got, stream)

@@ -449,7 +449,7 @@ func TestBidirectionalCopyContainsPanicInItsGoroutine(t *testing.T) {
 	go func() {
 		defer close(done)
 
-		bidirectionalCopy(server, panicOnReadConn{Conn: client}, bytes.NewBuffer(nil), Options{Logger: lg})
+		_ = bidirectionalCopy(server, panicOnReadConn{Conn: client}, bytes.NewBuffer(nil), Options{Logger: lg})
 	}()
 
 	select {

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/g0lab/g0efilter/agent/policy"
 )
 
 func makeAllowlist(n int) []string {
@@ -90,6 +92,25 @@ func BenchmarkAllowedHostRegex(b *testing.B) {
 	benchMatcher(b, makeRegexAllowlist, func(size int) string {
 		return fmt.Sprintf("host-%04d-42.example.com", size-1)
 	})
+}
+
+func BenchmarkOpenings(b *testing.B) {
+	for _, size := range []int{10, 1000} {
+		allow := make([]policy.DomainRule, 0, size)
+		for i := range size {
+			allow = append(allow, policy.DomainRule{Pattern: fmt.Sprintf("host-%04d.example.com", i), Proto: "tcp", Port: 443})
+		}
+
+		rules := NewRules(allow, nil).load()
+
+		b.Run(fmt.Sprintf("size=%d", size), func(b *testing.B) {
+			b.ReportAllocs()
+
+			for range b.N {
+				_ = rules.openings("host-0001.example.com")
+			}
+		})
+	}
 }
 
 func BenchmarkMatchPattern(b *testing.B) {
