@@ -5,7 +5,7 @@
 #   image-scan.sh release DIR           verify each image's OpenVEX document into DIR
 #   image-scan.sh scan SCANNER DIR OUT  scan each image in DIR on each platform with grype or trivy
 #   image-scan.sh publish DIR           commit the badges and report to the image-scans branch
-#   image-scan.sh unverified [TAG]      commit unverified badges: the release did not verify
+#   image-scan.sh unverified TAG        commit unverified badges: the release did not verify
 #   image-scan.sh report DIR            write the report to the run's summary page
 #   image-scan.sh alert DIR             fail, listing each critical vulnerability
 #
@@ -42,7 +42,7 @@ workdir() {
 }
 
 usage() {
-  fail "usage: image-scan.sh release DIR | scan SCANNER DIR OUT | publish DIR | unverified [TAG] | report DIR | alert DIR"
+  fail "usage: image-scan.sh release DIR | scan SCANNER DIR OUT | publish DIR | unverified TAG | report DIR | alert DIR"
 }
 
 platforms_json() {
@@ -277,12 +277,13 @@ cmd_publish() {
   pages_commit "Scan $tag images"
 }
 
-# TAG is the release that did not verify; without one (its lookup failed) it is marked.
+# TAG is the release that did not verify. A failed lookup names none and marks nothing:
+# it says nothing of the release, and the badges carry the day they were scanned.
 cmd_unverified() {
-  [ "$#" -le 1 ] || usage
+  [ "$#" -eq 1 ] && [ -n "$1" ] || usage
   local repo image platforms
   repo="$(repository)"
-  if [ -n "${1:-}" ] && superseded "$1"; then
+  if superseded "$1"; then
     return 0
   fi
   platforms="$(platforms_json)"

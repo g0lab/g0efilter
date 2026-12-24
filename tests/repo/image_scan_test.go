@@ -987,19 +987,51 @@ func TestImageScanPublishesIncompleteBadgesWhileAScanIsMissing(t *testing.T) {
 	}
 }
 
-// With no tag, its lookup failed and nothing says a newer release replaced it.
 func TestImageScanMarksTheBadgesUnverifiedWhenTheReleaseDidNotVerify(t *testing.T) {
 	t.Parallel()
 
-	for name, args := range map[string][]string{
-		"the latest release":       {"unverified", "v1.2.3"},
-		"a release it never named": {"unverified"},
-	} {
+	unverifiedBadges(t, []string{"unverified", "v1.2.3"})
+}
+
+// A failed lookup names no release and says nothing of any, so the badges must keep the
+// last result, which carries its own date.
+func TestImageScanMarksNothingUnverifiedWithoutARelease(t *testing.T) {
+	t.Parallel()
+
+	for name, args := range map[string][]string{"no tag": {"unverified"}, "an empty tag": {"unverified", ""}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			unverifiedBadges(t, args)
+			capture := filepath.Join(t.TempDir(), "pages")
+			stubs := map[string]string{"git": pagesGit(capture), "gh": latestRelease("v1.2.3")}
+
+			out, code := runScript(t, scanEnv(t, stubs, "GITHUB_REPOSITORY=example/app"), imageScan, args...)
+			if code != 1 || !strings.Contains(out, "::error::image-scan: usage:") || exists(capture) {
+				t.Errorf("exit %d, output %q, staged %v; want a refusal that stages nothing", code, out, exists(capture))
+			}
 		})
+	}
+}
+
+// The publish job must not start when the release job failed before naming a release.
+func TestImageScanPublishesOnlyForAReleaseItNamed(t *testing.T) {
+	t.Parallel()
+
+	content, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "image-scan.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var parsed workflow
+
+	err = yaml.Unmarshal(content, &parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "(needs.release.result == 'success' || needs.release.outputs.tag != '')"
+	if got := parsed.Jobs["publish"].If; !strings.Contains(got, want) {
+		t.Errorf("publish runs if %q, want it to require %s", got, want)
 	}
 }
 
