@@ -20,7 +20,7 @@ require (
 	github.com/ProtonMail/go-crypto v1.5.2 // indirect
 	github.com/acarl005/stripansi v0.0.0-20180116102854-5a71ef0e047d // indirect
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
-	github.com/cenkalti/backoff/v7 v7.0.3 // indirect
+	github.com/cenkalti/backoff/v7 v7.1.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/compose-spec/compose-go/v2 v2.18.0 // indirect
@@ -65,8 +65,8 @@ require (
 	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/lufia/plan9stats v0.0.0-20260330125221-c963978e514e // indirect
 	github.com/magiconair/properties v1.19.0 // indirect
-	github.com/mattn/go-runewidth v0.0.33 // indirect
-	github.com/mattn/go-shellwords v1.0.17 // indirect
+	github.com/mattn/go-runewidth v0.0.34 // indirect
+	github.com/mattn/go-shellwords v1.0.18 // indirect
 	github.com/moby/buildkit v0.35.2 // indirect
 	github.com/moby/docker-image-spec v1.3.1 // indirect
 	github.com/moby/extensions v0.0.0-20261020100352-d2819d88bcbe // indirect
