@@ -268,3 +268,49 @@ func TestGrantsPastTheirValidUntilAreNotReportedInForce(t *testing.T) {
 		t.Error("grants past their validUntil are still reported in force")
 	}
 }
+
+// g0efilter drops a grant at its expiry, seconds before the approval service's
+// next set leaves it out.
+func TestALapsedGrantIsNotReportedInForceBeforeTheNextSync(t *testing.T) {
+	t.Parallel()
+
+	r := bareRelay(t)
+	now := time.Now()
+
+	err := r.apply(t.Context(), freshSet(now.Add(5*time.Minute), now.Add(time.Minute)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	waitFor(t, "the grant in force", func() bool { return r.grantInForce("a") })
+
+	r.mu.Lock()
+	r.now = func() time.Time { return now.Add(2 * time.Minute) }
+	r.mu.Unlock()
+
+	if r.grantInForce("a") {
+		t.Error("a grant past its expiry is still reported in force")
+	}
+}
+
+// Two approvals moments apart replace the file before the filter reads the first.
+func TestConfirmingAReplacedGrantsFileStopsAtOnce(t *testing.T) {
+	t.Parallel()
+
+	r := bareRelay(t)
+	r.written = "newer"
+	r.applied = func(context.Context) (string, error) { return "newer", nil }
+
+	done := make(chan struct{})
+
+	go func() {
+		r.confirm(t.Context(), "older")
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(confirmTimeout / 3):
+		t.Error("still waiting for the filter to apply a file that was replaced")
+	}
+}

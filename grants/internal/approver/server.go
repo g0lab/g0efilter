@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,6 +26,8 @@ const (
 	idleTimeout       = 2 * time.Minute
 	shutdownTimeout   = 10 * time.Second
 	maxHeaderBytes    = 64 << 10
+	// certReload bounds how long a renewed certificate waits to be served.
+	certReload = time.Minute
 
 	contentSecurityPolicy = "default-src 'none'; style-src 'self'; form-action 'self'; " +
 		"frame-ancestors 'none'; base-uri 'none'"
@@ -129,6 +132,46 @@ func newServer(h http.Handler, lg *slog.Logger) *http.Server {
 	}
 }
 
+// certLoader serves the certificate files, read again as they are renewed.
+type certLoader struct {
+	cfg TLSConfig
+	log *slog.Logger
+	now func() time.Time
+
+	mu   sync.Mutex
+	cert *tls.Certificate
+	read time.Time
+}
+
+func newCertLoader(cfg TLSConfig, lg *slog.Logger) (*certLoader, error) {
+	cert, err := tls.LoadX509KeyPair(cfg.CertFile, cfg.KeyFile)
+	if err != nil {
+		return nil, fmt.Errorf("tls certificate: %w", err)
+	}
+
+	return &certLoader{cfg: cfg, log: lg, now: time.Now, cert: &cert, read: time.Now()}, nil
+}
+
+// get keeps the certificate in use when the files cannot be read, as they may be
+// halfway through being replaced.
+func (l *certLoader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if now := l.now(); now.Sub(l.read) >= certReload {
+		l.read = now
+
+		cert, err := tls.LoadX509KeyPair(l.cfg.CertFile, l.cfg.KeyFile)
+		if err != nil {
+			l.log.Error("grants.tls_reload_failed", "err", err)
+		} else {
+			l.cert = &cert
+		}
+	}
+
+	return l.cert, nil
+}
+
 // listenAdmin replaces a stale socket from an earlier run, never anything else,
 // and leaves the new one usable by its owner only.
 func listenAdmin(ctx context.Context, path string) (net.Listener, error) {
@@ -211,7 +254,29 @@ func Run(ctx context.Context, cfg *Config, lg *slog.Logger) error {
 	return err
 }
 
+// publicServer serves relays and browsers, ending their long polls as it shuts down.
+func (s *Service) publicServer() (*http.Server, error) {
+	srv := newServer(s.Handler(), s.log)
+	srv.RegisterOnShutdown(sync.OnceFunc(func() { close(s.stopping) }))
+
+	if s.cfg.TLS != nil {
+		certs, err := newCertLoader(*s.cfg.TLS, s.log)
+		if err != nil {
+			return nil, err
+		}
+
+		srv.TLSConfig.GetCertificate = certs.get
+	}
+
+	return srv, nil
+}
+
 func (s *Service) listen(ctx context.Context) ([]*http.Server, <-chan error, error) {
+	public, err := s.publicServer()
+	if err != nil {
+		return nil, nil, err
+	}
+
 	var lc net.ListenConfig
 
 	ln, err := lc.Listen(ctx, "tcp", s.cfg.Listen)
@@ -220,11 +285,10 @@ func (s *Service) listen(ctx context.Context) ([]*http.Server, <-chan error, err
 	}
 
 	errs := make(chan error, 2)
-	public := newServer(s.Handler(), s.log)
 
 	go func() {
 		if s.cfg.TLS != nil {
-			errs <- public.ServeTLS(ln, s.cfg.TLS.CertFile, s.cfg.TLS.KeyFile)
+			errs <- public.ServeTLS(ln, "", "")
 		} else {
 			errs <- public.Serve(ln)
 		}

@@ -1,34 +1,43 @@
 {{define "content"}}
+{{with .Message}}<p class="notice" role="alert">{{.}}</p>{{end}}
 {{with .Request}}
-<h1>Request from {{.Workload}}</h1>
+<h1>{{if .Open}}Allow {{.Workload}} to reach {{.Host}}?{{else}}{{.Host}} for {{.Workload}}{{end}}</h1>
 <dl>
 <dt>Destination</dt><dd><code>{{.Destination}}</code></dd>
-<dt>Asked for</dt><dd>{{.Minutes}} minutes, {{.Age}} ago</dd>
-<dt>Reason given</dt><dd class="reason">{{.Reason}}</dd>
-<dt>Status</dt><dd>{{.Status}}{{with .DecidedBy}} by {{.}}{{end}}{{with .Message}}: {{.}}{{end}}</dd>
+<dt>Workload</dt><dd>{{.Workload}}</dd>
+<dt>Asked for</dt><dd>{{.Minutes}} min, {{.Age}} ago</dd>
+<dt>Status</dt><dd>{{if .Open}}Waiting for an answer. Expires in {{.Left}}.{{else}}{{.Outcome}}{{end}}</dd>
+{{with .Message}}<dt>Note</dt><dd>{{.}}</dd>{{end}}
 </dl>
-<p class="note">The reason is the workload's own text. Approve only what the task needs.</p>
+<h2>Reason given by the workload</h2>
+<blockquote>{{.Reason}}</blockquote>
+{{if .Open}}<p class="note">The reason is the workload's own text, so check it. The end of the host name shows whose it is. Approve only what the task needs.</p>{{end}}
 {{end}}
-{{if .Pending}}
+{{if .Request.Open}}
 <form method="post" action="/requests/{{.Request.ID}}/decision" class="decide">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
 <fieldset>
 <legend>Allow for</legend>
-{{range .Choices}}<label><input type="radio" name="minutes" value="{{.}}"{{if eq . $.Selected}} checked{{end}}> {{.}} min</label>
+{{range .Choices}}<label class="choice"><input type="radio" name="minutes" value="{{.}}"{{if eq . $.Selected}} checked{{end}}> {{.}} min</label>
 {{end}}</fieldset>
-<button type="submit" name="action" value="approve">Approve</button>
+<button type="submit" name="action" value="approve" class="primary">Approve</button>
 </form>
 <form method="post" action="/requests/{{.Request.ID}}/decision" class="decide">
 <input type="hidden" name="csrf" value="{{.CSRF}}">
-<label>Note to the workload <input type="text" name="message" maxlength="500"></label>
+<label for="message">Note to the workload (optional)</label>
+<input id="message" type="text" name="message" maxlength="500" autocomplete="off">
 <button type="submit" name="action" value="deny">Deny</button>
 </form>
 {{end}}
 {{with .Grant}}
-<p>Grant in force until {{.Expires}} (in {{.Left}}).</p>
+<section class="decide" aria-labelledby="grant">
+<h2 id="grant">In force for another {{.Left}}</h2>
+<p>It lapses by itself at {{.Expires}}. Revoking stops new connections; open ones continue.</p>
 <form method="post" action="/grants/{{.ID}}/revoke">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
-<button type="submit">Revoke now</button>
+<button type="submit" class="danger">Revoke now</button>
 </form>
+</section>
 {{end}}
+<p><a href="/">All requests</a></p>
 {{end}}

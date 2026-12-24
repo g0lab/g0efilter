@@ -216,6 +216,9 @@ func describeApproved(st wire.RequestStatus, dest string) string {
 			dest, st.Expires.UTC().Format(time.RFC3339))
 	case st.InForce:
 		return "Approved: " + dest + " is allowed. Connect now; it lapses on its own."
+	case st.Lapsed(time.Now()):
+		return fmt.Sprintf("The grant for %s lapsed at %s. Ask again only if the task still needs it.",
+			dest, st.Expires.UTC().Format(time.RFC3339))
 	default:
 		return fmt.Sprintf("Approved, but the filter has not applied it yet. Call %s with id %s shortly.",
 			toolStatus, st.ID)

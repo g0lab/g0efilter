@@ -15,6 +15,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/g0lab/g0efilter/agent/alerting"
@@ -63,19 +64,20 @@ type webhook struct {
 	url    string
 	label  string // scheme and host: the path or query may hold a token
 	secret []byte
+	queue  chan cloudEvent
 }
 
-// notifier delivers events off the request path, dropping them when its queue is
-// full rather than slowing a decision.
+// notifier delivers events off the request path, dropping them when a queue is
+// full. Each target has its own queue, so one that is down delays no other.
 type notifier struct {
-	chat     *alerting.Sender
-	web      bool // approvers sign in on the service's pages
-	admin    bool // approvers use the admin socket
-	webhooks []webhook
-	client   *http.Client
-	queue    chan cloudEvent
-	log      *slog.Logger
-	backoff  time.Duration
+	chat      *alerting.Sender
+	chatQueue chan cloudEvent
+	web       bool // approvers sign in on the service's pages
+	admin     bool // approvers use the admin socket
+	webhooks  []webhook
+	client    *http.Client
+	log       *slog.Logger
+	backoff   time.Duration
 }
 
 func newNotifier(cfg NotifyConfig, lg *slog.Logger) (*notifier, error) {
@@ -85,9 +87,9 @@ func newNotifier(cfg NotifyConfig, lg *slog.Logger) (*notifier, error) {
 			// A redirect would resend the signed body wherever it pointed.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		queue:   make(chan cloudEvent, notifyQueue),
-		log:     lg,
-		backoff: firstBackoff,
+		chatQueue: make(chan cloudEvent, notifyQueue),
+		log:       lg,
+		backoff:   firstBackoff,
 	}
 
 	if cfg.URLsFile != "" {
@@ -112,7 +114,9 @@ func newNotifier(cfg NotifyConfig, lg *slog.Logger) (*notifier, error) {
 			return nil, err
 		}
 
-		n.webhooks = append(n.webhooks, webhook{url: wh.URL, label: webhookLabel(wh.URL), secret: secret})
+		n.webhooks = append(n.webhooks, webhook{
+			url: wh.URL, label: webhookLabel(wh.URL), secret: secret, queue: make(chan cloudEvent, notifyQueue),
+		})
 	}
 
 	return n, nil
@@ -151,50 +155,66 @@ func (n *notifier) enabled() bool {
 	return n.chat != nil || len(n.webhooks) > 0
 }
 
-// publish queues an event; it never blocks.
+// publish queues an event for each target; it never blocks.
 func (n *notifier) publish(ev cloudEvent) {
-	if !n.enabled() {
-		return
+	if n.chat != nil && ev.Type == EventRequestCreated {
+		n.enqueue(n.chatQueue, "chat", ev)
 	}
 
-	select {
-	case n.queue <- ev:
-	default:
-		n.log.Warn("grants.notify_dropped", "type", ev.Type, "request", ev.Data.ID)
+	for _, wh := range n.webhooks {
+		n.enqueue(wh.queue, wh.label, ev)
 	}
 }
 
+func (n *notifier) enqueue(queue chan<- cloudEvent, target string, ev cloudEvent) {
+	select {
+	case queue <- ev:
+	default:
+		n.log.Warn("grants.notify_dropped", "target", target, "type", ev.Type, "request", ev.Data.ID)
+	}
+}
+
+// run delivers queued events until ctx ends.
 func (n *notifier) run(ctx context.Context) {
+	var wg sync.WaitGroup
+
+	wg.Go(func() { drain(ctx, n.chatQueue, n.sendChat) })
+
+	for _, wh := range n.webhooks {
+		wg.Go(func() {
+			drain(ctx, wh.queue, func(ctx context.Context, ev cloudEvent) { n.sendWebhook(ctx, wh, ev) })
+		})
+	}
+
+	wg.Wait()
+}
+
+func drain(ctx context.Context, queue <-chan cloudEvent, send func(context.Context, cloudEvent)) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case ev := <-n.queue:
-			n.deliver(ctx, ev)
+		case ev := <-queue:
+			send(ctx, ev)
 		}
 	}
 }
 
-func (n *notifier) deliver(ctx context.Context, ev cloudEvent) {
-	if n.chat != nil && ev.Type == EventRequestCreated {
-		err := n.chat.Send(ctx, "g0efilter grant request", n.chatMessage(ev))
-		if err != nil {
-			n.log.Warn("grants.notify_failed", "target", n.chat.Targets(), "err", err)
-		}
-	}
-
-	body, err := json.Marshal(ev)
+func (n *notifier) sendChat(ctx context.Context, ev cloudEvent) {
+	err := n.chat.Send(ctx, "g0efilter grant request", n.chatMessage(ev))
 	if err != nil {
-		n.log.Error("grants.notify_failed", "err", err)
+		n.log.Warn("grants.notify_failed", "target", n.chat.Targets(), "err", err)
+	}
+}
 
-		return
+func (n *notifier) sendWebhook(ctx context.Context, wh webhook, ev cloudEvent) {
+	body, err := json.Marshal(ev)
+	if err == nil {
+		err = n.post(ctx, wh, ev.ID, body)
 	}
 
-	for _, wh := range n.webhooks {
-		err := n.post(ctx, wh, ev.ID, body)
-		if err != nil {
-			n.log.Warn("grants.notify_failed", "webhook", wh.label, "type", ev.Type, "err", err)
-		}
+	if err != nil {
+		n.log.Warn("grants.notify_failed", "webhook", wh.label, "type", ev.Type, "err", err)
 	}
 }
 

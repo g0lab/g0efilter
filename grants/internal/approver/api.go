@@ -104,6 +104,7 @@ func (s *Service) handleCreate(w http.ResponseWriter, r *http.Request) {
 
 	status, created, err := s.submit(req)
 	if err != nil {
+		s.log.Warn("grants.request_refused", "workload", req.Workload, "err", err)
 		s.fail(w, err)
 
 		return

@@ -1,32 +1,49 @@
 {{define "content"}}
-<h1>Pending requests</h1>
+<h1>Requests</h1>
+<p class="note">As of {{.Now}}. <a href="/">Refresh</a></p>
+{{if .Outsider}}
+<p class="notice">You are signed in as {{.User}}, which is not an approver for any workload here. Ask the service's operator to add you.</p>
+{{else}}
+<section aria-labelledby="waiting">
+<h2 id="waiting">Waiting for an answer</h2>
 {{if .Pending}}
-<table>
-<thead><tr><th>Workload</th><th>Destination</th><th>Minutes</th><th>Reason</th><th>Asked</th><th></th></tr></thead>
-<tbody>
-{{range .Pending}}<tr><td>{{.Workload}}</td><td><code>{{.Destination}}</code></td><td>{{.Minutes}}</td><td>{{.Reason}}</td><td>{{.Age}} ago</td><td><a href="/requests/{{.ID}}">Review</a></td></tr>
-{{end}}</tbody>
-</table>
+<ul class="items">
+{{range .Pending}}<li>
+<h3>{{.Host}}</h3>
+<p>{{.Workload}} asks for <code>{{.Destination}}</code> for {{.Minutes}} min.</p>
+<blockquote>{{.Reason}}</blockquote>
+<p class="note">Asked {{.Age}} ago. Expires in {{.Left}}.</p>
+<p><a class="button" href="/requests/{{.ID}}">Review<span class="hidden"> {{.Host}} for {{.Workload}}</span></a></p>
+</li>
+{{end}}</ul>
 {{else}}<p>Nothing is waiting.</p>{{end}}
+</section>
 
-<h1>Grants in force</h1>
+<section aria-labelledby="active">
+<h2 id="active">Grants in force</h2>
 {{if .Active}}
-<table>
-<thead><tr><th>Workload</th><th>Destination</th><th>Lapses</th><th>Approved by</th><th></th></tr></thead>
-<tbody>
-{{range .Active}}<tr><td>{{.Workload}}</td><td><code>{{.Destination}}</code></td><td>in {{.Left}}</td><td>{{.Approver}}</td>
-<td><form method="post" action="/grants/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit">Revoke</button></form></td></tr>
-{{end}}</tbody>
-</table>
+<ul class="items">
+{{range .Active}}<li>
+<h3><a href="/requests/{{.RequestID}}">{{.Host}}</a></h3>
+<p>{{.Workload}} may reach <code>{{.Destination}}</code> for another {{.Left}}, until {{.Expires}}.</p>
+<p class="note">Approved by {{.Approver}}.</p>
+<form method="post" action="/grants/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="danger">Revoke<span class="hidden"> {{.Host}} for {{.Workload}}</span></button></form>
+</li>
+{{end}}</ul>
 {{else}}<p>No grants are in force.</p>{{end}}
+</section>
 
-<h1>Recent decisions</h1>
+<section aria-labelledby="recent">
+<h2 id="recent">Recent decisions</h2>
 {{if .Recent}}
-<table>
-<thead><tr><th>Workload</th><th>Destination</th><th>Outcome</th><th>By</th><th>Asked</th></tr></thead>
-<tbody>
-{{range .Recent}}<tr><td>{{.Workload}}</td><td><code>{{.Destination}}</code></td><td>{{.Status}}</td><td>{{.DecidedBy}}</td><td>{{.Age}} ago</td></tr>
-{{end}}</tbody>
-</table>
+<ul class="items">
+{{range .Recent}}<li>
+<h3><a href="/requests/{{.ID}}">{{.Host}}</a></h3>
+<p>{{.Workload}}, <code>{{.Destination}}</code>, asked {{.Age}} ago.</p>
+<p><strong>{{.Outcome}}</strong>{{with .Message}}: {{.}}{{end}}</p>
+</li>
+{{end}}</ul>
 {{else}}<p>None in the last day.</p>{{end}}
+</section>
+{{end}}
 {{end}}

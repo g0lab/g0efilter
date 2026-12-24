@@ -99,10 +99,10 @@ func (c *Client) Grants(ctx context.Context) (wire.GrantList, error) {
 	return list, err
 }
 
-// Settled reports whether a status is final for a caller: decided, and in force
-// if approved.
+// Settled reports whether a status is final for a caller: decided and, if
+// approved, in force or already lapsed.
 func Settled(st wire.RequestStatus) bool {
-	return st.Terminal() && (st.Status != wire.StatusApproved || st.InForce)
+	return st.Terminal() && (st.Status != wire.StatusApproved || st.InForce || st.Lapsed(time.Now()))
 }
 
 // Await waits up to total for a request to settle, returning its last status.

@@ -30,6 +30,10 @@ const (
 	structuredSince = "2025-06-18"
 	jsonrpcVersion  = "2.0"
 	maxLine         = 1 << 20
+	maxQueued       = 64
+
+	methodCall      = "tools/call"
+	methodCancelled = "notifications/cancelled" //nolint:misspell // MCP's name
 
 	instructions = "This workload's internet access is filtered. Before connecting to a host that is not " +
 		"already allowed, call request_egress with the exact host and why the task needs it. A person decides; " +
@@ -107,41 +111,83 @@ type Server struct {
 	mu          sync.Mutex
 	negotiated  string
 	initialized bool
+	// calls holds what ends each tool call queued or running, by request ID.
+	calls map[string]context.CancelFunc
 }
 
 // New serves tools backed by relay, waiting up to wait for each decision.
 func New(relay relayAPI, wait time.Duration, version string, lg *slog.Logger) *Server {
-	return &Server{relay: relay, wait: wait, version: version, log: lg}
+	return &Server{relay: relay, wait: wait, version: version, log: lg, calls: map[string]context.CancelFunc{}}
 }
 
-// Serve reads messages until in ends or ctx is done. Requests run one at a time,
-// in order: each tool call is a person's decision, not worth racing.
+// Serve reads messages until in ends or ctx is done. Tool calls run one at a time,
+// in order: each is a person's decision, not worth racing. Everything else is
+// answered at once, so a client can still ping, or cancel a call, while one waits.
 func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
-	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 64<<10), maxLine)
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
 
-	enc := json.NewEncoder(out)
+	w := &replyWriter{enc: json.NewEncoder(out)}
+	lines, read := make(chan []byte), make(chan error, 1)
+	calls, answered := make(chan func() any, maxQueued), make(chan error, 1)
 
-	for scanner.Scan() {
+	// A read cannot be interrupted, so this may outlive Serve, until in closes.
+	go func() {
+		read <- readLines(ctx, in, lines)
+
+		close(lines)
+	}()
+	go func() { answered <- answerCalls(ctx, calls, w) }()
+
+	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		default:
+		case err := <-answered:
+			return err
+		case line, open := <-lines:
+			if !open {
+				close(calls)
+
+				return finish(ctx, answered, read)
+			}
+
+			err := s.handleLine(ctx, line, calls, w)
+			if err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// finish lets the calls already read be answered once the input has ended.
+func finish(ctx context.Context, answered, read <-chan error) error {
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-answered:
+		if err != nil {
+			return err
 		}
 
+		return <-read
+	}
+}
+
+func readLines(ctx context.Context, in io.Reader, lines chan<- []byte) error {
+	scanner := bufio.NewScanner(in)
+	scanner.Buffer(make([]byte, 64<<10), maxLine)
+
+	for scanner.Scan() {
 		line := bytes.TrimSpace(scanner.Bytes())
 		if len(line) == 0 {
 			continue
 		}
 
-		reply := s.handleLine(ctx, line)
-		if reply == nil {
-			continue
-		}
-
-		err := enc.Encode(reply)
-		if err != nil {
-			return fmt.Errorf("write reply: %w", err)
+		select {
+		case <-ctx.Done():
+			return nil
+		case lines <- bytes.Clone(line):
 		}
 	}
 
@@ -153,8 +199,133 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 	return nil
 }
 
-// handleLine answers one message or batch; nil means no reply is due.
-func (s *Server) handleLine(ctx context.Context, line []byte) any {
+// answerCalls runs queued calls in order until calls closes, ctx ends or a write fails.
+func answerCalls(ctx context.Context, calls <-chan func() any, w *replyWriter) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case call, open := <-calls:
+			if !open {
+				return nil
+			}
+
+			err := w.write(call())
+			if err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// replyWriter writes one whole reply at a time; nil means none is due.
+type replyWriter struct {
+	mu  sync.Mutex
+	enc *json.Encoder
+}
+
+func (w *replyWriter) write(reply any) error {
+	if reply == nil {
+		return nil
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	err := w.enc.Encode(reply)
+	if err != nil {
+		return fmt.Errorf("write reply: %w", err)
+	}
+
+	return nil
+}
+
+// handleLine answers a message, or queues it if it is a tool call or a batch,
+// which may hold one.
+func (s *Server) handleLine(ctx context.Context, line []byte, calls chan<- func() any, w *replyWriter) error {
+	var msg message
+
+	// A malformed message leaves msg empty and is answered as one.
+	if line[0] != '[' && json.Unmarshal(line, &msg) == nil && msg.Method == methodCancelled {
+		s.cancel(msg.Params)
+
+		return nil
+	}
+
+	if line[0] != '[' && (msg.Method != methodCall || len(msg.ID) == 0) {
+		return w.write(s.answer(ctx, line))
+	}
+
+	select {
+	case <-ctx.Done():
+	case calls <- s.queued(ctx, line, msg.ID):
+	}
+
+	return nil
+}
+
+// queued answers line when its turn comes. A client has stopped listening for a
+// call it canceled, so that yields no reply.
+func (s *Server) queued(ctx context.Context, line []byte, id json.RawMessage) func() any {
+	ctx, done := s.cancelable(ctx, id)
+
+	return func() any {
+		defer done()
+
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		reply := s.answer(ctx, line)
+		if ctx.Err() != nil {
+			return nil
+		}
+
+		return reply
+	}
+}
+
+// cancelable returns the context of the call named id, which cancel ends.
+func (s *Server) cancelable(ctx context.Context, id json.RawMessage) (context.Context, func()) {
+	ctx, stop := context.WithCancel(ctx)
+	if len(id) == 0 {
+		return ctx, stop
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.calls[string(id)] = stop
+
+	return ctx, func() {
+		stop()
+
+		s.mu.Lock()
+		defer s.mu.Unlock()
+
+		delete(s.calls, string(id))
+	}
+}
+
+func (s *Server) cancel(params json.RawMessage) {
+	var p struct {
+		RequestID json.RawMessage `json:"requestId"`
+	}
+
+	if json.Unmarshal(params, &p) != nil {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if stop, ok := s.calls[string(p.RequestID)]; ok {
+		stop()
+	}
+}
+
+// answer handles one message or batch; nil means no reply is due.
+func (s *Server) answer(ctx context.Context, line []byte) any {
 	if line[0] != '[' {
 		reply := s.handleOne(ctx, line)
 		if reply == nil {
@@ -227,7 +398,7 @@ func (s *Server) dispatch(ctx context.Context, msg message) (any, *rpcError) {
 	switch msg.Method {
 	case "tools/list":
 		return map[string]any{"tools": s.tools()}, nil
-	case "tools/call":
+	case methodCall:
 		return s.call(ctx, msg.Params)
 	default:
 		return nil, &rpcError{codeMethodNotFound, "method not found: " + msg.Method}

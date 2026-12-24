@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"strconv"
 	"strings"
 	"time"
 
@@ -144,22 +143,20 @@ func env(name, fallback string) string {
 	return fallback
 }
 
-func envInt(name string, fallback int) int {
-	n, err := strconv.Atoi(os.Getenv(name))
-	if err != nil {
-		return fallback
+// setFromEnv sets a flag from a variable, refusing one that does not parse: falling
+// back to the default would hide the mistake.
+func setFromEnv(fs *flag.FlagSet, flagName, variable string) error {
+	value := env(variable, "")
+	if value == "" {
+		return nil
 	}
 
-	return n
-}
-
-func envDuration(name string, fallback time.Duration) time.Duration {
-	d, err := time.ParseDuration(os.Getenv(name))
+	err := fs.Set(flagName, value)
 	if err != nil {
-		return fallback
+		return fmt.Errorf("%s: %s: %w", fs.Name(), variable, err)
 	}
 
-	return d
+	return nil
 }
 
 func flags(name string, stderr io.Writer) *flag.FlagSet {
@@ -223,7 +220,7 @@ func relayFlags(fs *flag.FlagSet) *relay.Config {
 		"loopback address or unix:/path (RELAY_LISTEN)")
 	fs.StringVar(&cfg.FilterHealth, "filter-health", env("RELAY_FILTER_HEALTH", defaultFilterHealth),
 		"g0efilter's HEALTH_SOCKET_PATH, which confirms grants applied (RELAY_FILTER_HEALTH)")
-	fs.IntVar(&cfg.MaxMinutes, "max-minutes", envInt("RELAY_MAX_MINUTES", 0),
+	fs.IntVar(&cfg.MaxMinutes, "max-minutes", 0,
 		"longest grant accepted (RELAY_MAX_MINUTES)")
 
 	return &cfg
@@ -233,7 +230,12 @@ func runRelay(ctx context.Context, args []string, std streams) error {
 	fs := flags("relay", std.err)
 	cfg := relayFlags(fs)
 
-	err := parse(fs, args)
+	err := setFromEnv(fs, "max-minutes", "RELAY_MAX_MINUTES")
+	if err != nil {
+		return err
+	}
+
+	err = parse(fs, args)
 	if err != nil {
 		return err
 	}
@@ -259,10 +261,14 @@ func relayFlag(fs *flag.FlagSet) *string {
 func runMCP(ctx context.Context, args []string, std streams, b Build) (int, error) {
 	fs := flags("mcp", std.err)
 	addr := relayFlag(fs)
-	wait := fs.Duration("wait", envDuration("RELAY_WAIT", defaultWait),
-		"longest a tool call waits for a decision (RELAY_WAIT)")
+	wait := fs.Duration("wait", defaultWait, "longest a tool call waits for a decision (RELAY_WAIT)")
 
-	err := parse(fs, args)
+	err := setFromEnv(fs, "wait", "RELAY_WAIT")
+	if err != nil {
+		return ExitError, err
+	}
+
+	err = parse(fs, args)
 	if err != nil {
 		return ExitUsage, err
 	}

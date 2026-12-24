@@ -367,6 +367,10 @@ func (l *Limits) normalise(base Limits) error {
 		return fmt.Errorf("%w: maxMinutes %d must be 1 to %d", errConfig, l.MaxMinutes, maxMaxMinutes)
 	}
 
+	if l.MaxPending < 1 || l.MaxPerHour < 1 {
+		return fmt.Errorf("%w: maxPending and maxPerHour must be at least 1", errConfig)
+	}
+
 	for _, p := range l.Ports {
 		if !validPort(p) {
 			return fmt.Errorf("%w: port %q must be tcp/N or udp/N", errConfig, p)

@@ -109,3 +109,24 @@ func TestOnlyPlainHTTPOrUnixAddressesAreAccepted(t *testing.T) {
 		}
 	}
 }
+
+func TestAwaitStopsAtAGrantThatHasLapsed(t *testing.T) {
+	t.Parallel()
+
+	var polls atomic.Int32
+
+	lapsed := time.Now().Add(-time.Minute)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		polls.Add(1)
+		reply(t, w, wire.RequestStatus{ID: "r1", Status: wire.StatusApproved, Expires: &lapsed})
+	}))
+	defer server.Close()
+
+	c, _ := client.New(server.URL)
+
+	_, err := c.Await(t.Context(), "r1", 2*time.Second)
+	if err != nil || polls.Load() != 1 {
+		t.Errorf("Await polled %d times (%v), want once: a lapsed grant never comes into force", polls.Load(), err)
+	}
+}

@@ -1,5 +1,5 @@
 // Package wire holds the JSON the relay, the approval service and their clients
-// exchange. api/openapi.yaml documents it; changes there and here go together.
+// exchange. grants/api documents it; changes there and here go together.
 package wire
 
 import "time"
@@ -51,6 +51,11 @@ type RequestStatus struct {
 // Terminal reports whether the status can no longer change to approved.
 func (s RequestStatus) Terminal() bool {
 	return s.Status != StatusPending
+}
+
+// Lapsed reports whether an approved grant has reached its expiry.
+func (s RequestStatus) Lapsed(now time.Time) bool {
+	return s.Status == StatusApproved && s.Expires != nil && !s.Expires.After(now)
 }
 
 // Grant is one approved destination.

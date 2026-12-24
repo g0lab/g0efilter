@@ -473,7 +473,8 @@ func (r *Relay) confirm(ctx context.Context, hash string) {
 		applied, err := r.applied(ctx)
 		r.setInForce(hash, err == nil && applied == hash)
 
-		if err == nil && applied == hash {
+		// A file since replaced is the next confirmation's to wait for.
+		if err == nil && applied == hash || !r.wrote(hash) {
 			return
 		}
 
@@ -487,6 +488,14 @@ func (r *Relay) confirm(ctx context.Context, hash string) {
 	r.log.Warn("relay.grants_unconfirmed", "path", r.cfg.GrantsPath,
 		"hint", "g0efilter has not applied the grants file; it must run dns-strict with a default-deny policy "+
 			"and GRANTS_PATH set, and logs policy.grants_rejected otherwise")
+}
+
+// wrote reports whether the grants file still holds what hash names.
+func (r *Relay) wrote(hash string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	return r.written == hash
 }
 
 // setInForce reports whether it withdrew a confirmation.
@@ -556,6 +565,8 @@ func (r *Relay) syncLoop(ctx context.Context) {
 			}
 
 			backoff = min(backoff*2, maxBackoff)
+			// Its grants may be withdrawn by now, so the next set is wanted at once.
+			after = ""
 
 			continue
 		}

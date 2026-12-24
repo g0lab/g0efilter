@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -593,5 +594,83 @@ func TestAGrantSetSignedByAnotherKeyIsNeverWritten(t *testing.T) {
 	_, err = os.Stat(r.cfg.GrantsPath)
 	if err == nil {
 		t.Error("a grants file was written from a forged set")
+	}
+}
+
+// relayFor makes a relay for agent-one against an approval service played by handler.
+func relayFor(t *testing.T, handler http.Handler) *Relay {
+	t.Helper()
+
+	dir := t.TempDir()
+	keyPair(t, filepath.Join(dir, "signing.pem"))
+	writeFile(t, filepath.Join(dir, "token"), "made-up-token")
+
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+
+	r, err := New(Config{
+		ApproverURL: server.URL, Workload: "agent-one",
+		TokenFile: filepath.Join(dir, "token"), PublicKeyFile: filepath.Join(dir, "signing.pem.pub"),
+		GrantsPath: filepath.Join(dir, "grants.yaml"), FilterHealth: "/run/unused/health.sock", Listen: "127.0.0.1:65200",
+	}, discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return r
+}
+
+// A relay that lost touch may have withdrawn its grants, or face a service that
+// restarted: waiting for a change would leave them out for the whole poll.
+func TestTheFirstSyncAfterAFailureDoesNotWaitForAChange(t *testing.T) {
+	t.Parallel()
+
+	key, err := keys.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var issuer string
+
+	fetches := make(chan string, 16)
+	r := relayFor(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		after := req.URL.Query().Get("after")
+		fetches <- after
+
+		if after != "" {
+			w.WriteHeader(http.StatusBadGateway)
+
+			return
+		}
+
+		set, _ := keys.SignGrantSet(key, wire.GrantSet{
+			Issuer: issuer, Audience: "agent-one", IssuedAt: time.Now().Unix(),
+			Expiry: time.Now().Add(time.Minute).Unix(), Version: 7, Nonce: req.URL.Query().Get("nonce"),
+		})
+		_, _ = w.Write([]byte(set))
+	}))
+	issuer = r.issuer
+	pub, _ := key.Public().(ed25519.PublicKey)
+	r.trusted = []ed25519.PublicKey{pub}
+	r.applied = agentApplying(r.cfg.GrantsPath)
+
+	go r.syncLoop(t.Context())
+
+	got := []string{<-fetches, <-fetches, <-fetches}
+	if !slices.Equal(got, []string{"", "7", ""}) {
+		t.Errorf("fetches waited for changes after %q, want none waited for after the failure", got)
+	}
+}
+
+func TestARedirectingApprovalServiceIsReportedAsUnreachable(t *testing.T) {
+	t.Parallel()
+
+	r := relayFor(t, http.RedirectHandler("https://login.example.test/", http.StatusFound))
+	local := httptest.NewServer(newLocalServer(r).Handler)
+	t.Cleanup(local.Close)
+
+	code, data := call(t, http.MethodPost, local.URL+"/v1/requests", wire.Request{Host: "api.example.com", Reason: "x"})
+	if code != http.StatusBadGateway {
+		t.Errorf("a request answered with a redirect = %d %s, want 502", code, data)
 	}
 }
