@@ -129,11 +129,18 @@ func TestControllerChartMandatoryPolicyFollowsTheWebhookSettings(t *testing.T) {
 func TestControllerChartTakesAMandatorySidecarPinnedByReleaseAndDigest(t *testing.T) {
 	t.Parallel()
 
-	image := "ghcr.io/g0lab/g0efilter:v1.2.3@sha256:" + strings.Repeat("a", 64)
-	docs := controllerTemplate(t, "--set", "mandatory.enabled=true", "--set", "sidecar.image="+image)
+	digest := "sha256:" + strings.Repeat("a", 64)
+	image := "ghcr.io/g0lab/g0efilter:v1.2.3@" + digest
+	docs := controllerTemplate(t, "--set", "mandatory.enabled=true", "--set", "sidecar.image="+image,
+		"--set", "mandatory.allowedDigests={"+digest+"}")
 
 	if rendered := strings.Join(stringsIn(docs["Deployment"]), "\n"); !strings.Contains(rendered, image) {
 		t.Errorf("the controller is not told to inject %s", image)
+	}
+
+	policy := strings.Join(stringsIn(docs["ValidatingAdmissionPolicy"]), "\n")
+	if !strings.Contains(policy, "['"+digest+"']") {
+		t.Error("the policy does not list the allowed digest")
 	}
 }
 
@@ -154,6 +161,15 @@ func TestControllerChartRefusesAMandatoryPolicyItCannotUphold(t *testing.T) {
 		{
 			"a sidecar by digest alone",
 			"sidecar.image=docker.io/g0lab/g0efilter@sha256:" + strings.Repeat("a", 64), "tagged with its release",
+		},
+		{"a sidecar from before the floor", "sidecar.image=docker.io/g0lab/g0efilter:v0.11.2", "v0.11.3 or later"},
+		{
+			"a version the policy cannot read",
+			"sidecar.image=docker.io/g0lab/g0efilter:v1234567.0.0", "tagged with its release",
+		},
+		{
+			"digests its own sidecar lacks",
+			"mandatory.allowedDigests={sha256:" + strings.Repeat("a", 64) + "}", "pinned to one",
 		},
 		{"no allowed images", "mandatory.allowedImages=null", "allowedImages"},
 	}

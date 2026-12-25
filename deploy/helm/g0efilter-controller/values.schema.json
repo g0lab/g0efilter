@@ -177,6 +177,14 @@
             "type": "string",
             "pattern": "^[a-z0-9]([a-z0-9._/:-]*[a-z0-9])?$"
           }
+        },
+        "allowedDigests": {
+          "description": "Digests the sidecar image may have. Empty admits any digest of an allowed repository.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^sha256:[0-9a-f]{64}$"
+          }
         }
       }
     },

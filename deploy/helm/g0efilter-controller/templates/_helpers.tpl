@@ -88,6 +88,11 @@ g0efilter-mandatory
 [{{ join ", " $quoted }}]
 {{- end -}}
 
+{{/* The first release whose agent enforces ENFORCE_FLOOR, as in deploy/mandatory. */}}
+{{- define "g0efilter-controller.minimumSidecar" -}}
+0.11.3
+{{- end -}}
+
 {{/*
 Mandatory filtering rests on the webhook: without it, or with failurePolicy Ignore,
 a pod could bring its own sidecar, which the admission policy cannot tell apart.
@@ -100,8 +105,20 @@ a pod could bring its own sidecar, which the admission policy cannot tell apart.
 {{- fail "mandatory.enabled needs webhook.failurePolicy Fail: with Ignore, an unreachable webhook would admit a pod's own sidecar" -}}
 {{- end -}}
 {{- /* The admission policy reads the sidecar's release from its tag, so it refuses any other form. */ -}}
-{{- if and .Values.sidecar.image (not (regexMatch "^[^@]+:v[0-9]+[.][0-9]+[.][0-9]+(@sha256:[0-9a-f]{64})?$" .Values.sidecar.image)) -}}
+{{- if .Values.sidecar.image -}}
+{{- if not (regexMatch "^[^@]+:v[0-9]{1,6}[.][0-9]{1,6}[.][0-9]{1,6}(@sha256:[0-9a-f]{64})?$" .Values.sidecar.image) -}}
 {{- fail (printf "mandatory.enabled needs sidecar.image tagged with its release (vX.Y.Z, optionally @sha256:...), got %q" .Values.sidecar.image) -}}
+{{- end -}}
+{{- $release := regexReplaceAll "^[^@]+:v([0-9.]+)(@.*)?$" .Values.sidecar.image "${1}" -}}
+{{- $minimum := include "g0efilter-controller.minimumSidecar" . -}}
+{{- if not (semverCompare (printf ">=%s" $minimum) $release) -}}
+{{- fail (printf "mandatory.enabled needs sidecar.image v%s or later, the first to enforce ENFORCE_FLOOR, got %q" $minimum .Values.sidecar.image) -}}
+{{- end -}}
+{{- end -}}
+{{- if .Values.mandatory.allowedDigests -}}
+{{- if not (has (regexFind "sha256:[0-9a-f]{64}$" .Values.sidecar.image) .Values.mandatory.allowedDigests) -}}
+{{- fail (printf "mandatory.allowedDigests needs sidecar.image pinned to one of them (vX.Y.Z@sha256:...), got %q" .Values.sidecar.image) -}}
+{{- end -}}
 {{- end -}}
 {{- $image := .Values.sidecar.image | default "docker.io/g0lab/g0efilter:" -}}
 {{- $allowed := false -}}

@@ -94,6 +94,10 @@ mandatory:
   allowedImages:
     - docker.io/g0lab/g0efilter
     - ghcr.io/g0lab/g0efilter
+  # Digests (sha256:...) the sidecar image may have; empty admits any. A tag only claims
+  # its release, as Kubernetes runs the digest beside it. Listing the digests you trust
+  # proves it: pin sidecar.image to one, and add the next before upgrading.
+  allowedDigests: []
 
 metrics:
   port: 8080

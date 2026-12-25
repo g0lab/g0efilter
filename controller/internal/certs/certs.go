@@ -15,6 +15,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	admissionregv1 "k8s.io/api/admissionregistration/v1"
@@ -169,16 +170,23 @@ func usable(bundle *Bundle, opts Options) bool {
 		return false
 	}
 
+	return serves(cert, opts)
+}
+
+// serves reports whether the API server would accept cert from the webhook for a while yet.
+func serves(cert *x509.Certificate, opts Options) bool {
 	if !cert.IsCA || cert.CheckSignatureFrom(cert) != nil {
 		return false
 	}
 
-	if time.Now().Add(renewBefore).After(cert.NotAfter) {
+	now := time.Now()
+	if now.Before(cert.NotBefore) || now.Add(renewBefore).After(cert.NotAfter) {
 		return false
 	}
 
 	// A Service rename leaves a certificate for a name nothing dials.
-	return cert.VerifyHostname(opts.DNSNames()[2]) == nil
+	return slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageServerAuth) &&
+		cert.VerifyHostname(opts.DNSNames()[2]) == nil
 }
 
 func (b *Bundle) caBundle() []byte {

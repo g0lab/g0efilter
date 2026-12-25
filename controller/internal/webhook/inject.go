@@ -166,14 +166,15 @@ func (i *Injector) allowUnlessMandatory(ctx context.Context, namespace, reason s
 func (i *Injector) sidecarFor(
 	ctx context.Context, namespace string, policy *v1alpha1.EgressPolicy,
 ) (sidecarSettings, *admission.Response) {
-	err := i.policyReady(ctx, namespace, policy)
-	if err != nil {
-		return sidecarSettings{}, new(admission.Denied(err.Error()))
-	}
-
+	// Read once, so every check below judges the same labels.
 	nsLabels, err := i.namespaceLabels(ctx, namespace)
 	if err != nil {
 		return sidecarSettings{}, new(admission.Errored(http.StatusInternalServerError, err))
+	}
+
+	err = i.policyReady(ctx, nsLabels, policy)
+	if err != nil {
+		return sidecarSettings{}, new(admission.Denied(err.Error()))
 	}
 
 	err = CheckMandatoryEnforcement(nsLabels, policy.Spec.Sidecar)
@@ -228,7 +229,7 @@ func (i *Injector) handleEphemeral(req admission.Request, pod *corev1.Pod) admis
 
 func (i *Injector) policyReady(
 	ctx context.Context,
-	namespace string,
+	nsLabels map[string]string,
 	policy *v1alpha1.EgressPolicy,
 ) error {
 	if policy.Status.ObservedGeneration != policy.Generation || policy.Status.ConfigMapName == "" {
@@ -244,7 +245,7 @@ func (i *Injector) policyReady(
 
 		if condition.Status == metav1.ConditionTrue &&
 			condition.ObservedGeneration == policy.Generation {
-			return i.policyBaselineCurrent(ctx, namespace, policy)
+			return i.policyBaselineCurrent(ctx, nsLabels, policy)
 		}
 	}
 
@@ -255,24 +256,19 @@ func (i *Injector) policyReady(
 // to the reconciler's document format during a rolling upgrade.
 func (i *Injector) policyBaselineCurrent(
 	ctx context.Context,
-	namespace string,
+	nsLabels map[string]string,
 	policy *v1alpha1.EgressPolicy,
 ) error {
-	var ns corev1.Namespace
-
-	err := i.Client.Get(ctx, client.ObjectKey{Name: namespace}, &ns)
-	if err != nil {
-		return fmt.Errorf("%w: read namespace %s: %w", errPolicyNotReady, namespace, err)
-	}
+	namespace := policy.Namespace
 
 	var clusters v1alpha1.ClusterEgressPolicyList
 
-	err = i.Client.List(ctx, &clusters)
+	err := i.Client.List(ctx, &clusters)
 	if err != nil {
 		return fmt.Errorf("%w: list cluster policies: %w", errPolicyNotReady, err)
 	}
 
-	clusterRules, revision, err := render.ClusterBaselines(ns.Labels, clusters.Items)
+	clusterRules, revision, err := render.ClusterBaselines(nsLabels, clusters.Items)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errPolicyNotReady, err)
 	}

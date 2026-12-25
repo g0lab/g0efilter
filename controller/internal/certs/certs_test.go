@@ -3,8 +3,12 @@ package certs_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -173,6 +177,80 @@ func TestEnsureReplacesUnusableMaterial(t *testing.T) {
 	err = readCert(t, opts.Dir).VerifyHostname("g0efilter-webhook.g0efilter-system.svc")
 	if err != nil {
 		t.Errorf("the broken certificate was not replaced: %v", err)
+	}
+}
+
+// A stored certificate the API server would refuse is replaced, not served.
+func TestEnsureReplacesACertificateTheAPIServerWouldRefuse(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+
+	for name, tc := range map[string]struct {
+		from, until time.Time
+		usage       x509.ExtKeyUsage
+		kept        bool
+	}{
+		"valid now, for a server": {now.Add(-time.Hour), now.AddDate(1, 0, 0), x509.ExtKeyUsageServerAuth, true},
+		"not valid yet":           {now.Add(time.Hour), now.AddDate(1, 0, 0), x509.ExtKeyUsageServerAuth, false},
+		"expired":                 {now.AddDate(-1, 0, 0), now.Add(-time.Hour), x509.ExtKeyUsageServerAuth, false},
+		"for a client":            {now.Add(-time.Hour), now.AddDate(1, 0, 0), x509.ExtKeyUsageClientAuth, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			opts := options(t)
+			stored := storedCertificate(t, opts, tc.from, tc.until, tc.usage)
+			c := newClient(t, stored, webhookConfiguration(opts.WebhookName))
+
+			err := certs.Ensure(t.Context(), c, opts)
+			if err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+
+			served := readCert(t, opts.Dir).SerialNumber.Int64() == storedSerial
+			if served != tc.kept {
+				t.Errorf("the stored certificate is served: %v, want %v", served, tc.kept)
+			}
+		})
+	}
+}
+
+const storedSerial = 42
+
+func storedCertificate(
+	t *testing.T, opts certs.Options, from, until time.Time, usage x509.ExtKeyUsage,
+) *corev1.Secret {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(storedSerial), DNSNames: opts.DNSNames(), NotBefore: from, NotAfter: until,
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{usage},
+		BasicConstraintsValid: true, IsCA: true,
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	private, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: opts.SecretName, Namespace: opts.Namespace},
+		Type:       corev1.SecretTypeTLS,
+		Data: map[string][]byte{
+			"tls.crt": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+			"tls.key": pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private}),
+		},
 	}
 }
 

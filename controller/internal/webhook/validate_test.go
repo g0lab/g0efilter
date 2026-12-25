@@ -50,9 +50,24 @@ func newValidator(t *testing.T, objects ...client.Object) *g0webhook.Validator {
 func validate(t *testing.T, v *g0webhook.Validator, kind string, object client.Object) admission.Response {
 	t.Helper()
 
+	return validateEdit(t, v, kind, nil, object)
+}
+
+func validateEdit(t *testing.T, v *g0webhook.Validator, kind string, before, object client.Object) admission.Response {
+	t.Helper()
+
 	raw, err := json.Marshal(object)
 	if err != nil {
 		t.Fatalf("marshal %s: %v", kind, err)
+	}
+
+	var old []byte
+
+	if before != nil {
+		old, err = json.Marshal(before)
+		if err != nil {
+			t.Fatalf("marshal the old %s: %v", kind, err)
+		}
 	}
 
 	return v.Handle(context.Background(), admission.Request{
@@ -60,6 +75,7 @@ func validate(t *testing.T, v *g0webhook.Validator, kind string, object client.O
 			Kind:      metav1.GroupVersionKind{Group: v1alpha1.GroupVersion.Group, Version: "v1alpha1", Kind: kind},
 			Namespace: object.GetNamespace(),
 			Object:    runtime.RawExtension{Raw: raw},
+			OldObject: runtime.RawExtension{Raw: old},
 		},
 	})
 }
@@ -330,9 +346,20 @@ func TestValidatorLetsAnUnenforceablePolicyFinishDeleting(t *testing.T) {
 
 	audit := policyWithRules(v1alpha1.SidecarSpec{Enforcement: "audit"}, domainRule("apis", []string{"api.example.com"}))
 	audit.DeletionTimestamp = &deleted
+	audit.Finalizers = []string{"example.com/cleanup"}
 
-	if got := validate(t, newValidator(t, mandatory), "EgressPolicy", audit); !got.Allowed {
+	finished := audit.DeepCopy()
+	finished.Finalizers = nil
+
+	if got := validateEdit(t, newValidator(t, mandatory), "EgressPolicy", audit, finished); !got.Allowed {
 		t.Errorf("an EgressPolicy could not finish deleting: %s", got.Result.Message)
+	}
+
+	blocking := finished.DeepCopy()
+	blocking.Spec.Sidecar.Enforcement = "block"
+
+	if validateEdit(t, newValidator(t, mandatory), "EgressPolicy", blocking, finished).Allowed {
+		t.Error("an EgressPolicy being deleted was switched to a spec its namespace refuses")
 	}
 
 	baseline := &v1alpha1.ClusterEgressPolicy{
@@ -343,7 +370,8 @@ func TestValidatorLetsAnUnenforceablePolicyFinishDeleting(t *testing.T) {
 	}
 	existing := policyWithRules(v1alpha1.SidecarSpec{Mode: "https"}, domainRule("apis", []string{"api.example.com"}))
 
-	if got := validate(t, newValidator(t, testNamespace(nil), existing), "ClusterEgressPolicy", baseline); !got.Allowed {
+	v := newValidator(t, testNamespace(nil), existing)
+	if got := validateEdit(t, v, "ClusterEgressPolicy", baseline, baseline); !got.Allowed {
 		t.Errorf("a ClusterEgressPolicy could not finish deleting: %s", got.Result.Message)
 	}
 }

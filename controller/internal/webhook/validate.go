@@ -9,6 +9,7 @@ import (
 	"github.com/g0lab/g0efilter/controller/api/v1alpha1"
 	"github.com/g0lab/g0efilter/controller/internal/render"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -28,15 +29,12 @@ type Validator struct {
 // still commit an unenforceable pair. That pair is never enforced: the reconciler keeps the
 // previous ConfigMap and pod admission re-renders the merged result before injecting.
 func (v *Validator) Handle(ctx context.Context, req admission.Request) admission.Response {
-	var subject metav1.PartialObjectMetadata
-
-	err := json.Unmarshal(req.Object.Raw, &subject)
+	finishing, err := finishesDeletion(req)
 	if err != nil {
 		return admission.Errored(http.StatusBadRequest, err)
 	}
 
-	// Its remaining edits remove finalizers; refusing one would leave it terminating forever.
-	if subject.DeletionTimestamp != nil {
+	if finishing {
 		return admission.Allowed("the policy is being deleted")
 	}
 
@@ -72,6 +70,32 @@ func (v *Validator) Handle(ctx context.Context, req admission.Request) admission
 	}
 
 	return admission.Allowed("policy is enforceable")
+}
+
+// finishesDeletion reports an edit that leaves the spec of a policy being deleted alone,
+// such as removing a finalizer: refusing one would leave it terminating forever.
+func finishesDeletion(req admission.Request) (bool, error) {
+	var before, after struct {
+		metav1.PartialObjectMetadata
+
+		Spec any `json:"spec"`
+	}
+
+	err := json.Unmarshal(req.Object.Raw, &after)
+	if err != nil {
+		return false, fmt.Errorf("decode the policy: %w", err)
+	}
+
+	if after.DeletionTimestamp == nil || len(req.OldObject.Raw) == 0 {
+		return false, nil
+	}
+
+	err = json.Unmarshal(req.OldObject.Raw, &before)
+	if err != nil {
+		return false, fmt.Errorf("decode the policy it replaces: %w", err)
+	}
+
+	return equality.Semantic.DeepEqual(before.Spec, after.Spec), nil
 }
 
 // affectedPolicies returns every namespaced policy whose rendering this request could change.

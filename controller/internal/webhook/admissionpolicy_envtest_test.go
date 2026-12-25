@@ -31,7 +31,7 @@ const (
 // startPolicyEnvtest applies deploy/mandatory to a real kube-apiserver, which runs the CEL.
 //
 //nolint:ireturn // controller-runtime exposes only the client.Client interface
-func startPolicyEnvtest(t *testing.T) client.Client {
+func startPolicyEnvtest(t *testing.T, digests ...string) client.Client {
 	t.Helper()
 
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
@@ -69,7 +69,7 @@ func startPolicyEnvtest(t *testing.T) client.Client {
 		}
 	}
 
-	for _, object := range mandatoryObjects(t) {
+	for _, object := range mandatoryObjects(t, digests) {
 		err = c.Create(context.Background(), object)
 		if err != nil {
 			t.Fatalf("apply %s %s: %v", object.GetKind(), object.GetName(), err)
@@ -81,7 +81,7 @@ func startPolicyEnvtest(t *testing.T) client.Client {
 	return c
 }
 
-func mandatoryObjects(t *testing.T) []*unstructured.Unstructured {
+func mandatoryObjects(t *testing.T, digests []string) []*unstructured.Unstructured {
 	t.Helper()
 
 	path := filepath.Join("..", "..", "..", "deploy", "mandatory", "admission-policy.yaml")
@@ -109,9 +109,34 @@ func mandatoryObjects(t *testing.T) []*unstructured.Unstructured {
 			t.Fatalf("decode %s: %v", path, err)
 		}
 
+		if len(digests) > 0 && object.GetKind() == "ValidatingAdmissionPolicy" {
+			allowDigests(t, object, digests)
+		}
+
 		if len(object.Object) > 0 {
 			objects = append(objects, object)
 		}
+	}
+}
+
+// allowDigests lists digests in the policy, as the chart's mandatory.allowedDigests does.
+func allowDigests(t *testing.T, policy *unstructured.Unstructured, digests []string) {
+	t.Helper()
+
+	variables, _, err := unstructured.NestedSlice(policy.Object, "spec", "variables")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, entry := range variables {
+		if variable, _ := entry.(map[string]any); variable["name"] == "allowedDigests" {
+			variable["expression"] = "['" + strings.Join(digests, "', '") + "']"
+		}
+	}
+
+	err = unstructured.SetNestedSlice(policy.Object, variables, "spec", "variables")
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -147,9 +172,8 @@ func refusedByThePolicy(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "g0efilter:")
 }
 
-// injectedPod is what the webhook makes of a plain pod in a mandatory namespace,
-// created in namespace.
-func injectedPod(t *testing.T, namespace string) *corev1.Pod {
+// injectedPod is what the webhook makes of a plain pod in a mandatory namespace.
+func injectedPod(t *testing.T) *corev1.Pod {
 	t.Helper()
 
 	injector := newInjectorIn(t, map[string]string{g0webhook.MandatoryLabel: "true"},
@@ -160,7 +184,7 @@ func injectedPod(t *testing.T, namespace string) *corev1.Pod {
 		t.Fatalf("the webhook did not inject the pod: %v", response.Result)
 	}
 
-	patched.Namespace = namespace
+	patched.Namespace = mandatoryNS
 	patched.ResourceVersion = ""
 	// The webhook's default moves with each release, and may predate a floor raised for the next.
 	sidecarOf(patched).Image = floorSidecar
@@ -244,7 +268,15 @@ func refusedSidecars() map[string]func(*corev1.Pod) {
 		"a sidecar with a second, empty floor": func(p *corev1.Pod) {
 			sidecarOf(p).Env = append(sidecarOf(p).Env, corev1.EnvVar{Name: g0webhook.FloorEnv, Value: ""})
 		},
-		"a sidecar with its own policy volume": func(p *corev1.Pod) { p.Spec.Volumes[0].ConfigMap.Name = "my-policy" },
+		"a sidecar without NET_ADMIN": func(p *corev1.Pod) { sidecarOf(p).SecurityContext.Capabilities.Add = nil },
+		"a sidecar keeping the default capabilities": func(p *corev1.Pod) {
+			sidecarOf(p).SecurityContext.Capabilities.Drop = nil
+		},
+		"a sidecar without a startup probe":     func(p *corev1.Pod) { sidecarOf(p).StartupProbe = nil },
+		"a sidecar without its policy mounted":  func(p *corev1.Pod) { sidecarOf(p).VolumeMounts = nil },
+		"a sidecar with its policy elsewhere":   func(p *corev1.Pod) { sidecarOf(p).VolumeMounts[0].MountPath = "/tmp" },
+		"a sidecar mounting one file as policy": func(p *corev1.Pod) { sidecarOf(p).VolumeMounts[0].SubPath = "x" },
+		"a sidecar with its own policy volume":  func(p *corev1.Pod) { p.Spec.Volumes[0].ConfigMap.Name = "my-policy" },
 	}
 }
 
@@ -283,7 +315,7 @@ func TestTheMandatoryPolicyAdmitsOnlyFilteredPodsThatCannotBypassTheFilter(t *te
 
 	for name, mutate := range admittedInAMandatoryNamespace() {
 		t.Run("admits "+name, func(t *testing.T) { //nolint:paralleltest // shares one apiserver
-			subject := injectedPod(t, mandatoryNS)
+			subject := injectedPod(t)
 			mutate(subject)
 
 			err := tryCreate(c, subject)
@@ -298,7 +330,7 @@ func TestTheMandatoryPolicyAdmitsOnlyFilteredPodsThatCannotBypassTheFilter(t *te
 
 	for name, mutate := range refused {
 		t.Run("refuses "+name, func(t *testing.T) { //nolint:paralleltest // shares one apiserver
-			subject := injectedPod(t, mandatoryNS)
+			subject := injectedPod(t)
 			mutate(subject)
 
 			err := tryCreate(c, subject)
@@ -372,7 +404,7 @@ func dryRunUpdate(c client.Client, current *corev1.Pod, subresource bool) error 
 func TestTheMandatoryPolicyGuardsChangesToARunningPod(t *testing.T) {
 	c := startPolicyEnvtest(t)
 
-	running := injectedPod(t, mandatoryNS)
+	running := injectedPod(t)
 
 	err := c.Create(context.Background(), running)
 	if err != nil {
@@ -397,6 +429,35 @@ func TestTheMandatoryPolicyGuardsChangesToARunningPod(t *testing.T) {
 
 			if !tc.allowed && !refusedByThePolicy(err) {
 				t.Fatalf("not refused by the policy: %v", err)
+			}
+		})
+	}
+}
+
+// Kubernetes runs the digest whatever the tag claims, so only a listed one shows the release.
+//
+//nolint:paralleltest // starts a real apiserver and etcd
+func TestTheMandatoryPolicyHoldsTheSidecarToTheListedDigests(t *testing.T) {
+	listed, other := "sha256:"+strings.Repeat("a", 64), "sha256:"+strings.Repeat("b", 64)
+	c := startPolicyEnvtest(t, "sha256:"+strings.Repeat("c", 64), listed)
+
+	for name, tc := range map[string]struct {
+		image    string
+		admitted bool
+	}{
+		"a listed digest":              {"docker.io/g0lab/g0efilter:v0.12.0@" + listed, true},
+		"another digest, newer tag":    {"docker.io/g0lab/g0efilter:v9.9.9@" + other, false},
+		"a tag alone":                  {floorSidecar, false},
+		"a listed digest, another's":   {"quay.io/g0lab/g0efilter:v0.12.0@" + listed, false},
+		"a listed digest, too old tag": {preFloorSidecar + "@" + listed, false},
+	} {
+		t.Run(name, func(t *testing.T) { //nolint:paralleltest // shares one apiserver
+			subject := injectedPod(t)
+			sidecarOf(subject).Image = tc.image
+
+			err := tryCreate(c, subject)
+			if tc.admitted && err != nil || !tc.admitted && !refusedByThePolicy(err) {
+				t.Errorf("admitted %v, want %v: %v", err == nil, tc.admitted, err)
 			}
 		})
 	}
