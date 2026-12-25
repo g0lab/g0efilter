@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # direct-dns.sh [ROOT]: undoes GitHub's hosted-runner egress proxy trial, where it is
 # present, so names resolve to their real addresses. ROOT, for tests, prefixes each path.
+# With RESTORE_DIRECT_DNS=false it changes nothing and only warns.
 #
 # The trial's resolver answers api.github.com with 127.0.0.2, where a proxy of GitHub's
 # dials onward. Behind g0efilter that hop ends each connection before TLS starts, and the
 # filter would judge GitHub's proxy rather than what the workflow asked to reach.
-# https://github.com/actions/runner-images/issues/15583
+# Remove this script, and the action's input, once that trial ends or g0efilter works
+# behind it: https://github.com/actions/runner-images/issues/15583
 set -euo pipefail
 
 ROOT="${1:-}"
@@ -58,6 +60,10 @@ restore() {
 }
 
 present || exit 0
+if [ "${RESTORE_DIRECT_DNS:-true}" = false ]; then
+  echo "::warning::this runner is in GitHub's egress proxy trial and restore-direct-dns is false, so connections to $PROBE may fail; egress is still filtered (https://github.com/actions/runner-images/issues/15583)"
+  exit 0
+fi
 echo "This runner is in GitHub's egress proxy trial, which g0efilter cannot run behind: restoring direct DNS"
 
 if restore; then

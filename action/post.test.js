@@ -12,6 +12,8 @@ const {
   parseLine,
   collectDecisions,
   collectProblems,
+  containerLogs,
+  countGaps,
   decisionLog,
   problemLog,
   problemsSection,
@@ -479,4 +481,32 @@ test("the job log counts the decisions its warnings leave out", () => {
 
 test("the job log says when the filter's logs were lost", () => {
   assert.match(decisionLog("\n"), /could not be read/);
+});
+
+test("logs past the limit are cut short, not lost, and the report says so", () => {
+  const line = "2026-01-02T03:04:05Z WRN https.blocked action=BLOCKED component=https host=denied.example.com";
+  const { raw, truncated } = containerLogs(`yes '${line}' | head -c 2200000`, 1);
+
+  assert.equal(truncated, true);
+  assert.ok(collectDecisions(raw).totals.BLOCKED > 1000);
+  assert.match(decisionLog(raw, countGaps({ truncated })), /Incomplete: only the first 64 MiB/);
+  assert.match(
+    buildSummary(raw, { ignore: IGNORE_NOTHING, gaps: countGaps({ truncated }) }),
+    /These counts are incomplete/,
+  );
+});
+
+test("a log level that hides decisions is named beside the counts", () => {
+  const raw = "2026-01-01T00:00:00Z WRN policy.unknown_keys component=policy";
+
+  for (const level of ["INFO", "debug", "TRACE"]) assert.equal(countGaps({ level }), "");
+  assert.match(countGaps({ level: "warning" }), /allowed decisions/);
+
+  const summary = buildSummary(raw, { ignore: IGNORE_NOTHING, gaps: countGaps({ level: "ERROR" }) });
+  assert.match(summary, /every decision/);
+  assert.doesNotMatch(summary, /No connections were blocked/);
+});
+
+test("a container with no logs to read is not a truncated one", () => {
+  assert.deepEqual(containerLogs("exit 1"), { raw: "", truncated: false });
 });

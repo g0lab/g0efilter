@@ -14,15 +14,25 @@ const { ignoreRulesFromEnv } = require("./ignore.js");
 
 const ANSI = /\x1b\[[0-9;]*m/g;
 
-function containerLogs() {
+const LOGS_MAX_MIB = 64;
+
+// Logs past the limit are cut short rather than lost: truncated says the rest went unread.
+function containerLogs(command = "docker logs g0efilter 2>&1", maxMiB = LOGS_MAX_MIB) {
   try {
-    return execSync("docker logs g0efilter 2>&1", {
-      encoding: "utf8",
-      maxBuffer: 64 * 1024 * 1024,
-    });
-  } catch {
-    return "";
+    return { raw: execSync(command, { encoding: "utf8", maxBuffer: maxMiB * 1024 * 1024 }), truncated: false };
+  } catch (err) {
+    if (err.code === "ENOBUFS") return { raw: String(err.stdout || ""), truncated: true };
+    return { raw: "", truncated: false };
   }
+}
+
+// What the counts leave out, as they come from the filter's log: "" when they are complete.
+function countGaps({ truncated = false, level = process.env["INPUT_LOG-LEVEL"] || "INFO" } = {}) {
+  const gaps = [];
+  if (/^warn(ing)?$/i.test(level)) gaps.push("log-level WARN leaves out allowed decisions");
+  if (/^error$/i.test(level)) gaps.push("log-level ERROR leaves out every decision");
+  if (truncated) gaps.push(`only the first ${LOGS_MAX_MIB} MiB of the log was read`);
+  return gaps.join("; ");
 }
 
 function manifestPath() {
@@ -183,11 +193,15 @@ function problemLog(problems, token = randomUUID()) {
 
 // The log leaves decisions to the summary, so it counts them here: "no warnings" alone
 // would read as nothing blocked, and a filter whose logs were lost as a quiet one.
-function decisionLog(raw) {
+function decisionLog(raw, gaps = countGaps()) {
   if (!raw.trim()) return "g0efilter's logs could not be read, so its decisions are unknown.\n";
 
   const { BLOCKED, AUDIT, ALLOWED } = collectDecisions(raw).totals;
-  return `g0efilter decisions: ${BLOCKED} blocked, ${AUDIT} audited, ${ALLOWED} allowed (listed in the job summary).\n`;
+  return (
+    `g0efilter decisions: ${BLOCKED} blocked, ${AUDIT} audited, ${ALLOWED} allowed (listed in the job summary).` +
+    (gaps ? ` Incomplete: ${gaps}.` : "") +
+    "\n"
+  );
 }
 
 function problemsSection(problems) {
@@ -352,7 +366,10 @@ function heading(manifest, lockdown) {
   return md;
 }
 
-function buildSummary(raw, { lockdown = false, manifest = null, ignore = ignoreRulesFromEnv() } = {}) {
+function buildSummary(
+  raw,
+  { lockdown = false, manifest = null, ignore = ignoreRulesFromEnv(), gaps = countGaps() } = {},
+) {
   const md = heading(manifest, lockdown);
 
   if (!raw.trim()) {
@@ -369,7 +386,9 @@ function buildSummary(raw, { lockdown = false, manifest = null, ignore = ignoreR
   const decisions = collectDecisions(raw);
   let report = md + overview(decisions);
 
-  if (decisions.blocked.length === 0 && decisions.audited.length === 0) {
+  if (gaps) {
+    report += `> These counts are incomplete: ${gaps}.\n\n`;
+  } else if (decisions.blocked.length === 0 && decisions.audited.length === 0) {
     report += "No connections were blocked or audited.\n\n";
   }
 
@@ -423,12 +442,13 @@ function maybeTeardown(lockdown, exec = run) {
 // the summary is a page away.
 function main() {
   const lockdown = process.env["INPUT_LOCKDOWN-RUNNER"] === "true";
-  const raw = containerLogs();
-  const summary = buildSummary(raw, { lockdown, manifest: readManifest() });
+  const { raw, truncated } = containerLogs();
+  const gaps = countGaps({ truncated });
+  const summary = buildSummary(raw, { lockdown, manifest: readManifest(), gaps });
 
   maybeTeardown(lockdown);
 
-  process.stdout.write(decisionLog(raw));
+  process.stdout.write(decisionLog(raw, gaps));
   if (raw.trim()) process.stdout.write(problemLog(collectProblems(raw)));
 
   if (process.env.GITHUB_STEP_SUMMARY) {
@@ -446,6 +466,8 @@ module.exports = {
   parseLine,
   collectDecisions,
   collectProblems,
+  containerLogs,
+  countGaps,
   decisionLog,
   problemLog,
   problemsSection,

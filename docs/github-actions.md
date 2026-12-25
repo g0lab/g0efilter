@@ -35,6 +35,7 @@ for a working example.
 | `log-level` | g0efilter log level | `INFO` |
 | `image` | Container image, or one pinned by digest | The release of the Action's own checkout |
 | `lockdown-runner` | Disable later sudo and Docker access | `false` |
+| `restore-direct-dns` | Undo [GitHub's egress proxy trial](https://github.com/actions/runner-images/issues/15583) on a hosted runner that is in it | `true` |
 | `identity` | Names this runner in alerts and logs | `<owner>/<repo>/<workflow>` |
 | `notification-urls` | Whitespace-separated shoutrrr URLs to alert on | empty |
 | `notification-ignore` | Newline-separated rules for blocks that should not alert or clutter the report, added to the default group | empty |
@@ -57,9 +58,16 @@ would come back through the filter.
 Some GitHub-hosted runners are in a
 [trial of GitHub's own egress proxy](https://github.com/actions/runner-images/issues/15583):
 their resolver answers `api.github.com` with `127.0.0.2`, where a proxy dials onward,
-and behind the filter those connections end before TLS starts. On such a runner, setup
-points DNS back at systemd-resolved and stops the trial's two services
-(`action/direct-dns.sh`), says so in its log, and warns if it could not.
+and behind the filter those connections end before TLS starts. On such a runner, whatever
+the `egress-policy`, setup (`action/direct-dns.sh`):
+
+- removes the trial's `90-egress-proxy.conf` from systemd-resolved and restarts it;
+- stops `egress-dns-resolver.service` and `egress-outbound-proxy.service`;
+- points `/etc/resolv.conf` back at systemd-resolved.
+
+It says so in its log, and warns if it could not. Set `restore-direct-dns: false` to
+leave the runner alone and only be warned. This goes away once the trial does, or once
+g0efilter works behind it.
 
 > [!NOTE]
 > Only GitHub-hosted Ubuntu runners are supported. Later containers are filtered
@@ -89,8 +97,14 @@ The post step then writes an egress report to the job summary:
 - every allowed host that was reached, collapsed;
 - the full allowlist, split into workflow entries and the baseline.
 
-The report is written even when nothing was blocked. The counts always cover every
-decision, including the blocks folded away by `notification-ignore`.
+The report is written even when nothing was blocked. The counts come from the filter's
+log, and include the blocks folded away by `notification-ignore`. They leave out:
+
+- connections straight to an allowed IP, which are logged only at `log-level: DEBUG`;
+- allowed decisions at `WARN`, and every decision at `ERROR`;
+- anything past the first 64 MiB of log.
+
+The report and the job log say when either of the last two applies.
 
 The post step also prints those warnings and errors to the job log, in a collapsed
 `g0efilter logged ...` group, and a line counting the blocked, audited and allowed
@@ -100,9 +114,9 @@ the summary.
 The default image is the release of the Action's own checkout, so a commit pin is
 as exact as a tag, and `@v0` or `@main` follow the newest release. To follow the
 newest image whatever the pin, set `image: docker.io/g0lab/g0efilter:latest`. A
-branch can briefly name a release whose image is not published yet; the step then
-runs `:latest`. Any other pull failure is retried twice, then fails the step, so a
-pin never runs a different release.
+release image that cannot be pulled fails the step, so a pin never runs a different
+release. `@main` can briefly name a release whose image is not published yet: pin a
+release instead, or set `image`.
 
 `:latest` moves to each new release, so one workflow can run a different filter
 from one run to the next. The step warns whenever the image it runs follows

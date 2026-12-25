@@ -28,6 +28,7 @@ const res = spawnSync("bash", [path.join(__dirname, "setup.sh")], {
     LOG_LEVEL: input("log-level", "INFO"),
     G0EFILTER_IMAGE: input("image"),
     LOCKDOWN_RUNNER: input("lockdown-runner", "false"),
+    RESTORE_DIRECT_DNS: input("restore-direct-dns", "true"),
     IDENTITY: input("identity"),
     NOTIFICATION_URLS: notificationUrls,
     NOTIFICATION_IGNORE: ignoreListFromEnv().join("\n"),

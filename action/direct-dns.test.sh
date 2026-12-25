@@ -96,6 +96,15 @@ check "a restored runner is not warned about" quiet "::warning::"
 run
 check "a second run finds nothing to undo" test -z "$out"
 
+runner trial
+run RESTORE_DIRECT_DNS=false
+check "told not to restore direct DNS, it changes nothing" test ! -e "$state/sudo.log"
+check "told not to restore direct DNS, it warns" says "::warning::this runner is in GitHub's egress proxy trial"
+
+runner plain
+run RESTORE_DIRECT_DNS=false
+check "told not to restore direct DNS outside the trial, it is silent" untouched
+
 # Each sign alone is enough: the trial has already changed how it is set up once.
 runner plain
 touch "$state/egress-outbound-proxy.service"

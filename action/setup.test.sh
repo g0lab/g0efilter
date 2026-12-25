@@ -74,7 +74,7 @@ case "$1" in
       echo 'Error response from daemon: Get "https://registry-1.docker.io/v2/": net/http: TLS handshake timeout' >&2
       exit 1
     fi
-    if [ -n "${DOCKER_NO_IMAGE:-}" ] || { [ -n "${DOCKER_NO_RELEASE:-}" ] && [[ "${!#}" != *:latest ]]; }; then
+    if [ -n "${DOCKER_NO_IMAGE:-}" ]; then
       echo "Error response from daemon: manifest for ${!#} not found: manifest unknown: manifest unknown" >&2
       exit 1
     fi ;;
@@ -143,6 +143,7 @@ run_setup() {
 # Reject paths exit 1 before touching docker.
 run_setup 1 "mode must be" "invalid mode rejected" FILTER_MODE=bogus
 run_setup 1 "egress-policy must be" "invalid egress-policy rejected" EGRESS_POLICY=bogus
+run_setup 1 "restore-direct-dns must be" "invalid restore-direct-dns rejected" RESTORE_DIRECT_DNS=no
 run_setup 1 "log-level must be" "invalid log-level rejected" LOG_LEVEL=verbose
 run_setup 1 "lockdown-runner must be" "invalid lockdown-runner rejected" LOCKDOWN_RUNNER=maybe
 run_setup 1 "notification-ignore-default must be" "invalid notification-ignore-default rejected" NOTIFICATION_IGNORE_DEFAULT=no
@@ -272,8 +273,10 @@ digest="registry.example/g0efilter@sha256:$(printf 'a%.0s' {1..64})"
 expect "an image input, a digest included, is run as given and never pulled first" \
   test "$(image_run G0EFILTER_IMAGE="$digest" DOCKER_NO_IMAGE=1)" = "$digest"
 
-expect "a release image the registry has not published runs the newest release meanwhile" \
-  test "$(image_run DOCKER_NO_RELEASE=1)" = "docker.io/g0lab/g0efilter:latest"
+expect "a release image the registry has not published fails the step" \
+  refuses "$release_image is not published, so egress filtering is NOT active" "$SETUP" DOCKER_NO_IMAGE=1
+expect "a release image the registry has not published is asked for once and never replaced" \
+  test "$(awk '$1 == "pull" || $1 == "run" { print $NF }' "$WORK/docker.log")" = "$release_image"
 
 expect "a release image that fails to pull twice, then pulls, runs the release itself" \
   test "$(image_run DOCKER_PULL_FAILS=2)" = "$release_image"
@@ -284,9 +287,6 @@ expect "a release image that keeps failing to pull fails the step with docker's 
 expect "a release image that keeps failing to pull is tried three times and never replaced" \
   test "$(awk '$1 == "pull" || $1 == "run" { print $NF }' "$WORK/docker.log")" = \
   "$(printf '%s\n' "$release_image" "$release_image" "$release_image")"
-
-expect "with neither image published, the action fails saying so" \
-  refuses "could not pull docker.io/g0lab/g0efilter:latest" "$SETUP" DOCKER_NO_IMAGE=1
 
 # A commit pin or a floating tag hides the release, so the log names what actually runs.
 repo_digest="g0lab/g0efilter@sha256:$(printf 'a%.0s' {1..64})"
@@ -335,10 +335,8 @@ manifest_field() {
   sed -E "s/.*\"$field\":\"([^\"]*)\".*/\\1/" "$WORK/tmp/g0efilter/policy-manifest.json"
 }
 
-# The report names what ran, not what was asked for: a fallback changes the image,
-# and a tag can move, so the digest is the started container's.
-expect "the report names the image the fallback ran, not the release it asked for" \
-  test "$(manifest_field image DOCKER_NO_RELEASE=1)" = "docker.io/g0lab/g0efilter:latest"
+# The report names what ran: a tag can move, so the digest is the started container's.
+expect "the report names the release image the action ran" test "$(manifest_field image)" = "$release_image"
 expect "the report names the digest of the image that started" \
   test "$(manifest_field digest)" = "$repo_digest"
 expect "of several repo digests, the report names the one in the image's own repository" \
@@ -351,8 +349,6 @@ latest_warning="follows :latest, which moves to each new release"
 for image in docker.io/g0lab/g0efilter:latest docker.io/g0lab/g0efilter registry.example:5000/g0efilter; do
   run_setup 0 "$image $latest_warning" "running $image warns that it follows :latest" G0EFILTER_IMAGE="$image"
 done
-run_setup 0 "docker.io/g0lab/g0efilter:latest $latest_warning" \
-  "the fallback to :latest for an unpublished release warns that it follows :latest" DOCKER_NO_RELEASE=1
 for image in "docker.io/g0lab/g0efilter:latest@sha256:$(printf 'a%.0s' {1..64})" docker.io/g0lab/g0efilter:v1.2.3 \
   registry.example:5000/g0efilter:dev; do
   out="$(env -i PATH="$WORK/bin:/usr/bin:/bin" RUNNER_TEMP="$WORK/tmp" G0EFILTER_IMAGE="$image" bash "$SETUP" 2>&1)"

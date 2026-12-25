@@ -46,6 +46,11 @@ case "$LOCKDOWN" in
   *) echo "::error::lockdown-runner must be 'true' or 'false' (got '$LOCKDOWN')"; exit 1 ;;
 esac
 
+case "${RESTORE_DIRECT_DNS:-true}" in
+  true|false) ;;
+  *) echo "::error::restore-direct-dns must be 'true' or 'false' (got '$RESTORE_DIRECT_DNS')"; exit 1 ;;
+esac
+
 case "${NOTIFICATION_IGNORE_DEFAULT:-true}" in
   true|false) ;;
   *) echo "::error::notification-ignore-default must be 'true' or 'false' (got '$NOTIFICATION_IGNORE_DEFAULT')"; exit 1 ;;
@@ -275,17 +280,14 @@ pull() {
   return 1
 }
 
-# SECURITY: only an unpublished release runs :latest instead, which a branch reaches
-# between a release pull request and its release. Any other pull failure stops here,
-# so a pinned action never silently runs a different release.
+# SECURITY: a release image that cannot be pulled stops here and is never replaced, so a
+# pinned action never silently runs a different release.
 if [ "$DEFAULT_IMAGE" = true ] && ! docker image inspect "$IMAGE" > /dev/null 2>&1; then
   pulled=0
   pull "$IMAGE" || pulled=$?
   if [ "$pulled" -eq 2 ]; then
-    echo "::warning::$IMAGE is not published yet; running docker.io/g0lab/g0efilter:latest meanwhile"
-    IMAGE="docker.io/g0lab/g0efilter:latest"
-    pulled=0
-    pull "$IMAGE" || pulled=$?
+    echo "::error::$IMAGE is not published, so egress filtering is NOT active: a branch can name a release shortly before it is out; pin the action to a release, or set the image input"
+    exit 1
   fi
   if [ "$pulled" -ne 0 ]; then
     echo "::error::could not pull $IMAGE, so egress filtering is NOT active: $PULL_ERROR"
@@ -315,8 +317,7 @@ repository() {
   printf '%s' "${ref#library/}"
 }
 
-# started_digest: what the container runs, by content, since a tag can move and the
-# fallback above can change IMAGE. A repo digest of IMAGE's repository, else any,
+# started_digest: what the container runs, by content, since a tag can move. A repo digest of IMAGE's repository, else any,
 # else the image ID of a local build.
 started_digest() {
   local id digests digest
