@@ -20,17 +20,17 @@
 </section>
 
 <section aria-labelledby="active">
-<h2 id="active">Grants in force</h2>
+<h2 id="active">Active approvals</h2>
 {{if .Active}}
 <ul class="items">
 {{range .Active}}<li>
 <h3><a href="/requests/{{.RequestID}}">{{.Host}}</a></h3>
-<p>{{.Workload}} may reach <code>{{.Destination}}</code> for another {{.Left}}, until {{.Expires}}.</p>
+<p>{{.Workload}} is approved for <code>{{.Destination}}</code> for another {{.Left}}, until {{.Expires}}.</p>
 <p class="note">Approved by {{.Approver}}.</p>
 <form method="post" action="/grants/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button type="submit" class="danger">Revoke<span class="hidden"> {{.Host}} for {{.Workload}}</span></button></form>
 </li>
 {{end}}</ul>
-{{else}}<p>No grants are in force.</p>{{end}}
+{{else}}<p>No approvals are active.</p>{{end}}
 </section>
 
 <section aria-labelledby="recent">

@@ -71,7 +71,7 @@ type Grant struct {
 	Entry string `json:"entry,omitempty"`
 }
 
-// GrantSet is the signed list of a workload's grants in force, replaced whole
+// GrantSet is the signed list of a workload's active grants, replaced whole
 // on every change so a revocation needs no separate message.
 type GrantSet struct {
 	Issuer   string `json:"iss"`

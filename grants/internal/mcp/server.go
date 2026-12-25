@@ -46,6 +46,7 @@ const (
 	codeInvalidRequest = -32600
 	codeMethodNotFound = -32601
 	codeInvalidParams  = -32602
+	codeBusy           = -32000 // the first of the range left to servers
 )
 
 //nolint:gochecknoglobals // a fixed reply
@@ -256,19 +257,34 @@ func (s *Server) handleLine(ctx context.Context, line []byte, calls chan<- func(
 		return w.write(s.answer(ctx, line))
 	}
 
-	select {
-	case <-ctx.Done():
-	case calls <- s.queued(ctx, line, msg.ID):
+	ctx, done, fresh := s.cancelable(ctx, msg.ID)
+	if !fresh {
+		return w.write(refusal(msg.ID, codeInvalidRequest, "a call with this id is still waiting"))
 	}
 
-	return nil
+	// Never waits for room: this loop also reads the cancellation that would make some.
+	select {
+	case calls <- s.queued(ctx, done, line):
+		return nil
+	default:
+		done()
+
+		return w.write(refusal(msg.ID, codeBusy, "too many calls are waiting; try again once one is answered"))
+	}
+}
+
+// refusal answers a call that never runs. A batch, which has no id, gets null.
+func refusal(id json.RawMessage, code int, why string) response {
+	if len(id) == 0 {
+		id = nullID
+	}
+
+	return response{JSONRPC: jsonrpcVersion, ID: id, Error: &rpcError{code, why}}
 }
 
 // queued answers line when its turn comes. A client has stopped listening for a
 // call it canceled, so that yields no reply.
-func (s *Server) queued(ctx context.Context, line []byte, id json.RawMessage) func() any {
-	ctx, done := s.cancelable(ctx, id)
-
+func (s *Server) queued(ctx context.Context, done func(), line []byte) func() any {
 	return func() any {
 		defer done()
 
@@ -285,15 +301,22 @@ func (s *Server) queued(ctx context.Context, line []byte, id json.RawMessage) fu
 	}
 }
 
-// cancelable returns the context of the call named id, which cancel ends.
-func (s *Server) cancelable(ctx context.Context, id json.RawMessage) (context.Context, func()) {
+// cancelable returns the context of the call named id, which cancel ends, or false
+// while an earlier call of that name is unanswered.
+func (s *Server) cancelable(ctx context.Context, id json.RawMessage) (context.Context, func(), bool) {
 	ctx, stop := context.WithCancel(ctx)
 	if len(id) == 0 {
-		return ctx, stop
+		return ctx, stop, true
 	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if _, taken := s.calls[string(id)]; taken {
+		stop()
+
+		return ctx, stop, false
+	}
 
 	s.calls[string(id)] = stop
 
@@ -304,7 +327,7 @@ func (s *Server) cancelable(ctx context.Context, id json.RawMessage) (context.Co
 		defer s.mu.Unlock()
 
 		delete(s.calls, string(id))
-	}
+	}, true
 }
 
 func (s *Server) cancel(params json.RawMessage) {

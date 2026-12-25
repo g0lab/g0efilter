@@ -175,8 +175,9 @@ func newWebService(t *testing.T, idp *fakeIDP) *Service {
 
 	cfg := &Config{
 		PublicURL: "https://grants.example.test", SigningKeyFile: filepath.Join(dir, "signing.pem"),
-		OIDC:    &OIDCConfig{Issuer: issuer, ClientID: clientID, GroupsClaim: "groups"},
-		Issuers: []IssuerConfig{{Name: "k8s", Issuer: "https://k8s.example.test", Audience: "grants"}},
+		OIDC:     &OIDCConfig{Issuer: issuer, ClientID: clientID, GroupsClaim: "groups"},
+		Defaults: defaultLimits(),
+		Issuers:  []IssuerConfig{{Name: "k8s", Issuer: "https://k8s.example.test", Audience: "grants"}},
 		Workloads: []WorkloadConfig{
 			{Name: "agent-one", Issuer: "k8s", Subject: "sa:one", Approvers: []string{"email:alice@example.com"}},
 			{Name: "agent-two", Issuer: "k8s", Subject: "sa:two", Approvers: []string{"group:platform"}},

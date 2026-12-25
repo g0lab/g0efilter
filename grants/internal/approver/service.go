@@ -137,7 +137,7 @@ func (s *Service) submit(req wire.Request) (wire.RequestStatus, bool, error) {
 		minutes = s.cfg.choices(w)[0]
 	}
 
-	r, created, err := s.store.create(w.Name, tgt, min(minutes, w.MaxMinutes), reason, s.cfg.Defaults, s.now())
+	r, created, err := s.store.create(w.Name, tgt, min(minutes, w.maxMinutes), reason, s.cfg.Defaults, s.now())
 	if err != nil {
 		s.logWrite(err)
 
@@ -231,8 +231,8 @@ func (s *Service) decide(id, actor string, approve bool, minutes int, message st
 		d.minutes = r.Minutes
 	}
 
-	if d.minutes > w.MaxMinutes {
-		return wire.RequestStatus{}, fmt.Errorf("%w: at most %d minutes for %s", errInvalid, w.MaxMinutes, w.Name)
+	if d.minutes > w.maxMinutes {
+		return wire.RequestStatus{}, fmt.Errorf("%w: at most %d minutes for %s", errInvalid, w.maxMinutes, w.Name)
 	}
 
 	err := s.permitted(w, r.Target)

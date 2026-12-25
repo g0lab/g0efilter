@@ -56,7 +56,7 @@ func New(addr string) (*Client, error) {
 			},
 		}
 
-		return &Client{base: "http://relay", http: &http.Client{Transport: transport}}, nil
+		return &Client{base: "http://relay", http: &http.Client{Transport: transport, CheckRedirect: noRedirect}}, nil
 	}
 
 	u, err := url.Parse(addr)
@@ -64,8 +64,12 @@ func New(addr string) (*Client, error) {
 		return nil, fmt.Errorf("%w: %q", errAddress, addr)
 	}
 
-	return &Client{base: strings.TrimSuffix(addr, "/"), http: &http.Client{}}, nil
+	return &Client{base: strings.TrimSuffix(addr, "/"), http: &http.Client{CheckRedirect: noRedirect}}, nil
 }
+
+// noRedirect hands back a redirect as the answer: a relay never sends one, and a
+// request says where a workload wants to go.
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // Request asks for a destination.
 func (c *Client) Request(ctx context.Context, r wire.Request) (wire.RequestStatus, error) {
@@ -164,7 +168,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, timeout 
 		return fmt.Errorf("read relay answer: %w", err)
 	}
 
-	if resp.StatusCode >= http.StatusBadRequest {
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var e wire.Error
 		if json.Unmarshal(data, &e) != nil || e.Error == "" {
 			e.Error = resp.Status

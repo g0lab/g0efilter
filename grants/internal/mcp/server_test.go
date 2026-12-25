@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -422,6 +423,54 @@ func TestACancelledCallMakesWayForTheNext(t *testing.T) {
 
 	if reply := l.reply(); reply["id"] != float64(4) {
 		t.Errorf("reply = %v, want the next call's and none to the canceled one", reply)
+	}
+}
+
+// The queue holds 64 calls behind the one waiting for its decision.
+func TestAFullQueueRefusesTheNextCallAndStillTakesCancellations(t *testing.T) {
+	t.Parallel()
+
+	l := startLive(t.Context(), t)
+	l.send(callRequest(`{"host":"api.example.com","reason":"x"}`))
+	within(t, "the first call to wait", l.relay.waiting)
+
+	list := func(id int) string {
+		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"list_egress_grants"}}`, id)
+	}
+
+	for id := 100; id < 164; id++ {
+		l.send(list(id))
+	}
+
+	l.send(list(164))
+
+	reply := l.reply()
+	if e, _ := reply["error"].(map[string]any); reply["id"] != float64(164) || e["code"] != float64(-32000) {
+		t.Fatalf("reply = %v, want the call past the queue refused as busy", reply)
+	}
+
+	for _, id := range []int{100, 3} { // one queued, then the one running
+		//nolint:misspell // MCP's name
+		l.send(fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":%d}}`, id))
+	}
+
+	if reply := l.reply(); reply["id"] != float64(101) {
+		t.Errorf("reply = %v, want the first call not canceled", reply)
+	}
+}
+
+func TestACallReusingAWaitingCallsIDIsRefused(t *testing.T) {
+	t.Parallel()
+
+	l := startLive(t.Context(), t)
+	l.send(callRequest(`{"host":"api.example.com","reason":"x"}`))
+	within(t, "the first call to wait", l.relay.waiting)
+
+	l.send(callRequest(`{"host":"other.example.com","reason":"x"}`))
+
+	reply := l.reply()
+	if e, _ := reply["error"].(map[string]any); e["code"] != float64(-32600) {
+		t.Errorf("reply = %v, want the repeated id refused", reply)
 	}
 }
 

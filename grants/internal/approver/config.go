@@ -109,8 +109,10 @@ type WorkloadConfig struct {
 	Subject    string            `yaml:"subject"`
 	Claims     map[string]string `yaml:"claims"`
 	Approvers  []string          `yaml:"approvers"`
-	MaxMinutes int               `yaml:"maxMinutes"`
+	MaxMinutes *int              `yaml:"maxMinutes"`
 	Ports      []string          `yaml:"ports"`
+
+	maxMinutes int
 }
 
 // NotifyConfig tells approvers about new requests.
@@ -140,7 +142,8 @@ func LoadConfig(path string) (*Config, error) {
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 
-	var cfg Config
+	// Set before decoding, so a limit written as 0 is refused rather than read as unset.
+	cfg := Config{Defaults: defaultLimits()}
 
 	err = dec.Decode(&cfg)
 	if err != nil {
@@ -158,7 +161,7 @@ func LoadConfig(path string) (*Config, error) {
 func (c *Config) validate() error {
 	checks := []func() error{
 		c.validatePublicURL, c.validateOIDC, c.validateServing,
-		func() error { return c.Defaults.normalise(Limits{}) },
+		c.Defaults.normalise,
 		c.validateIssuers, c.validateNever,
 		func() error { return validApprovers(c.Approvers) },
 		c.validateWorkloads,
@@ -324,14 +327,19 @@ func (c *Config) validateWorkload(w *WorkloadConfig) error {
 		return fmt.Errorf("%w: workload %s has no approvers", errConfig, w.Name)
 	}
 
-	limits := Limits{MaxMinutes: w.MaxMinutes, Ports: w.Ports}
+	limits := c.Defaults
+	limits.Ports = firstList(w.Ports, limits.Ports)
 
-	err = limits.normalise(c.Defaults)
+	if w.MaxMinutes != nil {
+		limits.MaxMinutes = *w.MaxMinutes
+	}
+
+	err = limits.normalise()
 	if err != nil {
 		return fmt.Errorf("workload %s: %w", w.Name, err)
 	}
 
-	w.MaxMinutes, w.Ports = limits.MaxMinutes, limits.Ports
+	w.maxMinutes, w.Ports = limits.MaxMinutes, limits.Ports
 
 	return nil
 }
@@ -349,16 +357,17 @@ func validApprovers(approvers []string) error {
 	return nil
 }
 
-// normalise fills unset limits from base, then from the built-in defaults, and
-// checks the result.
-func (l *Limits) normalise(base Limits) error {
-	l.MaxMinutes = firstSet(l.MaxMinutes, base.MaxMinutes, defaultMaxMinutes)
-	l.MaxPending = firstSet(l.MaxPending, base.MaxPending, defaultMaxPending)
-	l.MaxPerHour = firstSet(l.MaxPerHour, base.MaxPerHour, defaultMaxPerHour)
-	l.Ports = firstList(l.Ports, base.Ports, defaultPorts)
-	l.Choices = firstList(l.Choices, base.Choices, defaultChoices)
+func defaultLimits() Limits {
+	return Limits{MaxMinutes: defaultMaxMinutes, MaxPending: defaultMaxPending, MaxPerHour: defaultMaxPerHour}
+}
 
-	err := l.parseLifetime(base)
+// normalise fills unset lists and the lifetime from the built-in defaults, and checks
+// the result.
+func (l *Limits) normalise() error {
+	l.Ports = firstList(l.Ports, defaultPorts)
+	l.Choices = firstList(l.Choices, defaultChoices)
+
+	err := l.parseLifetime()
 	if err != nil {
 		return err
 	}
@@ -383,8 +392,8 @@ func (l *Limits) normalise(base Limits) error {
 	return nil
 }
 
-func (l *Limits) parseLifetime(base Limits) error {
-	l.requestLifetime = base.requestLifetime
+func (l *Limits) parseLifetime() error {
+	l.requestLifetime = defaultRequestLifetime
 
 	if l.RequestLifetime != "" {
 		lifetime, err := time.ParseDuration(l.RequestLifetime)
@@ -395,21 +404,7 @@ func (l *Limits) parseLifetime(base Limits) error {
 		l.requestLifetime = lifetime
 	}
 
-	if l.requestLifetime == 0 {
-		l.requestLifetime = defaultRequestLifetime
-	}
-
 	return nil
-}
-
-func firstSet(values ...int) int {
-	for _, v := range values {
-		if v != 0 {
-			return v
-		}
-	}
-
-	return 0
 }
 
 func firstList[T any](lists ...[]T) []T {
@@ -446,9 +441,9 @@ func (c *Config) workload(name string) (*WorkloadConfig, bool) {
 
 // choices are the grant lengths offered for w, never above its maximum.
 func (c *Config) choices(w *WorkloadConfig) []int {
-	out := slices.DeleteFunc(slices.Clone(c.Defaults.Choices), func(m int) bool { return m > w.MaxMinutes })
+	out := slices.DeleteFunc(slices.Clone(c.Defaults.Choices), func(m int) bool { return m > w.maxMinutes })
 	if len(out) == 0 {
-		out = []int{w.MaxMinutes}
+		out = []int{w.maxMinutes}
 	}
 
 	return out

@@ -31,8 +31,8 @@
 {{end}}
 {{with .Grant}}
 <section class="decide" aria-labelledby="grant">
-<h2 id="grant">In force for another {{.Left}}</h2>
-<p>It lapses by itself at {{.Expires}}. Revoking stops new connections; open ones continue.</p>
+<h2 id="grant">Approved for another {{.Left}}</h2>
+<p>It lapses by itself at {{.Expires}}. Revoking stops new connections once the workload's relay next syncs, at the latest within five minutes; open ones continue.</p>
 <form method="post" action="/grants/{{.ID}}/revoke">
 <input type="hidden" name="csrf" value="{{$.CSRF}}">
 <button type="submit" class="danger">Revoke now</button>

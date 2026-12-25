@@ -118,10 +118,10 @@ paths:
   /v1/workloads/{name}/grantset:
     get:
       operationId: getGrantSet
-      summary: The workload's signed grants in force
+      summary: The workload's signed, active grants
       description: >
         A compact JWS (EdDSA, typ g0efilter-grantset+jwt) whose payload lists
-        the grants in force and echoes nonce, so a recorded set cannot be
+        the active grants and echoes nonce, so a recorded set cannot be
         replayed. With after, waits until the set's version passes it. The set
         expires five minutes after it is signed.
       parameters:

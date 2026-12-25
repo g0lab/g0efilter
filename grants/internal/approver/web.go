@@ -122,7 +122,7 @@ func outcome(r request, g *grant, now time.Time) string {
 	switch r.Status {
 	case wire.StatusApproved:
 		if g.active(now) {
-			return "Approved by " + r.DecidedBy + ", in force"
+			return "Approved by " + r.DecidedBy + " until " + clock(g.Expires)
 		}
 
 		return "Approved by " + r.DecidedBy + ", now lapsed"
