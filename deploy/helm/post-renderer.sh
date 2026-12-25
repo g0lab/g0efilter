@@ -32,7 +32,7 @@ cat >"$WORK/rendered.yaml"
 # referenced relatively. Remote refs are passed through untouched.
 REF="$COMPONENT"
 if [ -d "$COMPONENT" ]; then
-	cp -r "$COMPONENT" "$WORK/component"
+	cp -R "$COMPONENT" "$WORK/component"
 	REF="./component"
 fi
 

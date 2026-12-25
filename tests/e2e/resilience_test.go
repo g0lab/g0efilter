@@ -1,7 +1,9 @@
 package e2e_test
 
 import (
+	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -32,7 +34,7 @@ func TestPhase21Resilience(t *testing.T) {
 
 	mark := s.AgentLogMark(t)
 
-	sendHostileInput(t, s)
+	sendHostileInput(t, s, mode)
 	churnPolicyReloads(t, s)
 	refusePolicies(t, s)
 
@@ -42,47 +44,104 @@ func TestPhase21Resilience(t *testing.T) {
 	assertProcessSurvived(t, s, mark)
 }
 
+// hostilePayload is malformed input to one of the agent's parsers, as printf reads it.
 type hostilePayload struct {
-	name    string
-	command string
+	proto, bytes string
+	// answered means the DNS proxy replies, with an error, rather than dropping it.
+	answered bool
 }
 
 func hostilePayloads() []hostilePayload {
 	return []hostilePayload{
-		{"truncated TLS record", `printf '\x16\x03\x01\xff\xff\x01' | nc -w2 probe.g0lab.com 443`},
-		{
-			"TLS record with oversized extensions",
-			`printf '\x16\x03\x01\x00\x05\x01\x00\xff\xfa\x00' | nc -w2 probe.g0lab.com 443`,
-		},
-		{"empty HTTP request line", `printf '\r\n\r\n' | nc -w2 probe.g0lab.com 80`},
-		{"unterminated HTTP header block", `printf 'GET / HTTP/1.1\r\nHost: ' | nc -w2 probe.g0lab.com 80`},
-		{"binary garbage as an HTTP request", `printf '\x00\x01\x02\x03\xff\xfe\xfd' | nc -w2 probe.g0lab.com 80`},
-		{
-			"DNS header with a missing question",
-			`printf '\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00' | nc -u -w2 1.1.1.1 53`,
-		},
-		{"two-byte DNS message", `printf '\x00\x00' | nc -u -w2 1.1.1.1 53`},
-		{
-			"DNS query with an overlong label",
-			`printf '\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\xff' | nc -u -w2 1.1.1.1 53`,
-		},
+		// Truncated, then oversized extensions.
+		{"https", `\x16\x03\x01\xff\xff\x01`, false},
+		{"https", `\x16\x03\x01\x00\x05\x01\x00\xff\xfa\x00`, false},
+		// An empty request line, an unterminated header block, then binary.
+		{"http", `\r\n\r\n`, false},
+		{"http", `GET / HTTP/1.1\r\nHost: `, false},
+		{"http", `\x00\x01\x02\x03\xff\xfe\xfd`, false},
+		// A header with no question, two bytes, then an overlong label.
+		{"dns", `\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00`, true},
+		{"dns", `\x00\x00`, false},
+		{"dns", `\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\xff`, true},
 	}
 }
 
-func sendHostileInput(t *testing.T, s *harness.Stack) {
+func sendHostileInput(t *testing.T, s *harness.Stack, mode harness.FilterMode) {
 	t.Helper()
 
-	for round := range 3 {
-		for _, payload := range hostilePayloads() {
-			res := s.ExecTester(t, "sh", "-lc", payload.command+" >/dev/null 2>&1 || true")
-			if res.Err != nil {
-				t.Fatalf("round %d, %s: %v", round, payload.name, res.Err)
-			}
+	const rounds = 3
+
+	to := map[string]string{
+		"https": "nc -w2 probe.g0lab.com 443", "http": "nc -w2 probe.g0lab.com 80", "dns": "nc -u -w2 1.1.1.1 53",
+	}
+	sent := map[string]int{}
+
+	// Together, as each waits out its own timeout for an answer that never comes, and each
+	// printing how many bytes came back.
+	var together strings.Builder
+
+	for _, payload := range hostilePayloads() {
+		fmt.Fprintf(&together, "(echo \"%s $(printf '%s' | %s 2>/dev/null | wc -c)\") & ",
+			payload.proto, payload.bytes, to[payload.proto])
+
+		sent[payload.proto] += rounds
+		if payload.answered {
+			sent["answered"] += rounds
 		}
 	}
 
+	mark := s.AgentLogMark(t)
+	answered := 0
+
+	for range rounds {
+		answered += dnsAnswers(s.ExecTester(t, "sh", "-lc", together.String()+"wait").Output)
+	}
+
+	assertHostileInputWasParsed(t, s, mode, mark, sent, answered)
+
 	s.ExecTester(t, "sh", "-lc",
 		"for i in $(seq 1 20); do nc -w1 -z probe.g0lab.com 443 >/dev/null 2>&1 || true; done")
+}
+
+// dnsAnswers counts the DNS payloads that got at least a header back.
+func dnsAnswers(output string) int {
+	answers := 0
+
+	for line := range strings.Lines(output) {
+		size, isDNS := strings.CutPrefix(strings.TrimSpace(line), "dns ")
+
+		bytes, err := strconv.Atoi(strings.TrimSpace(size))
+		if isDNS && err == nil && bytes >= 12 {
+			answers++
+		}
+	}
+
+	return answers
+}
+
+// assertHostileInputWasParsed fails when the agent never saw the payloads, which would
+// make surviving them mean nothing. Each mode proxies, and so parses, its own protocols.
+func assertHostileInputWasParsed(
+	t *testing.T, s *harness.Stack, mode harness.FilterMode, mark harness.LogMark, sent map[string]int, answered int,
+) {
+	t.Helper()
+
+	if mode != harness.FilterModeHTTPS {
+		if answered != sent["answered"] {
+			t.Errorf("the DNS proxy answered %d of %d malformed queries it should refuse", answered, sent["answered"])
+		}
+
+		return
+	}
+
+	for proto, event := range map[string]string{"https": "https.peek_failed", "http": "http.blocked"} {
+		harness.Eventually(t, 15*time.Second, 500*time.Millisecond, func() (bool, string) {
+			seen := s.AgentEventCountSince(t, mark, harness.EventMatcher{Event: event})
+
+			return seen >= sent[proto], fmt.Sprintf("%d %s events for %d malformed payloads", seen, event, sent[proto])
+		})
+	}
 }
 
 func churnPolicyReloads(t *testing.T, s *harness.Stack) {

@@ -177,48 +177,40 @@ func TestDockerHubReadmeRefusesAURLSedWouldInterpret(t *testing.T) {
 	}
 }
 
+// commitFiles commits new content for each file in dir and returns the commit's hash.
+func commitFiles(t *testing.T, dir, message string, files ...string) string {
+	t.Helper()
+
+	for _, file := range files {
+		path := filepath.Join(dir, file)
+
+		err := os.MkdirAll(filepath.Dir(path), 0o750)
+		if err == nil {
+			err = os.WriteFile(path, []byte(message+"\n"), 0o600)
+		}
+
+		if err != nil {
+			t.Fatalf("write %s: %v", file, err)
+		}
+	}
+
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", message)
+
+	return gitIn(t, dir, "rev-parse", "HEAD")
+}
+
 // gitRepo makes a repository of made-up commits, one per file list, and returns its
 // directory and each commit's hash.
 func gitRepo(t *testing.T, commits ...[]string) (string, []string) {
 	t.Helper()
 
 	dir := t.TempDir()
-	git := func(args ...string) string {
-		base := []string{
-			"-C", dir, "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null",
-			"-c", "user.name=Example", "-c", "user.email=dev@example.com",
-		}
-
-		//nolint:gosec // git with test-chosen arguments
-		out, err := exec.CommandContext(t.Context(), "git", append(base, args...)...).CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-
-		return strings.TrimSpace(string(out))
-	}
-
-	git("init", "-q")
+	gitIn(t, dir, "init", "-q")
 
 	hashes := make([]string, 0, len(commits))
-
 	for i, files := range commits {
-		for _, file := range files {
-			path := filepath.Join(dir, file)
-
-			err := os.MkdirAll(filepath.Dir(path), 0o750)
-			if err == nil {
-				err = os.WriteFile(path, []byte(fmt.Sprintf("change %d\n", i)), 0o600)
-			}
-
-			if err != nil {
-				t.Fatalf("write %s: %v", file, err)
-			}
-		}
-
-		git("add", "-A")
-		git("commit", "-q", "--allow-empty", "-m", fmt.Sprintf("change %d", i))
-		hashes = append(hashes, git("rev-parse", "HEAD"))
+		hashes = append(hashes, commitFiles(t, dir, fmt.Sprintf("change %d", i), files...))
 	}
 
 	return dir, hashes
@@ -235,6 +227,9 @@ func TestE2ERelevanceJudgesAPullRequestByTheSuitesPaths(t *testing.T) {
 		{"agent code", []string{"agent/filter/a.go"}, "true"},
 		{"the workspace file", []string{"go.work"}, "true"},
 		{"the workflow itself", []string{".github/workflows/test.yaml"}, "true"},
+		{"the script that runs a shard", []string{".github/scripts/e2e-shard.sh"}, "true"},
+		{"the script that judges the results", []string{".github/scripts/suite-result.sh"}, "true"},
+		{"what the images leave out", []string{".dockerignore"}, "true"},
 		{"a Kubernetes example", []string{"examples/kubernetes/pod.yaml"}, "true"},
 		{"docs only", []string{"docs/a.md", "README.md"}, "false"},
 		{"a lookalike directory", []string{"agentx/a.go", "examples/github/a.yaml"}, "false"},
@@ -272,6 +267,7 @@ func TestActionRelevanceJudgesAPullRequestByTheActionsPaths(t *testing.T) {
 		{"the action's metadata", []string{"action.yml"}, "true"},
 		{"the agent it runs", []string{"agent/filter/a.go"}, "true"},
 		{"the image it builds", []string{"tests/e2e/compose.build.yaml"}, "true"},
+		{"what the image leaves out", []string{".dockerignore"}, "true"},
 		{"the controller", []string{"controller/main.go"}, "false"},
 		{"other e2e files", []string{"tests/e2e/k8s_test.go"}, "false"},
 		{"docs only", []string{"docs/a.md"}, "false"},
@@ -290,6 +286,23 @@ func TestActionRelevanceJudgesAPullRequestByTheActionsPaths(t *testing.T) {
 				t.Errorf("exit %d, output %q; want relevant=%s", code, out, tc.want)
 			}
 		})
+	}
+}
+
+// The base is main's head, so what main changed since the branch left it is not the branch's.
+func TestSuiteRelevanceIgnoresWhatMainChangedAfterTheBranchLeftIt(t *testing.T) {
+	t.Parallel()
+
+	for file, want := range map[string]string{"docs/a.md": "false", "agent/b.go": "true"} {
+		dir, hashes := gitRepo(t, []string{"base.txt"}, []string{"agent/a.go"})
+		gitIn(t, dir, "checkout", "-q", hashes[0])
+		head := commitFiles(t, dir, "the branch", file)
+
+		out, code := runScriptIn(t, dir, nil,
+			".github/scripts/suite-relevant.sh", "e2e", "pull_request", hashes[1], head)
+		if code != 0 || out != "relevant="+want+"\n" {
+			t.Errorf("%s: exit %d, output %q; want relevant=%s", file, code, out, want)
+		}
 	}
 }
 
@@ -312,6 +325,9 @@ func TestSuiteRelevanceRefusesWhatItCannotJudge(t *testing.T) {
 	dir, hashes := gitRepo(t, []string{"base.txt"})
 	missing := strings.Repeat("ab", 20)
 
+	gitIn(t, dir, "checkout", "-q", "--orphan", "unrelated")
+	unrelated := commitFiles(t, dir, "another history", "other.txt")
+
 	for name, args := range map[string][]string{
 		"no arguments":         nil,
 		"no head":              {"e2e", "pull_request", hashes[0]},
@@ -319,6 +335,7 @@ func TestSuiteRelevanceRefusesWhatItCannotJudge(t *testing.T) {
 		"a branch name":        {"e2e", "pull_request", "main", hashes[0]},
 		"an abbreviated hash":  {"e2e", "pull_request", hashes[0][:12], hashes[0]},
 		"a commit not fetched": {"e2e", "pull_request", hashes[0], missing},
+		"no shared history":    {"e2e", "pull_request", hashes[0], unrelated},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -597,6 +614,75 @@ func TestTestedReleaseRefusesWhatItCannotCheck(t *testing.T) {
 			out, code := runScript(t, tc.env, ".github/scripts/tested-release.sh", tc.args...)
 			if code != 1 || !strings.Contains(out, "::error::tested-release:") {
 				t.Errorf("exit %d, output %q; want exit 1 with an ::error::", code, out)
+			}
+		})
+	}
+}
+
+// releaseGH answers major-tag-target.sh's one request with release, or fails when it is empty.
+func releaseGH(t *testing.T, release string) []string {
+	t.Helper()
+
+	bin := t.TempDir()
+	stub := "#!/usr/bin/env bash\n[ -n \"$GH_RELEASE\" ] || exit 1\nprintf '%s' \"$GH_RELEASE\"\n"
+
+	err := os.WriteFile(filepath.Join(bin, "gh"), []byte(stub), 0o700) //nolint:gosec // an executable test stub
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return []string{
+		"PATH=" + bin + ":" + os.Getenv("PATH"), "GH_RELEASE=" + release, "RETRY_DELAY=0",
+		"GITHUB_REPOSITORY=example/app",
+	}
+}
+
+func TestTheMajorTagMovesOnlyToAPublishedReleaseOfItsMajorOnMain(t *testing.T) {
+	t.Parallel()
+
+	dir, hashes := gitRepo(t, []string{"base.txt"})
+	gitIn(t, dir, "update-ref", "refs/remotes/origin/main", hashes[0])
+	gitIn(t, dir, "tag", "v1.2.3")
+	gitIn(t, dir, "branch", "v1.2.4")
+	commitFiles(t, dir, "never merged", "side.txt")
+	gitIn(t, dir, "tag", "v1.9.0")
+
+	release := func(tag string, draft, prerelease bool) string {
+		return fmt.Sprintf(`{"tag_name":%q,"draft":%t,"prerelease":%t}`, tag, draft, prerelease)
+	}
+	published := release("v1.2.3", false, false)
+
+	for name, tc := range map[string]struct {
+		release string
+		args    []string
+		want    string // the refusal, empty for a pass
+	}{
+		"a published release on main": {published, []string{"v1", "v1.2.3"}, ""},
+		"no arguments":                {published, nil, "usage:"},
+		"a major that is no tag":      {published, []string{"main", "v1.2.3"}, "not a major tag"},
+		"a full version as the major": {published, []string{"v1.2", "v1.2.3"}, "not a major tag"},
+		"a branch as the target":      {published, []string{"v1", "main"}, "not a plain vX.Y.Z"},
+		"a prerelease tag":            {published, []string{"v1", "v1.2.3-rc.1"}, "not a plain vX.Y.Z"},
+		"another major":               {published, []string{"v2", "v1.2.3"}, "is not a v2 release"},
+		"a branch named like a tag":   {published, []string{"v1", "v1.2.4"}, "there is no tag v1.2.4"},
+		"a tag off main":              {published, []string{"v1", "v1.9.0"}, "is not on main"},
+		"no release":                  {"", []string{"v1", "v1.2.3"}, "could not read a published release"},
+		"a draft":                     {release("v1.2.3", true, false), []string{"v1", "v1.2.3"}, "not a published"},
+		"marked as a prerelease":      {release("v1.2.3", false, true), []string{"v1", "v1.2.3"}, "not a published"},
+		"an answer for another tag":   {release("v1.0.0", false, false), []string{"v1", "v1.2.3"}, "not a published"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			out, code := runScriptIn(t, dir, releaseGH(t, tc.release), ".github/scripts/major-tag-target.sh", tc.args...)
+
+			if tc.want == "" && (code != 0 || out != "commit="+hashes[0]+"\n") {
+				t.Errorf("exit %d, output %q; want commit=%s", code, out, hashes[0])
+			}
+
+			if tc.want != "" && (code != 1 || !strings.Contains(out, "::error::major-tag-target:") ||
+				!strings.Contains(out, tc.want)) {
+				t.Errorf("exit %d, output %q; want a refusal saying %q", code, out, tc.want)
 			}
 		})
 	}

@@ -15,6 +15,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -48,6 +49,13 @@ type Injector struct {
 	Namespaces client.Reader
 	Decoder    admission.Decoder
 	Defaults   Defaults
+}
+
+// CachedObjects are the kinds Injector reads through Client's cache.
+func CachedObjects() []client.Object {
+	return []client.Object{
+		&v1alpha1.EgressPolicy{}, &v1alpha1.ClusterEgressPolicy{}, &corev1.Namespace{}, &corev1.ConfigMap{},
+	}
 }
 
 // Handle implements the admission webhook.
@@ -90,6 +98,8 @@ func (i *Injector) Handle(ctx context.Context, req admission.Request) admission.
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
 
+	received := pod.DeepCopy()
+
 	err = hardenContainers(&pod.Spec)
 	if err != nil {
 		return admission.Denied(err.Error())
@@ -98,15 +108,39 @@ func (i *Injector) Handle(ctx context.Context, req admission.Request) admission.
 	inject(pod, settings, configMapFor(policy), policy.Name)
 	pod.Annotations[StartupRevisionAnnotation] = revision
 
-	patched, err := json.Marshal(pod)
+	log.FromContext(ctx).Info("injected the sidecar",
+		"namespace", namespace, "pod", pod.GenerateName+pod.Name, "policy", policy.Name)
+
+	return patchResponse(req.Object.Raw, received, pod)
+}
+
+// SECURITY: patchResponse patches in only what the webhook changed. Kubernetes may be
+// newer than these types, so a diff against the decoded pod would remove the fields
+// they lack, and with them any restriction the pod's author set there.
+func patchResponse(raw []byte, received, changed *corev1.Pod) admission.Response {
+	before, err := json.Marshal(received)
 	if err != nil {
 		return admission.Errored(http.StatusInternalServerError, err)
 	}
 
-	log.FromContext(ctx).Info("injected the sidecar",
-		"namespace", namespace, "pod", pod.GenerateName+pod.Name, "policy", policy.Name)
+	after, err := json.Marshal(changed)
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
 
-	return admission.PatchResponseFromRaw(req.Object.Raw, patched)
+	// A strategic merge matches containers by name; a JSON patch would go by index,
+	// which prepending the sidecar shifts.
+	changes, err := strategicpatch.CreateTwoWayMergePatch(before, after, corev1.Pod{})
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
+
+	patched, err := strategicpatch.StrategicMergePatch(raw, changes, corev1.Pod{})
+	if err != nil {
+		return admission.Errored(http.StatusInternalServerError, err)
+	}
+
+	return admission.PatchResponseFromRaw(raw, patched)
 }
 
 // SECURITY: allowUnlessMandatory admits a pod the webhook leaves unfiltered,
@@ -132,14 +166,15 @@ func (i *Injector) allowUnlessMandatory(ctx context.Context, namespace, reason s
 func (i *Injector) sidecarFor(
 	ctx context.Context, namespace string, policy *v1alpha1.EgressPolicy,
 ) (sidecarSettings, *admission.Response) {
-	err := i.policyReady(ctx, namespace, policy)
-	if err != nil {
-		return sidecarSettings{}, new(admission.Denied(err.Error()))
-	}
-
+	// Read once, so every check below judges the same labels.
 	nsLabels, err := i.namespaceLabels(ctx, namespace)
 	if err != nil {
 		return sidecarSettings{}, new(admission.Errored(http.StatusInternalServerError, err))
+	}
+
+	err = i.policyReady(ctx, nsLabels, policy)
+	if err != nil {
+		return sidecarSettings{}, new(admission.Denied(err.Error()))
 	}
 
 	err = CheckMandatoryEnforcement(nsLabels, policy.Spec.Sidecar)
@@ -182,22 +217,19 @@ func (i *Injector) handleEphemeral(req admission.Request, pod *corev1.Pod) admis
 		}
 	}
 
+	received := pod.DeepCopy()
+
 	err := hardenEphemeralContainers(&pod.Spec, old.Spec.EphemeralContainers)
 	if err != nil {
 		return admission.Denied(err.Error())
 	}
 
-	patched, err := json.Marshal(pod)
-	if err != nil {
-		return admission.Errored(http.StatusInternalServerError, err)
-	}
-
-	return admission.PatchResponseFromRaw(req.Object.Raw, patched)
+	return patchResponse(req.Object.Raw, received, pod)
 }
 
 func (i *Injector) policyReady(
 	ctx context.Context,
-	namespace string,
+	nsLabels map[string]string,
 	policy *v1alpha1.EgressPolicy,
 ) error {
 	if policy.Status.ObservedGeneration != policy.Generation || policy.Status.ConfigMapName == "" {
@@ -213,7 +245,7 @@ func (i *Injector) policyReady(
 
 		if condition.Status == metav1.ConditionTrue &&
 			condition.ObservedGeneration == policy.Generation {
-			return i.policyBaselineCurrent(ctx, namespace, policy)
+			return i.policyBaselineCurrent(ctx, nsLabels, policy)
 		}
 	}
 
@@ -224,24 +256,19 @@ func (i *Injector) policyReady(
 // to the reconciler's document format during a rolling upgrade.
 func (i *Injector) policyBaselineCurrent(
 	ctx context.Context,
-	namespace string,
+	nsLabels map[string]string,
 	policy *v1alpha1.EgressPolicy,
 ) error {
-	var ns corev1.Namespace
-
-	err := i.Client.Get(ctx, client.ObjectKey{Name: namespace}, &ns)
-	if err != nil {
-		return fmt.Errorf("%w: read namespace %s: %w", errPolicyNotReady, namespace, err)
-	}
+	namespace := policy.Namespace
 
 	var clusters v1alpha1.ClusterEgressPolicyList
 
-	err = i.Client.List(ctx, &clusters)
+	err := i.Client.List(ctx, &clusters)
 	if err != nil {
 		return fmt.Errorf("%w: list cluster policies: %w", errPolicyNotReady, err)
 	}
 
-	clusterRules, revision, err := render.ClusterBaselines(ns.Labels, clusters.Items)
+	clusterRules, revision, err := render.ClusterBaselines(nsLabels, clusters.Items)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errPolicyNotReady, err)
 	}

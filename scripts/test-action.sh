@@ -2,7 +2,7 @@
 # Action wrapper test runner, used by CI and runnable locally:
 #   scripts/test-action.sh
 # Syntax-checks the action scripts, runs their unit tests, and runs the
-# setup.sh validation tests. Requires node and bash.
+# setup.sh and direct-dns.sh tests. Requires node and bash.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -22,3 +22,6 @@ node --test 'action/*.test.js'
 
 echo ">>> setup.sh validation tests"
 bash action/setup.test.sh
+
+echo ">>> direct-dns.sh tests"
+bash action/direct-dns.test.sh

@@ -24,6 +24,7 @@ type pendingResponses struct {
 	finished bool // nothing more will be forwarded
 	lost     bool // the relay can no longer frame responses
 	closed   bool
+	excused  bool // the client left or was refused, so an upstream that never answers is no failure
 	settled  chan struct{}
 }
 
@@ -80,6 +81,20 @@ func (p *pendingResponses) loseLocked() {
 	p.lost = true
 	p.methods = nil
 	p.settleLocked()
+}
+
+func (p *pendingResponses) excuse() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.excused = true
+}
+
+func (p *pendingResponses) isExcused() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.excused
 }
 
 // finish ends forwarding. The channel closes once every forwarded request is
@@ -150,9 +165,9 @@ func awaitAnswers(backend net.Conn, pending *pendingResponses, relayDone <-chan 
 	}
 }
 
-// relayResponses copies the backend's stream to the client, framing each response for
-// pending, and reports on upgraded whether the first final response was a 101.
-func relayResponses(conn net.Conn, backend net.Conn, upgraded chan<- bool, pending *pendingResponses) {
+// relayResponses copies the backend's stream to the client, framing it for pending, and
+// tells upgraded if a 101 came first. Its error is a backend that ended without a byte.
+func relayResponses(conn net.Conn, backend net.Conn, upgraded chan<- bool, pending *pendingResponses) error {
 	// SECURITY: every byte read off the backend reaches the client as it is read, so
 	// framing only observes the stream and a response it cannot frame still arrives
 	// intact. It decides only when a refused connection closes, never which requests
@@ -176,16 +191,25 @@ func relayResponses(conn net.Conn, backend net.Conn, upgraded chan<- bool, pendi
 		_, _ = io.Copy(conn, backend)
 	}()
 
+	_, err := br.Peek(1)
+	if err != nil {
+		if pending.isExcused() {
+			return nil
+		}
+
+		return silentUpstream(err)
+	}
+
 	for {
 		frame, err := readResponseHead(br, pending)
 		if err != nil {
-			return
+			return nil
 		}
 
 		if frame.status == http.StatusSwitchingProtocols {
 			report(true)
 
-			return
+			return nil
 		}
 
 		// A 1xx other than 101 is interim: the final response is still to come.
@@ -196,7 +220,7 @@ func relayResponses(conn net.Conn, backend net.Conn, upgraded chan<- bool, pendi
 		report(false)
 
 		if !frame.tracked || !skipResponseBody(br, conn, backend, frame) {
-			return
+			return nil
 		}
 
 		pending.answered()

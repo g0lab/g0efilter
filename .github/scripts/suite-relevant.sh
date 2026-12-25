@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # suite-relevant.sh SUITE EVENT BASE HEAD: writes relevant=true|false to GITHUB_OUTPUT (and
-# stdout). Only a pull request is judged, on SUITE's paths between BASE and HEAD; any other
-# event (a schedule, a manual run) always runs the suite, and its
-# BASE and HEAD, empty outside a pull request, are ignored.
+# stdout). Only a pull request is judged, on what HEAD changed in SUITE's paths since it left
+# BASE; any other event (a schedule, a manual run) always runs the suite, and its BASE and
+# HEAD, empty outside a pull request, are ignored.
 set -euo pipefail
 
 # What each suite exercises; a pull request touching none of it skips the suite.
@@ -10,12 +10,13 @@ set -euo pipefail
 E2E_PATHS=(
   agent/ controller/ deploy/ grants/ scripts/ tests/e2e/
   examples/helm/ examples/kubernetes/
-  go.work VERSION .github/workflows/test.yaml .github/scripts/suite-relevant.sh
+  go.work VERSION .dockerignore .github/workflows/test.yaml .github/scripts/suite-relevant.sh
+  .github/scripts/suite-result.sh .github/scripts/e2e-shard.sh .github/scripts/e2e-tools.sh
 )
 ACTION_PATHS=(
   agent/ action/ action.yml .github/actions/ .github/test-actions/ .github/scripts/
   tests/e2e/Containerfile.agent tests/e2e/compose.build.yaml
-  go.work VERSION scripts/test-action.sh .github/workflows/action-test.yaml
+  go.work VERSION .dockerignore scripts/test-action.sh .github/workflows/action-test.yaml
 )
 
 fail() {
@@ -44,10 +45,13 @@ for rev in "$2" "$3"; do
   git cat-file -e "$rev^{commit}" 2> /dev/null || fail "commit $rev is not in this checkout"
 done
 
+# BASE is main's head, so diffing against it would count what main changed since.
+base="$(git merge-base "$2" "$3")" || fail "$2 and $3 share no history in this checkout"
+
 # git diff --quiet exits 1 for a difference and anything else for an error, which must
 # fail the job rather than read as no difference.
 status=0
-git diff --quiet "$2" "$3" -- "${paths[@]}" || status=$?
+git diff --quiet "$base" "$3" -- "${paths[@]}" || status=$?
 case "$status" in
   0) emit false ;;
   1) emit true ;;

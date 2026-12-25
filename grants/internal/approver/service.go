@@ -40,6 +40,8 @@ type Service struct {
 	notify *notifier
 	log    *slog.Logger
 	now    func() time.Time
+	// stopping ends every long poll, which would otherwise hold up a shutdown.
+	stopping chan struct{}
 }
 
 // New loads the keys, state and integrations a config names.
@@ -68,6 +70,7 @@ func New(cfg *Config, lg *slog.Logger) (*Service, error) {
 
 	svc := &Service{
 		cfg: cfg, store: st, signer: signer, auth: newWorkloadAuth(cfg, selfKey), notify: n, log: lg, now: time.Now,
+		stopping: make(chan struct{}),
 	}
 
 	if cfg.OIDC != nil {
@@ -134,7 +137,7 @@ func (s *Service) submit(req wire.Request) (wire.RequestStatus, bool, error) {
 		minutes = s.cfg.choices(w)[0]
 	}
 
-	r, created, err := s.store.create(w.Name, tgt, min(minutes, w.MaxMinutes), reason, s.cfg.Defaults, s.now())
+	r, created, err := s.store.create(w.Name, tgt, min(minutes, w.maxMinutes), reason, s.cfg.Defaults, s.now())
 	if err != nil {
 		s.logWrite(err)
 
@@ -228,8 +231,8 @@ func (s *Service) decide(id, actor string, approve bool, minutes int, message st
 		d.minutes = r.Minutes
 	}
 
-	if d.minutes > w.MaxMinutes {
-		return wire.RequestStatus{}, fmt.Errorf("%w: at most %d minutes for %s", errInvalid, w.MaxMinutes, w.Name)
+	if d.minutes > w.maxMinutes {
+		return wire.RequestStatus{}, fmt.Errorf("%w: at most %d minutes for %s", errInvalid, w.maxMinutes, w.Name)
 	}
 
 	err := s.permitted(w, r.Target)
@@ -309,7 +312,7 @@ func wireGrant(g grant) wire.Grant {
 	}
 }
 
-// waitFor blocks until done holds, wait passes or ctx ends. The change channel
+// waitFor blocks until done holds, wait passes, ctx ends or the service stops. The change channel
 // is taken before done is checked, so no change between the two is missed.
 func (s *Service) waitFor(ctx context.Context, wait time.Duration, done func() bool) {
 	if wait <= 0 {
@@ -331,6 +334,8 @@ func (s *Service) waitFor(ctx context.Context, wait time.Duration, done func() b
 		case <-timer.C:
 			return
 		case <-ctx.Done():
+			return
+		case <-s.stopping:
 			return
 		}
 	}
@@ -357,8 +362,9 @@ func (s *Service) sweepLoop(ctx context.Context) {
 	}
 }
 
+// logWrite logs err if a save failed; any other error is a refusal.
 func (s *Service) logWrite(err error) {
-	if err != nil {
+	if errors.Is(err, errNotSaved) {
 		s.log.Error("grants.state_write_failed", "err", err)
 	}
 }

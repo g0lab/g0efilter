@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"testing"
@@ -177,6 +179,7 @@ func callRequest(args string) string {
 	return `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"request_egress","arguments":` + args + `}}`
 }
 
+//nolint:funlen // one table of outcomes
 func TestARequestReportsTheDecisionInWordsAndStructure(t *testing.T) {
 	t.Parallel()
 
@@ -205,6 +208,12 @@ func TestARequestReportsTheDecisionInWordsAndStructure(t *testing.T) {
 				Host: "api.example.com", Port: 443, Protocol: "tcp",
 			},
 			want: "do not try",
+		},
+		"approved but lapsed": {
+			outcome: wire.RequestStatus{
+				ID: "r1", Status: wire.StatusApproved, Expires: &expires, Host: "api.example.com", Port: 443, Protocol: "tcp",
+			},
+			want: "lapsed at 2026-12-01T06:05:00Z",
 		},
 		"still pending": {
 			outcome: wire.RequestStatus{
@@ -296,5 +305,187 @@ func TestOnlyRequestsGetReplies(t *testing.T) {
 
 	if batch, _ := replies[4]["batch"].([]map[string]any); len(batch) != 1 || batch[0]["id"] != float64(6) {
 		t.Errorf("batch reply = %v, want one reply, to the ping, and none to the notification", replies[4])
+	}
+}
+
+// waitingRelay leaves every request undecided until its caller gives up.
+type waitingRelay struct {
+	fakeRelay
+
+	waiting chan struct{}
+}
+
+func (w *waitingRelay) Await(ctx context.Context, id string, _ time.Duration) (wire.RequestStatus, error) {
+	w.waiting <- struct{}{}
+
+	<-ctx.Done()
+
+	return wire.RequestStatus{ID: id}, context.Cause(ctx) //nolint:wrapcheck // a test double
+}
+
+// live is a session whose client keeps stdin open, as a real one does.
+type live struct {
+	t       *testing.T
+	stdin   *io.PipeWriter
+	replies chan map[string]any
+	served  chan error
+	relay   *waitingRelay
+}
+
+func startLive(ctx context.Context, t *testing.T) *live {
+	t.Helper()
+
+	in, stdin := io.Pipe()
+	stdout, out := io.Pipe()
+	l := &live{
+		t: t, stdin: stdin, replies: make(chan map[string]any, 8), served: make(chan error, 1),
+		relay: &waitingRelay{waiting: make(chan struct{}, 8)},
+	}
+
+	t.Cleanup(func() { _ = stdin.Close(); _ = stdout.Close() })
+
+	go func() {
+		l.served <- mcp.New(l.relay, time.Minute, "test", slog.New(slog.DiscardHandler)).Serve(ctx, in, out)
+	}()
+
+	go func() {
+		dec := json.NewDecoder(stdout)
+
+		for {
+			var reply map[string]any
+			if dec.Decode(&reply) != nil {
+				return
+			}
+
+			l.replies <- reply
+		}
+	}()
+
+	l.send(initialize("2025-06-18"))
+	l.reply()
+
+	return l
+}
+
+func (l *live) send(line string) {
+	l.t.Helper()
+
+	_, err := io.WriteString(l.stdin, line+"\n")
+	if err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+func (l *live) reply() map[string]any {
+	l.t.Helper()
+
+	return within(l.t, "a reply", l.replies)
+}
+
+//nolint:ireturn // T is whatever the channel carries
+func within[T any](t *testing.T, what string, from <-chan T) T {
+	t.Helper()
+
+	select {
+	case v := <-from:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatalf("timed out waiting for %s", what)
+		panic("unreachable")
+	}
+}
+
+func TestAPingIsAnsweredWhileACallWaitsForADecision(t *testing.T) {
+	t.Parallel()
+
+	l := startLive(t.Context(), t)
+	l.send(callRequest(`{"host":"api.example.com","reason":"x"}`))
+	within(t, "the call to wait", l.relay.waiting)
+
+	l.send(`{"jsonrpc":"2.0","id":9,"method":"ping"}`)
+
+	if reply := l.reply(); reply["id"] != float64(9) {
+		t.Errorf("reply = %v, want the ping's", reply)
+	}
+}
+
+// A client drops the reply to a call it canceled, and its next call must not wait
+// behind that one.
+func TestACancelledCallMakesWayForTheNext(t *testing.T) {
+	t.Parallel()
+
+	l := startLive(t.Context(), t)
+	l.send(callRequest(`{"host":"api.example.com","reason":"x"}`))
+	within(t, "the first call to wait", l.relay.waiting)
+
+	l.send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3}}`) //nolint:misspell // MCP's name
+	l.send(`{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_egress_grants"}}`)
+
+	if reply := l.reply(); reply["id"] != float64(4) {
+		t.Errorf("reply = %v, want the next call's and none to the canceled one", reply)
+	}
+}
+
+// The queue holds 64 calls behind the one waiting for its decision.
+func TestAFullQueueRefusesTheNextCallAndStillTakesCancellations(t *testing.T) {
+	t.Parallel()
+
+	l := startLive(t.Context(), t)
+	l.send(callRequest(`{"host":"api.example.com","reason":"x"}`))
+	within(t, "the first call to wait", l.relay.waiting)
+
+	list := func(id int) string {
+		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"list_egress_grants"}}`, id)
+	}
+
+	for id := 100; id < 164; id++ {
+		l.send(list(id))
+	}
+
+	l.send(list(164))
+
+	reply := l.reply()
+	if e, _ := reply["error"].(map[string]any); reply["id"] != float64(164) || e["code"] != float64(-32000) {
+		t.Fatalf("reply = %v, want the call past the queue refused as busy", reply)
+	}
+
+	for _, id := range []int{100, 3} { // one queued, then the one running
+		//nolint:misspell // MCP's name
+		l.send(fmt.Sprintf(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":%d}}`, id))
+	}
+
+	if reply := l.reply(); reply["id"] != float64(101) {
+		t.Errorf("reply = %v, want the first call not canceled", reply)
+	}
+}
+
+func TestACallReusingAWaitingCallsIDIsRefused(t *testing.T) {
+	t.Parallel()
+
+	l := startLive(t.Context(), t)
+	l.send(callRequest(`{"host":"api.example.com","reason":"x"}`))
+	within(t, "the first call to wait", l.relay.waiting)
+
+	l.send(callRequest(`{"host":"other.example.com","reason":"x"}`))
+
+	reply := l.reply()
+	if e, _ := reply["error"].(map[string]any); e["code"] != float64(-32600) {
+		t.Errorf("reply = %v, want the repeated id refused", reply)
+	}
+}
+
+func TestTheServerStopsWhenToldWhileItsClientIsSilent(t *testing.T) {
+	t.Parallel()
+
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+
+	l := startLive(ctx, t)
+
+	stop()
+
+	err := within(t, "the server to stop", l.served)
+	if err != nil {
+		t.Errorf("Serve = %v, want a clean stop", err)
 	}
 }

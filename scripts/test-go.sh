@@ -5,8 +5,9 @@
 # checks the generated controller output and for reachable known vulnerabilities,
 # and lints as CI does. Keep this a superset of the per-module steps in
 # .github/workflows/ci-go.yaml.
-# Requires the Go toolchain and golangci-lint; chart linting also needs helm
-# (scripts/install-tools.sh helm).
+# Requires the Go toolchain and golangci-lint. Workflow, script and chart linting also
+# need actionlint, shellcheck and helm (scripts/install-tools.sh), each skipped when
+# missing except in CI.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -78,23 +79,32 @@ for module in agent controller grants; do
   scripts/govulncheck.sh -C "$module" ./...
 done
 
+# linter NAME reports whether NAME can run: CI must have it, elsewhere it is skipped.
+linter() {
+  command -v "$1" > /dev/null 2>&1 && return 0
+  if [[ -n "${CI:-}" ]]; then
+    echo "$1 is required in CI: run scripts/install-tools.sh $1" >&2
+    exit 1
+  fi
+  echo "SKIPPED: $1 is not installed (scripts/install-tools.sh $1)"
+  return 1
+}
+
 # A bad ${{ }} expression stops GitHub loading the workflow at all, so its checks never
 # report and a required one blocks every pull request.
 echo ">>> workflow lint"
-if command -v actionlint > /dev/null 2>&1; then
+if linter actionlint; then
   actionlint
-else
-  echo "SKIPPED: actionlint is not installed (go install github.com/rhysd/actionlint/cmd/actionlint@latest)"
+fi
+
+echo ">>> shell script lint"
+if linter shellcheck; then
+  git ls-files -z '*.sh' | xargs -0 shellcheck
 fi
 
 echo ">>> chart lint"
-if command -v helm > /dev/null 2>&1; then
+if linter helm; then
   for chart in deploy/helm/*/; do
     helm lint --strict "$chart"
   done
-elif [[ -n "${CI:-}" ]]; then
-  echo "helm is required in CI: run scripts/install-tools.sh helm" >&2
-  exit 1
-else
-  echo "SKIPPED: helm is not installed (scripts/install-tools.sh helm)"
 fi

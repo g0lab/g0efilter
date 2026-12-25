@@ -16,11 +16,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 	"unicode"
 
+	"github.com/g0lab/g0efilter/grants/internal/keys"
 	"github.com/g0lab/g0efilter/grants/internal/target"
 	"github.com/g0lab/g0efilter/grants/internal/wire"
 )
@@ -40,6 +42,8 @@ func TestFreeTextIsReducedToOneVisibleLine(t *testing.T) {
 		"control characters":       {"a\x00b\x1bc", "abc"},
 		"a variation selector":     {"ok\ufe0f", "ok"},
 		"leading spaces":           {"   x", "x"},
+		"a grapheme joiner":        {"pay\u034fpal", "paypal"},
+		"blank Hangul fillers":     {"a\u3164\u115f\uffa0b", "ab"},
 	}
 
 	for name, tc := range cases {
@@ -179,7 +183,7 @@ func TestWebhooksCarryAStandardWebhooksSignatureOverTheCloudEvent(t *testing.T) 
 	defer server.Close()
 
 	n := &notifier{client: server.Client(), webhooks: []webhook{{url: server.URL, secret: secret}}, log: discard()}
-	n.deliver(t.Context(), testEvent())
+	n.sendWebhook(t.Context(), n.webhooks[0], testEvent())
 
 	r, body := <-got, <-bodies
 
@@ -227,7 +231,7 @@ func TestAWebhookIsRetriedOnlyForTransientFailures(t *testing.T) {
 			client: server.Client(), log: discard(), backoff: time.Millisecond,
 			webhooks: []webhook{{url: server.URL, secret: []byte("0123456789abcdef0123456789abcdef")}},
 		}
-		n.deliver(t.Context(), testEvent())
+		n.sendWebhook(t.Context(), n.webhooks[0], testEvent())
 		server.Close()
 
 		if calls.Load() != wantCalls {
@@ -367,7 +371,7 @@ func FuzzCleanText(f *testing.F) {
 		}
 
 		for _, r := range got {
-			if !unicode.IsPrint(r) || unicode.Is(unicode.Variation_Selector, r) {
+			if !unicode.IsPrint(r) || unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point) {
 				t.Fatalf("cleanText(%q) kept %U", s, r)
 			}
 		}
@@ -608,7 +612,7 @@ func TestAWebhookDeliveryFollowsNoRedirect(t *testing.T) {
 
 	n.backoff = time.Millisecond
 	n.webhooks = []webhook{{url: redirector.URL, secret: []byte("0123456789abcdef0123456789abcdef")}}
-	n.deliver(t.Context(), testEvent())
+	n.sendWebhook(t.Context(), n.webhooks[0], testEvent())
 
 	if elsewhere.Load() != 0 {
 		t.Errorf("the signed event reached the redirect target %d times, want 0", elsewhere.Load())
@@ -632,7 +636,7 @@ func TestAFailedWebhookIsLoggedWithoutItsPathOrQuery(t *testing.T) {
 		client: client, log: slog.New(slog.NewTextHandler(&logs, nil)), backoff: time.Millisecond,
 		webhooks: []webhook{{url: raw, label: webhookLabel(raw), secret: []byte("0123456789abcdef0123456789abcdef")}},
 	}
-	n.deliver(t.Context(), testEvent())
+	n.sendWebhook(t.Context(), n.webhooks[0], testEvent())
 
 	out := logs.String()
 	if strings.Contains(out, "s3cr3t") || !strings.Contains(out, "https://"+host) {
@@ -683,5 +687,175 @@ func TestASaveThatMayNotSurviveACrashStopsTheStore(t *testing.T) {
 		}
 	default:
 		t.Error("the store did not ask the service to stop")
+	}
+}
+
+// Relays disconnect and time out; one that leaves mid-discovery must not make the
+// issuer look unreachable to every other workload.
+func TestACallerThatLeavesDoesNotFailItsIssuersDiscovery(t *testing.T) {
+	t.Parallel()
+
+	var issuer string
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		serveJSON(w, map[string]any{"issuer": issuer, "jwks_uri": issuer + "/jwks"})
+	}))
+	t.Cleanup(srv.Close)
+
+	issuer = srv.URL
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	writeTestFile(t, caFile, string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})))
+
+	a := newWorkloadAuth(&Config{
+		Issuers: []IssuerConfig{{Name: "k8s", Issuer: issuer, Audience: "x", CAFile: caFile}},
+	}, nil)
+
+	gone, leave := context.WithCancel(t.Context())
+	leave()
+
+	_, _ = a.verifier(gone, "k8s")
+
+	_, err := a.verifier(t.Context(), "k8s")
+	if err != nil {
+		t.Errorf("the next caller's verifier: %v", err)
+	}
+}
+
+func TestARefusalIsNotLoggedAsAFailedSave(t *testing.T) {
+	t.Parallel()
+
+	var logs strings.Builder
+
+	svc := newWebService(t, nil)
+	svc.log = slog.New(slog.NewTextHandler(&logs, nil))
+	st := pendingRequest(t, svc, "agent-one")
+
+	for range 2 {
+		_, _ = svc.decide(st.ID, "local", false, 0, "")
+	}
+
+	if strings.Contains(logs.String(), "grants.state_write_failed") {
+		t.Errorf("deciding twice was logged as a failed save:\n%s", logs.String())
+	}
+}
+
+// A webhook that is down is retried for about a minute; the message that tells an
+// approver about a request must not wait behind it.
+func TestAWebhookThatHangsDoesNotDelayAnother(t *testing.T) {
+	t.Parallel()
+
+	release, delivered := make(chan struct{}), make(chan struct{}, 1)
+	slow := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-release }))
+	quick := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { delivered <- struct{}{} }))
+
+	t.Cleanup(func() { close(release); slow.Close(); quick.Close() })
+
+	n, err := newNotifier(NotifyConfig{}, discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, target := range []string{slow.URL, quick.URL} {
+		n.webhooks = append(n.webhooks, webhook{url: target, queue: make(chan cloudEvent, notifyQueue)})
+	}
+
+	go n.run(t.Context())
+
+	n.publish(testEvent())
+
+	select {
+	case <-delivered:
+	case <-time.After(deliverTimeout / 2):
+		t.Error("the second webhook waited behind the first")
+	}
+}
+
+// Every relay holds a long poll, so a shutdown that waited for them would always
+// take its whole grace period.
+func TestShuttingDownEndsLongPolls(t *testing.T) {
+	t.Parallel()
+
+	svc := newWebService(t, nil)
+
+	srv, err := svc.publicServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	polling, ended := make(chan struct{}), make(chan struct{})
+
+	go func() {
+		svc.waitFor(t.Context(), maxWait, sync.OnceValue(func() bool {
+			close(polling)
+
+			return false
+		}))
+		close(ended)
+	}()
+
+	<-polling
+
+	err = srv.Shutdown(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-ended:
+	case <-time.After(shutdownTimeout / 2):
+		t.Error("a long poll outlasted the shutdown")
+	}
+}
+
+func TestARenewedCertificateIsServedWithoutARestart(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfg := TLSConfig{CertFile: filepath.Join(dir, "tls.crt"), KeyFile: filepath.Join(dir, "tls.key")}
+	issue := func(host string) {
+		t.Helper()
+
+		cert, key, err := keys.SelfSignedTLS([]string{host}, time.Hour, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		writeTestFile(t, cfg.CertFile, string(cert))
+		writeTestFile(t, cfg.KeyFile, string(key))
+	}
+
+	issue("old.example.test")
+
+	certs, err := newCertLoader(cfg, discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	certs.now = func() time.Time { return now }
+
+	served := func(after time.Duration) string {
+		t.Helper()
+
+		now = now.Add(after)
+
+		cert, err := certs.get(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return cert.Leaf.Subject.CommonName
+	}
+
+	issue("new.example.test")
+
+	if got := served(2 * certReload); got != "new.example.test" {
+		t.Errorf("serving %s after the renewal, want new.example.test", got)
+	}
+
+	writeTestFile(t, cfg.CertFile, "half written")
+
+	if got := served(2 * certReload); got != "new.example.test" {
+		t.Errorf("serving %s while the files are unreadable, want the last good certificate", got)
 	}
 }

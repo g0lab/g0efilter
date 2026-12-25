@@ -267,7 +267,9 @@ Key chart values:
 | `sidecar.image` | the release default | The image the webhook injects. |
 | `mandatory.enabled` | `false` | Install the [mandatory filtering](#mandatory-filtering) admission policy. Needs Kubernetes 1.30 or later. |
 | `mandatory.allowedImages` | the released repositories | Repositories the sidecar image may come from in mandatory namespaces. |
+| `mandatory.allowedDigests` | `[]` | The only digests the sidecar image may have there. Empty admits any; see [mandatory filtering](#mandatory-filtering). |
 | `replicaCount` | `2` | Leader election keeps one replica reconciling; both serve admission. |
+| `podDisruptionBudget.enabled` | `true` | Keeps one replica serving admission while nodes drain. Rendered only when `replicaCount` is above 1. |
 | `metrics.service.enabled` | `false` | Also `metrics.serviceMonitor.enabled` for Prometheus Operator. |
 
 The release namespace is always excluded from injection. A failing webhook cannot
@@ -341,7 +343,8 @@ starts under the combination.
 #### Policy status
 
 `Ready` describes the rendered configuration alone. It goes false only when the
-spec cannot be rendered. Pod rollout progress is reported separately by
+spec cannot be rendered, or, with reason `ConfigMapConflict`, when a ConfigMap the
+controller did not make already has the name it needs; rename or delete that one. Pod rollout progress is reported separately by
 `PodsUpToDate`, so pods still running an older sidecar never block admission of
 their replacements.
 
@@ -436,8 +439,8 @@ spec:
 ```
 
 `extraEnv` cannot override derived settings or replace the rendered policy with
-`ALLOWLIST_*`, `DENYLIST_*`, `DEFAULT_ACTION`, `LEARNING_MODE`, `POLICY_PATH`, or
-`POLICY_CONFIGMAP`. Nor can it set `OTEL_EXPORTER_OTLP_ENDPOINT`,
+`ALLOWLIST_*`, `DENYLIST_*`, `DEFAULT_ACTION`, `LEARNING_MODE`, `ENFORCE_FLOOR`,
+`POLICY_PATH`, or `POLICY_CONFIGMAP`. Nor can it set `OTEL_EXPORTER_OTLP_ENDPOINT`,
 `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` or
 `OTEL_EXPORTER_OTLP_LOGS_HEADERS`; use `otlp` instead. The CRD rejects these
 names. Other `OTEL_*` variables, such as `OTEL_SERVICE_NAME`,
@@ -535,7 +538,8 @@ equivalent cluster-specific policy when using that installation path.
   container and init container it filters, unless the container already drops
   `ALL`. A `CAP_`-prefixed drop does not count: Kubernetes takes names without
   the prefix. It refuses a pod whose containers are privileged or add `NET_RAW`,
-  `NET_ADMIN` or `ALL`: no drop contains those, so the filter could be bypassed.
+  `NET_ADMIN`, `SYS_ADMIN`, `BPF`, `SYS_MODULE`, `SYS_RAWIO` or `ALL`: no drop
+  contains those, so the filter could be bypassed.
 - In a pod that shares one process namespace (`shareProcessNamespace: true`) or
   the host's (`hostPID: true`), it also refuses a container that adds
   `SYS_PTRACE`: it could trace the agent and act with its `NET_ADMIN`.
@@ -576,13 +580,17 @@ In such a namespace:
 - A `ValidatingAdmissionPolicy` checks the final pod, after every mutating
   webhook. It refuses a pod unless:
   - its first init container is the `g0efilter` sidecar, from
-    `mandatory.allowedImages`, in `block` enforcement with `ENFORCE_FLOOR=block`
-    and adding only `NET_ADMIN`, and its policy volume comes from a ConfigMap the
-    controller names;
+    `mandatory.allowedImages`, in `block` enforcement with `ENFORCE_FLOOR=block`,
+    keeping its startup probe, dropping `ALL` and adding only `NET_ADMIN`, and its
+    policy volume is mounted at `/app/policy` from a ConfigMap the controller names;
   - the sidecar image names a release that enforces `ENFORCE_FLOOR`: a
     `vX.Y.Z` tag at or after the policy's `minimumVersion`, optionally pinned as
     `vX.Y.Z@sha256:...`. A bare digest, `latest`, a major tag or a pre-release
-    is refused, since none shows the release;
+    is refused, since none shows the release. A tag is only a claim, though:
+    Kubernetes runs the digest, whatever the tag beside it says. To prove the
+    release, pin `sidecar.image` by digest and list that digest in
+    `mandatory.allowedDigests`, or in the `allowedDigests` variable of
+    `deploy/mandatory`; add the next one before each upgrade;
   - every other container, init and debug containers included, drops `NET_RAW`
     and `NET_ADMIN` (or `ALL`), is not privileged and adds only capabilities the
     Pod Security `baseline` profile allows, so never `SYS_PTRACE`;
@@ -615,13 +623,13 @@ It relies on whoever can:
 - label namespaces, edit the webhook configuration or the policy, or run
   another mutating webhook (cluster administrators);
 - write an `EgressPolicy` in the namespace, which decides what the sidecar
-  allows. `mandatory.allowedImages` bounds the image a policy can set, which
-  gets `NET_ADMIN`;
+  allows. `mandatory.allowedImages` and `mandatory.allowedDigests` bound the image a
+  policy can set, which gets `NET_ADMIN`;
 - write the `g0efilter-*` ConfigMaps the controller generates. The sidecar
   enforces whatever rules they hold, and the floor only stops them switching it
   to audit, so treat write access to them as policy administration and grant it
   no more widely than `EgressPolicy` write;
-- push to an allowed image repository.
+- push to an allowed image repository, unless `mandatory.allowedDigests` is set.
 
 It does not apply Pod Security `baseline` in full: seccomp, AppArmor, SELinux,
 `procMount` and sysctls are left to your own policy. Pods admitted before the

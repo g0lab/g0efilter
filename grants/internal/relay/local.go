@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -121,7 +122,9 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func (r *Relay) fail(w http.ResponseWriter, err error) {
-	if up, ok := errors.AsType[*upstreamError](err); ok {
+	// A redirect is no answer from the approval service, nor one to pass on.
+	up, ok := errors.AsType[*upstreamError](err)
+	if ok && up.code >= http.StatusBadRequest {
 		writeJSON(w, up.code, wire.Error{Error: up.msg})
 
 		return
@@ -191,7 +194,7 @@ func (r *Relay) handleStatus(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	if st.Status == wire.StatusApproved {
+	if st.Status == wire.StatusApproved && !st.Lapsed(r.now()) {
 		r.waitInForce(req.Context(), st.GrantID, deadline)
 	}
 
@@ -221,13 +224,9 @@ func (r *Relay) grantInForce(id string) bool {
 		return false
 	}
 
-	for _, g := range grants {
-		if g.ID == id {
-			return true
-		}
-	}
+	now := r.now()
 
-	return false
+	return slices.ContainsFunc(grants, func(g wire.Grant) bool { return g.ID == id && g.Expires.After(now) })
 }
 
 func (r *Relay) withInForce(st wire.RequestStatus) wire.RequestStatus {

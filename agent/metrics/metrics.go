@@ -6,6 +6,7 @@
 package metrics
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -237,11 +238,19 @@ func (m *Metrics) Render(w io.Writer) error {
 // Handler serves the registry at /metrics.
 func (m *Metrics) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		var body bytes.Buffer
 
-		err := m.Render(w)
+		// Rendered first: every decision log takes the same lock, so a scraper that reads
+		// slowly must not hold it.
+		err := m.Render(&body)
 		if err != nil {
 			http.Error(w, "failed to render metrics", http.StatusInternalServerError)
+
+			return
 		}
+
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+
+		_, _ = w.Write(body.Bytes())
 	})
 }

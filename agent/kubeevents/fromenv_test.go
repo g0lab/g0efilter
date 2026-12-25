@@ -8,11 +8,13 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"log/slog"
 	"math/big"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -197,6 +199,95 @@ func TestNewFromEnvHonoursTheEventCap(t *testing.T) {
 
 	if rec.max != 3 {
 		t.Errorf("max = %d, want 3", rec.max)
+	}
+}
+
+// docs/kubernetes.md: 0 records none, rather than falling back to the default cap.
+func TestAZeroEventCapRecordsNone(t *testing.T) {
+	inCluster(t)
+	t.Setenv("KUBE_EVENTS_MAX", "0")
+	fakeServiceAccount(t, completeAccount(t))
+
+	if rec := NewFromEnv(slog.New(slog.DiscardHandler)); rec != nil {
+		t.Errorf("a Recorder capped at %d was built, want none", rec.max)
+	}
+}
+
+// Kubelet rotates the token under a long-lived pod, and the first one stops working.
+//
+//nolint:paralleltest // mutates serviceAccountDir and the environment
+func TestARotatedServiceAccountTokenIsUsed(t *testing.T) {
+	inCluster(t)
+	fakeServiceAccount(t, completeAccount(t))
+
+	rec := NewFromEnv(slog.New(slog.DiscardHandler))
+	if rec == nil {
+		t.Fatal("no Recorder built")
+	}
+
+	api := newAPIServer(t)
+	rec.client, rec.endpoint = api.server.Client(), api.server.URL
+
+	for _, token := range []string{"rotated-once", "rotated-twice"} {
+		err := os.WriteFile(filepath.Join(serviceAccountDir, "token"), []byte(token+"\n"), 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		rec.RecordBlock(t.Context(), denial(token+".example.com"))
+		rec.Close()
+	}
+
+	api.mu.Lock()
+	defer api.mu.Unlock()
+
+	if want := []string{"Bearer rotated-once", "Bearer rotated-twice"}; !slices.Equal(api.tokens, want) {
+		t.Errorf("Authorization headers = %v, want %v", api.tokens, want)
+	}
+}
+
+// The token read at startup may have expired since, so it is no substitute.
+//
+//nolint:paralleltest // mutates serviceAccountDir and the environment
+func TestNoEventIsSentWithoutAReadableToken(t *testing.T) {
+	inCluster(t)
+	fakeServiceAccount(t, completeAccount(t))
+
+	rec := NewFromEnv(slog.New(slog.DiscardHandler))
+	if rec == nil {
+		t.Fatal("no Recorder built")
+	}
+
+	api := newAPIServer(t)
+	rec.client, rec.endpoint = api.server.Client(), api.server.URL
+
+	err := os.Remove(filepath.Join(serviceAccountDir, "token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec.RecordBlock(t.Context(), denial("late.example.com"))
+	rec.Close()
+
+	api.mu.Lock()
+	defer api.mu.Unlock()
+
+	if len(api.tokens) != 0 {
+		t.Errorf("Authorization headers = %v, want no request", api.tokens)
+	}
+}
+
+//nolint:paralleltest // mutates serviceAccountDir and the environment
+func TestAnEventRequestFollowsNoRedirect(t *testing.T) {
+	fakeServiceAccount(t, map[string]string{"ca.crt": selfSignedCA(t)})
+
+	client, err := newClient()
+	if err != nil {
+		t.Fatalf("newClient: %v", err)
+	}
+
+	if client.CheckRedirect == nil || !errors.Is(client.CheckRedirect(nil, nil), http.ErrUseLastResponse) {
+		t.Error("the request carrying the ServiceAccount token follows redirects")
 	}
 }
 

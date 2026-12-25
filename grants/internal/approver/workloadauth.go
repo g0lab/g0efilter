@@ -217,7 +217,8 @@ func (a *workloadAuth) build(ctx context.Context, name string) (*oidc.IDTokenVer
 		return oidc.NewVerifier(issuer.Issuer, oidc.NewRemoteKeySet(keyCtx, issuer.JWKSURL), verifyConfig), nil
 	}
 
-	discoverCtx, cancel := context.WithTimeout(oidc.ClientContext(ctx, client), keyFetchTimeout)
+	// Nor may a caller that leaves fail the discovery for everyone waiting on it.
+	discoverCtx, cancel := context.WithTimeout(keyCtx, keyFetchTimeout)
 	defer cancel()
 
 	provider, err := oidc.NewProvider(discoverCtx, issuer.Issuer)

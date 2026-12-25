@@ -29,6 +29,10 @@ spec:
         'NET_BIND_SERVICE', 'SETFCAP', 'SETGID', 'SETPCAP', 'SETUID', 'SYS_CHROOT']
     - name: images
       expression: "['docker.io/g0lab/g0efilter', 'ghcr.io/g0lab/g0efilter']"
+    # Kubernetes runs the digest, whatever the tag beside it says, so a digest listed here
+    # is what proves the release. Empty, any digest an allowed repository holds will do.
+    - name: allowedDigests
+      expression: "[]"
     # The first release whose agent enforces ENFORCE_FLOOR, as [major, minor, patch];
     # tests/repo keeps it at or below the next release.
     - name: minimumVersion
@@ -54,6 +58,8 @@ spec:
     - name: imageAllowed
       expression: >-
         variables.images.exists(r, variables.sidecarImage.startsWith(r + ':v')) &&
+        (size(variables.allowedDigests) == 0 ||
+        variables.allowedDigests.exists(d, variables.sidecarImage.endsWith('@' + d))) &&
         (variables.sidecarVersion[0] > variables.minimumVersion[0] ||
         (variables.sidecarVersion[0] == variables.minimumVersion[0] &&
         (variables.sidecarVersion[1] > variables.minimumVersion[1] ||
@@ -105,7 +111,11 @@ spec:
         !variables.creating || variables.sidecars.all(s,
         s.?restartPolicy.orValue('') == 'Always' &&
         !s.?securityContext.?privileged.orValue(false) &&
-        s.?securityContext.?capabilities.?add.orValue([]).all(a, a == 'NET_ADMIN') &&
+        s.?securityContext.?capabilities.?add.orValue([]) == ['NET_ADMIN'] &&
+        s.?securityContext.?capabilities.?drop.orValue([]).exists(d, d == 'ALL') &&
+        has(s.startupProbe) &&
+        s.?volumeMounts.orValue([]).exists(m, m.name == 'g0efilter-policy' &&
+        m.mountPath == '/app/policy' && m.?subPath.orValue('') == '') &&
         s.?env.orValue([]).exists(e, e.name == 'ENFORCE') &&
         s.?env.orValue([]).all(e, e.name != 'ENFORCE' || e.?value.orValue('') == 'block') &&
         s.?env.orValue([]).exists(e, e.name == 'ENFORCE_FLOOR') &&
@@ -115,8 +125,9 @@ spec:
       reason: Forbidden
       message: >-
         g0efilter: the namespace requires filtering, so the sidecar must block (not
-        audit), carry ENFORCE_FLOOR=block so no policy can switch it to audit, add only
-        NET_ADMIN and mount the controller's policy ConfigMap
+        audit), carry ENFORCE_FLOOR=block so no policy can switch it to audit, keep its
+        startup probe, drop ALL and add only NET_ADMIN, and mount the controller's policy
+        ConfigMap at /app/policy
     - expression: >-
         !variables.creating || variables.workloads.all(c,
         !c.?securityContext.?privileged.orValue(false) &&

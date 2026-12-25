@@ -145,6 +145,24 @@ func TestAnInvalidSpecMarksTheConfigurationUnready(t *testing.T) {
 	}
 }
 
+// Without the validating webhook nothing else refuses it, and the sidecar would keep
+// enforcing its previous policy while this one read as Ready.
+func TestADNSUpstreamTheSidecarWouldRefuseMarksThePolicyUnready(t *testing.T) {
+	t.Parallel()
+
+	policy := selectedPolicy()
+	policy.Spec.Sidecar.Mode = "dns"
+	policy.Spec.Sidecar.DNS.Upstreams = []string{"10.96.0.10"}
+
+	r, c := newReconciler(t, namespace(nil), policy)
+
+	reconcile(t, r, "web")
+
+	if got := conditionOf(t, c, conditionReady); got.Reason != reasonInvalidPolicy {
+		t.Errorf("%s = %s (%s), want reason %s", conditionReady, got.Status, got.Reason, reasonInvalidPolicy)
+	}
+}
+
 // An earlier controller also wrote ConfigurationReady, which nothing updates once
 // it is gone; leaving it would report True on a policy that is no longer Ready.
 func TestAStaleConfigurationReadyConditionIsCleared(t *testing.T) {

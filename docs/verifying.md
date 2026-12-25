@@ -145,9 +145,10 @@ to each run's summary page, pull requests included.
 - A badge adds `incomplete` when a scan did not finish, gave output that is not
   that scanner's complete result for that image and platform, or gave output that
   could not be read, and reads `unverified` when
-  the release's VEX documents could not be verified, so no image was scanned. It
-  ends with the day it was scanned, so one the daily run has stopped updating shows
-  its age.
+  the release's VEX documents could not be verified, so no image was scanned. A run
+  that cannot reach GitHub to look up the release fails and publishes nothing. Each
+  badge ends with the day it was scanned, so one the daily run has stopped updating
+  shows its age.
 - The report links each vulnerability to its OSV entry and names each file in the
   image it was found in, counting it once however many files hold it. It lists each
   finding a VEX statement suppressed, with the status and justification the image's

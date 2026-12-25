@@ -48,9 +48,9 @@ scripts/test-action.sh   # GitHub Action scripts and tests
 
 `scripts/test-go.sh` runs the controller's envtest suite and installs its test
 assets with the module's pinned `setup-envtest` tool. It requires
-`golangci-lint` and `jq`; workflow and chart linting also use `actionlint` and `helm` when
-installed and report a skip otherwise. `scripts/install-tools.sh` installs the pinned
-golangci-lint, cosign and Helm the workflows use. To run only the controller suite,
+`golangci-lint` and `jq`; workflow, script and chart linting also use `actionlint`,
+`shellcheck` and `helm` when installed and report a skip otherwise.
+`scripts/install-tools.sh` installs the pinned versions of them that CI uses. To run only the controller suite,
 replace `X.Y.Z` with `ENVTEST_K8S_VERSION` from [scripts/test-go.sh](scripts/test-go.sh):
 
 ```sh

@@ -65,6 +65,11 @@ cd tests/e2e
 E2E_BUILD=force go test -count=1 -v -p 1 -parallel=1 -timeout=35m ./...
 ```
 
+CI compiles the suite and its DNS fixture once (`.github/scripts/e2e-tools.sh`; the
+harness takes a built fixture from `E2E_DNSFIXTURE`) and runs each mode as two
+jobs, `load` and `rest`. `.github/scripts/e2e-shard.sh` names the tests in `load`, the
+longest ones, and `rest` runs every other test, so a new test needs no change there.
+
 Always pass `-count=1`: these tests drive external container state and must
 never be served from the test result cache. Keep `-parallel=1` for full runs so
 container-heavy suites do not distort each other's resource and load checks.
@@ -111,7 +116,8 @@ about a minute: the fixture answers with a 60-second TTL, the agent's floor.
 
 ## Proxy edges
 
-- Phase 21 also writes policies the agent must refuse whole, one that does not
+- Phase 21 sends malformed TLS, HTTP and DNS, and checks the agent parsed and refused
+  each one its mode proxies before asserting it survived. It also writes policies the agent must refuse whole, one that does not
   parse and one with a bad entry beside an allowed one, and asserts the previous
   policy stays in force and the reload failures are counted.
 - Phase 27 sends traffic straight to the active proxies' ports from another host,
@@ -156,9 +162,10 @@ without being killed for memory or restarting. Phases 11 and 12 use that limit a
 their ceiling too. Every round's values and ratios are logged.
 
 - A miss is measured once more, for the candidate and the image it missed against,
-  and fails only if that misses too: a regression misses twice, where the host's
-  noise rarely does. Both measurements are logged. Surviving the load is never
-  measured again.
+  and fails only if that misses too. The second measurement runs on new containers:
+  one pair can differ by half in CPU time for a whole run with the same code in both,
+  so measuring that pair again would only confirm its noise. Both measurements are
+  logged. Surviving the load is never measured again.
 - With `E2E_ANCHOR=true`, which only the weekly CI run sets, it also holds the
   candidate to a fixed earlier release (`AnchorImage`), with looser limits
   (the `anchor` constants in `throughput_test.go`), so regressions too small to
@@ -201,7 +208,7 @@ after each attempt. The controller image rebuilds on every run; the agent image 
 `G0EFILTER_IMAGE`.
 
 CI runs them from `.github/workflows/test.yaml` on relevant pull requests,
-nightly, and manual runs. The workflow loads the agent image; the harness builds
+weekly, and on manual runs. The workflow loads the agent image; the harness builds
 the controller image from the checked-out source.
 
 `internal/harness` contains stack lifecycle and assertions. `compose.test.yaml`

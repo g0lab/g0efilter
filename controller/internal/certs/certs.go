@@ -15,12 +15,14 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	admissionregv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 )
@@ -32,12 +34,14 @@ const (
 
 	keyBits = 2048
 
-	// A year, not a decade: the renewer re-checks daily and controller-runtime
+	// A year, not a decade: the renewer keeps re-checking and controller-runtime
 	// reloads the serving certificate from disk, so rotation is not an outage.
 	validFor    = 365 * 24 * time.Hour
 	renewBefore = 30 * 24 * time.Hour
 
-	renewInterval = 24 * time.Hour
+	// Short because a webhook configuration created or replaced since has no
+	// caBundle, and admits no pod until one is published. Usually three reads.
+	renewInterval = time.Minute
 )
 
 // Bundle is a self-signed serving certificate and its key. It is its own CA, so
@@ -67,6 +71,12 @@ func (o Options) DNSNames() []string {
 // Ensure writes a usable certificate to disk and publishes its CA. Replicas race
 // here; the loser reads the winner's Secret, so all serve the same certificate.
 func Ensure(ctx context.Context, c client.Client, opts Options) error {
+	return retry.RetryOnConflict(retry.DefaultBackoff, func() error { //nolint:wrapcheck // ensure wraps its own
+		return ensure(ctx, c, opts)
+	})
+}
+
+func ensure(ctx context.Context, c client.Client, opts Options) error {
 	bundle, err := load(ctx, c, opts)
 	if err != nil {
 		return err
@@ -160,16 +170,23 @@ func usable(bundle *Bundle, opts Options) bool {
 		return false
 	}
 
+	return serves(cert, opts)
+}
+
+// serves reports whether the API server would accept cert from the webhook for a while yet.
+func serves(cert *x509.Certificate, opts Options) bool {
 	if !cert.IsCA || cert.CheckSignatureFrom(cert) != nil {
 		return false
 	}
 
-	if time.Now().Add(renewBefore).After(cert.NotAfter) {
+	now := time.Now()
+	if now.Before(cert.NotBefore) || now.Add(renewBefore).After(cert.NotAfter) {
 		return false
 	}
 
 	// A Service rename leaves a certificate for a name nothing dials.
-	return cert.VerifyHostname(opts.DNSNames()[2]) == nil
+	return slices.Contains(cert.ExtKeyUsage, x509.ExtKeyUsageServerAuth) &&
+		cert.VerifyHostname(opts.DNSNames()[2]) == nil
 }
 
 func (b *Bundle) caBundle() []byte {
@@ -310,6 +327,14 @@ func write(dir string, bundle *Bundle) error {
 }
 
 func writeAtomic(dir, name string, data []byte) error {
+	path := filepath.Join(dir, name)
+
+	// Replacing the file, even with the same bytes, makes the server reload it.
+	current, err := os.ReadFile(path) //nolint:gosec // the certificate directory and a fixed name
+	if err == nil && bytes.Equal(current, data) {
+		return nil
+	}
+
 	tmp, err := os.CreateTemp(dir, "."+name+"-")
 	if err != nil {
 		return fmt.Errorf("create temporary certificate file: %w", err)
@@ -331,7 +356,7 @@ func writeAtomic(dir, name string, data []byte) error {
 		return fmt.Errorf("write temporary certificate file: %w", err)
 	}
 
-	err = os.Rename(tmpName, filepath.Join(dir, name))
+	err = os.Rename(tmpName, path)
 	if err != nil {
 		return fmt.Errorf("replace certificate file: %w", err)
 	}

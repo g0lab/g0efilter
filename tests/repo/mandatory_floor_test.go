@@ -44,23 +44,21 @@ func TestTheMandatoryMinimumIsTheFirstReleaseThatEnforcesTheFloor(t *testing.T) 
 	current := parseTriple(t, readFile(t, filepath.Join("..", "..", "VERSION")))
 	next := [3]int{current[0], current[1], current[2] + 1}
 
-	for _, policy := range []string{
-		filepath.Join("deploy", "mandatory", "admission-policy.yaml"),
-		filepath.Join("deploy", "helm", "g0efilter-controller", "templates", "admissionpolicy.yaml"),
-	} {
-		match := minimumVersionPattern.FindStringSubmatch(readFile(t, filepath.Join("..", "..", policy)))
-		if match == nil {
-			t.Fatalf("%s declares no minimumVersion", policy)
-		}
+	// tests/manifests holds the chart to the same policy.
+	policy := filepath.Join("deploy", "mandatory", "admission-policy.yaml")
 
-		minimum := parseTriple(t, strings.Join(match[1:], "."))
+	match := minimumVersionPattern.FindStringSubmatch(readFile(t, filepath.Join("..", "..", policy)))
+	if match == nil {
+		t.Fatalf("%s declares no minimumVersion", policy)
+	}
 
-		if compareTriples(minimum, lastReleaseWithoutFloor) <= 0 {
-			t.Errorf("%s admits v%v, which predates ENFORCE_FLOOR", policy, minimum)
-		}
+	minimum := parseTriple(t, strings.Join(match[1:], "."))
 
-		if compareTriples(minimum, current) > 0 && minimum != next {
-			t.Errorf("%s requires v%v, past VERSION %v and its next patch", policy, minimum, current)
-		}
+	if compareTriples(minimum, lastReleaseWithoutFloor) <= 0 {
+		t.Errorf("%s admits v%v, which predates ENFORCE_FLOOR", policy, minimum)
+	}
+
+	if compareTriples(minimum, current) > 0 && minimum != next {
+		t.Errorf("%s requires v%v, past VERSION %v and its next patch", policy, minimum, current)
 	}
 }

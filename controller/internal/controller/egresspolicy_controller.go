@@ -5,23 +5,31 @@ package controller
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/g0lab/g0efilter/controller/api/v1alpha1"
 	"github.com/g0lab/g0efilter/controller/internal/render"
 	"github.com/g0lab/g0efilter/controller/internal/webhook"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 )
 
 const (
@@ -36,6 +44,8 @@ const (
 
 	reasonRendered      = "Rendered"
 	reasonInvalidPolicy = "InvalidPolicy"
+	// Something else holds the name of the ConfigMap the policy renders into.
+	reasonConfigMapConflict = "ConfigMapConflict"
 	// The namespace requires filtering, so the spec's enforcement was refused.
 	reasonEnforcementRefused = "EnforcementRefused"
 	reasonPodsCurrent        = "PodsCurrent"
@@ -45,9 +55,14 @@ const (
 	policyLabel    = "g0efilter.g0lab.com/policy"
 	managedByValue = "g0efilter-controller"
 
+	configMapPrefix  = "g0efilter-"
 	maxConfigMapName = 253
 	nameHashLength   = 12
+
+	conflictRetry = time.Minute
 )
+
+var errConfigMapTaken = errors.New("it exists and is not this policy's: delete or rename it")
 
 // EgressPolicyReconciler renders each EgressPolicy into its own ConfigMap, merging
 // in the rules of every ClusterEgressPolicy that selects the namespace.
@@ -59,8 +74,8 @@ type EgressPolicyReconciler struct {
 }
 
 // +kubebuilder:rbac:groups=g0efilter.g0lab.com,resources=egresspolicies;clusteregresspolicies,verbs=get;list;watch
-// +kubebuilder:rbac:groups=g0efilter.g0lab.com,resources=egresspolicies/status,verbs=get;update;patch
-// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=g0efilter.g0lab.com,resources=egresspolicies/status,verbs=get;update
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // The manager's recorder writes through events.k8s.io/v1; the core group is still
@@ -87,68 +102,112 @@ func (r *EgressPolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request
 		return ctrl.Result{}, fmt.Errorf("get namespace %s: %w", policy.Namespace, err)
 	}
 
-	clusterRules, clusterRevision, err := r.clusterRulesFor(ctx, ns.Labels)
+	var clusters v1alpha1.ClusterEgressPolicyList
+
+	err = r.Client.List(ctx, &clusters)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("list cluster policies: %w", err)
+	}
+
+	rendered, err := renderPolicy(&policy, ns.Labels, clusters.Items)
+	if err != nil {
+		logger.Error(err, "invalid policy")
+
+		return ctrl.Result{}, r.markDegraded(ctx, &policy, reasonInvalidPolicy, err)
+	}
+
+	name := ConfigMapNameFor(policy.Name)
+
+	err = r.applyConfigMap(ctx, &policy, name, rendered.document)
+	if errors.Is(err, errConfigMapTaken) {
+		logger.Error(err, "the policy's ConfigMap name is taken")
+
+		// Only a ConfigMap of the policy's own wakes it, so it looks again by itself.
+		return ctrl.Result{RequeueAfter: conflictRetry}, r.markDegraded(ctx, &policy, reasonConfigMapConflict, err)
+	}
+
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 
-	rendered, err := render.RulesForMode(policy.Spec.Sidecar.Mode, policy.Spec.Egress, clusterRules)
-	if err != nil {
-		logger.Error(err, "invalid policy")
+	if rendered.refused != nil {
+		logger.Info("rendered block in place of a refused enforcement", "reason", rendered.refused.Error())
 
-		return ctrl.Result{}, r.markDegraded(ctx, &policy, err)
+		return ctrl.Result{}, r.markRefused(ctx, &policy, name, rendered.refused)
 	}
 
-	name := ConfigMapNameFor(policy.Name)
+	pods, stale, err := r.selectedPodState(ctx, &policy, rendered.selector, webhook.RequiresFiltering(ns.Labels))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+
+	return ctrl.Result{}, r.markPodState(ctx, &policy, name, rendered.clusterRevision, pods, stale)
+}
+
+type renderedPolicy struct {
+	document        string
+	clusterRevision string
+	selector        labels.Selector
+	// refused is why the namespace got block in place of the enforcement the spec asks for.
+	refused error
+}
+
+// renderPolicy fails only on a policy that cannot be enforced as written. The CRD
+// schema checks neither selector, so one that cannot be read is found here.
+func renderPolicy(
+	policy *v1alpha1.EgressPolicy, namespaceLabels map[string]string, clusters []v1alpha1.ClusterEgressPolicy,
+) (renderedPolicy, error) {
+	selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
+	if err != nil {
+		return renderedPolicy{}, fmt.Errorf("podSelector: %w", err)
+	}
+
+	clusterRules, clusterRevision, err := render.ClusterBaselines(namespaceLabels, clusters)
+	if err != nil {
+		return renderedPolicy{}, fmt.Errorf("select cluster policies: %w", err)
+	}
+
+	rules, err := render.RulesForMode(policy.Spec.Sidecar.Mode, policy.Spec.Egress, clusterRules)
+	if err != nil {
+		return renderedPolicy{}, fmt.Errorf("render rules: %w", err)
+	}
 
 	// SECURITY: a namespace labeled mandatory after this policy was admitted still
 	// blocks: its pods get block whatever the spec says, and the policy is not Ready.
 	sidecar := policy.Spec.Sidecar
 
-	refused := webhook.CheckMandatoryEnforcement(ns.Labels, sidecar)
+	refused := webhook.CheckMandatoryEnforcement(namespaceLabels, sidecar)
 	if refused != nil {
 		sidecar.Enforcement = webhook.EnforcementBlock
 	}
 
-	document, err := rendered.DocumentFor(sidecar)
+	document, err := rules.DocumentFor(sidecar)
 	if err != nil {
-		return ctrl.Result{}, r.markDegraded(ctx, &policy, err)
+		return renderedPolicy{}, fmt.Errorf("render document: %w", err)
 	}
 
-	err = r.applyConfigMap(ctx, &policy, name, document)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if refused != nil {
-		logger.Info("rendered block in place of a refused enforcement", "reason", refused.Error())
-
-		return ctrl.Result{}, r.markRefused(ctx, &policy, name, refused)
-	}
-
-	pods, stale, err := r.selectedPodState(ctx, &policy, webhook.RequiresFiltering(ns.Labels))
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	return ctrl.Result{RequeueAfter: 15 * time.Second},
-		r.markPodState(ctx, &policy, name, clusterRevision, pods, stale)
+	return renderedPolicy{
+		document: document, clusterRevision: clusterRevision, selector: selector, refused: refused,
+	}, nil
 }
 
 // ConfigMapNameFor is the ConfigMap a policy renders into. Pods mount it by name,
 // so it is derived from the policy name rather than generated.
 func ConfigMapNameFor(policyName string) string {
-	const prefix = "g0efilter-"
+	return configMapPrefix + shorten(policyName, maxConfigMapName-len(configMapPrefix))
+}
 
-	name := prefix + policyName
-	if len(name) <= maxConfigMapName {
+// shorten cuts a name over limit and ends it with a hash of the whole, so two long
+// names never collide.
+func shorten(name string, limit int) string {
+	if len(name) <= limit {
 		return name
 	}
 
-	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(policyName)))[:nameHashLength]
-	keep := maxConfigMapName - len(prefix) - 1 - len(sum)
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(name)))[:nameHashLength]
 
-	return prefix + policyName[:keep] + "-" + sum
+	// The hyphen may not follow a dot in an object name.
+	return strings.TrimRight(name[:limit-1-len(sum)], ".") + "-" + sum
 }
 
 // SetupWithManager wires the reconciler, re-reconciling namespaced policies when a
@@ -159,13 +218,26 @@ func (r *EgressPolicyReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ConfigMap{}).
 		Watches(&v1alpha1.ClusterEgressPolicy{}, handler.EnqueueRequestsFromMapFunc(r.allPolicies)).
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.policiesInNamespace)).
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.policiesInNamespace)).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(r.policiesInNamespace),
+			builder.WithPredicates(predicate.Funcs{UpdateFunc: podChanged})).
 		Complete(r)
 	if err != nil {
 		return fmt.Errorf("build controller: %w", err)
 	}
 
 	return nil
+}
+
+// podChanged drops the updates that leave everything trimPod keeps as it was, which is
+// most of a busy namespace's, such as another container's status.
+func podChanged(update event.UpdateEvent) bool {
+	before, wasPod := update.ObjectOld.(*corev1.Pod)
+	after, isPod := update.ObjectNew.(*corev1.Pod)
+
+	return !wasPod || !isPod ||
+		!equality.Semantic.DeepEqual(before.Labels, after.Labels) ||
+		!equality.Semantic.DeepEqual(before.Annotations, after.Annotations) ||
+		!equality.Semantic.DeepEqual(before.Status, after.Status)
 }
 
 func (r *EgressPolicyReconciler) policiesInNamespace(ctx context.Context, object client.Object) []ctrl.Request {
@@ -215,27 +287,6 @@ func (r *EgressPolicyReconciler) allPolicies(ctx context.Context, _ client.Objec
 	return requests
 }
 
-// clusterRulesFor collects the rules of every ClusterEgressPolicy whose namespace
-// selector matches, in a stable order so the rendered document does not churn.
-func (r *EgressPolicyReconciler) clusterRulesFor(
-	ctx context.Context,
-	namespaceLabels map[string]string,
-) ([]v1alpha1.EgressRule, string, error) {
-	var list v1alpha1.ClusterEgressPolicyList
-
-	err := r.Client.List(ctx, &list)
-	if err != nil {
-		return nil, "", fmt.Errorf("list cluster policies: %w", err)
-	}
-
-	rules, revision, err := render.ClusterBaselines(namespaceLabels, list.Items)
-	if err != nil {
-		return nil, "", fmt.Errorf("select cluster policies: %w", err)
-	}
-
-	return rules, revision, nil
-}
-
 func (r *EgressPolicyReconciler) applyConfigMap(
 	ctx context.Context,
 	policy *v1alpha1.EgressPolicy,
@@ -246,17 +297,24 @@ func (r *EgressPolicyReconciler) applyConfigMap(
 	}
 
 	_, err := controllerutil.CreateOrUpdate(ctx, r.Client, configMap, func() error {
+		// Taking over one the controller did not write would destroy its data.
+		if configMap.ResourceVersion != "" && !writtenFor(configMap, policy) {
+			return errConfigMapTaken
+		}
+
 		if configMap.Labels == nil {
 			configMap.Labels = map[string]string{}
 		}
 
 		configMap.Labels[managedByLabel] = managedByValue
-		configMap.Labels[policyLabel] = policy.Name
+		configMap.Labels[policyLabel] = shorten(policy.Name, validation.LabelValueMaxLength)
 
 		configMap.Data = map[string]string{PolicyKey: document}
 
-		// The owner reference is what garbage-collects the ConfigMap with the policy.
-		return controllerutil.SetControllerReference(policy, configMap, r.Scheme)
+		// The owner reference garbage-collects the ConfigMap with the policy. A blocking one
+		// needs update on egresspolicies/finalizers where OpenShift's admission enforces it.
+		return controllerutil.SetControllerReference(policy, configMap, r.Scheme,
+			controllerutil.WithBlockOwnerDeletion(false))
 	})
 	if err != nil {
 		return fmt.Errorf("apply ConfigMap %s/%s: %w", policy.Namespace, name, err)
@@ -265,16 +323,23 @@ func (r *EgressPolicyReconciler) applyConfigMap(
 	return nil
 }
 
+// writtenFor reports a ConfigMap this policy controls, or one that lost its owner but
+// still carries the controller's labels for it, as a restored backup may.
+func writtenFor(configMap *corev1.ConfigMap, policy *v1alpha1.EgressPolicy) bool {
+	if owner := metav1.GetControllerOf(configMap); owner != nil {
+		return owner.UID == policy.UID
+	}
+
+	return configMap.Labels[managedByLabel] == managedByValue &&
+		configMap.Labels[policyLabel] == shorten(policy.Name, validation.LabelValueMaxLength)
+}
+
 func (r *EgressPolicyReconciler) selectedPodState(
 	ctx context.Context,
 	policy *v1alpha1.EgressPolicy,
+	selector labels.Selector,
 	mandatory bool,
 ) (int32, int32, error) {
-	selector, err := metav1.LabelSelectorAsSelector(&policy.Spec.PodSelector)
-	if err != nil {
-		return 0, 0, fmt.Errorf("pod selector: %w", err)
-	}
-
 	desired, err := webhook.StartupRevision(policy.Spec.Sidecar, r.Defaults, ConfigMapNameFor(policy.Name), mandatory)
 	if err != nil {
 		return 0, 0, fmt.Errorf("startup revision: %w", err)
@@ -339,8 +404,7 @@ func (r *EgressPolicyReconciler) markPodState(
 	rendered := "rendered into ConfigMap " + name
 
 	// Ready tracks the rendered configuration alone, so stale pods never block admission of their replacements.
-	setCondition(policy, metav1.ConditionTrue, reasonRendered, rendered)
-	meta.RemoveStatusCondition(&policy.Status.Conditions, legacyConfigurationReady)
+	setReady(policy, metav1.ConditionTrue, reasonRendered, rendered)
 
 	status, reason, message := podRolloutCondition(pods, stale)
 	meta.SetStatusCondition(&policy.Status.Conditions, metav1.Condition{
@@ -373,15 +437,16 @@ func podRolloutCondition(pods, stale int32) (metav1.ConditionStatus, string, str
 		fmt.Sprintf("%d of %d selected running pods need a sidecar reload or rollout", stale, pods)
 }
 
-func (r *EgressPolicyReconciler) markDegraded(ctx context.Context, policy *v1alpha1.EgressPolicy, cause error) error {
+func (r *EgressPolicyReconciler) markDegraded(
+	ctx context.Context, policy *v1alpha1.EgressPolicy, reason string, cause error,
+) error {
 	before := policy.Status.DeepCopy()
 
 	policy.Status.ObservedGeneration = policy.Generation
 
 	// The previous ConfigMap is deliberately left in place: replacing a working
 	// policy with an empty one because the new spec is invalid would open egress.
-	setCondition(policy, metav1.ConditionFalse, reasonInvalidPolicy, cause.Error())
-	meta.RemoveStatusCondition(&policy.Status.Conditions, legacyConfigurationReady)
+	setReady(policy, metav1.ConditionFalse, reason, cause.Error())
 
 	return r.updateStatusIfChanged(ctx, policy, before)
 }
@@ -397,8 +462,7 @@ func (r *EgressPolicyReconciler) markRefused(
 	policy.Status.ConfigMapName = name
 
 	message := cause.Error() + "; rendered enforcement block into ConfigMap " + name
-	setCondition(policy, metav1.ConditionFalse, reasonEnforcementRefused, message)
-	meta.RemoveStatusCondition(&policy.Status.Conditions, legacyConfigurationReady)
+	setReady(policy, metav1.ConditionFalse, reasonEnforcementRefused, message)
 
 	err := r.updateStatusIfChanged(ctx, policy, before)
 	if err != nil {
@@ -412,35 +476,15 @@ func (r *EgressPolicyReconciler) markRefused(
 	return nil
 }
 
-func setCondition(policy *v1alpha1.EgressPolicy, status metav1.ConditionStatus, reason, message string) {
-	condition := metav1.Condition{
+func setReady(policy *v1alpha1.EgressPolicy, status metav1.ConditionStatus, reason, message string) {
+	meta.SetStatusCondition(&policy.Status.Conditions, metav1.Condition{
 		Type:               conditionReady,
 		Status:             status,
 		Reason:             reason,
 		Message:            message,
 		ObservedGeneration: policy.Generation,
-	}
-
-	meta := &policy.Status.Conditions
-
-	for i := range *meta {
-		if (*meta)[i].Type != conditionReady {
-			continue
-		}
-
-		if (*meta)[i].Status == status {
-			condition.LastTransitionTime = (*meta)[i].LastTransitionTime
-		} else {
-			condition.LastTransitionTime = metav1.Now()
-		}
-
-		(*meta)[i] = condition
-
-		return
-	}
-
-	condition.LastTransitionTime = metav1.Now()
-	*meta = append(*meta, condition)
+	})
+	meta.RemoveStatusCondition(&policy.Status.Conditions, legacyConfigurationReady)
 }
 
 func (r *EgressPolicyReconciler) updateStatusIfChanged(

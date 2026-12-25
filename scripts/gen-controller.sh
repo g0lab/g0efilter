@@ -3,7 +3,7 @@
 # in controller/api. Run after changing anything under controller/api/.
 #   scripts/gen-controller.sh
 # controller-gen is a tool dependency of the controller module, so its version is
-# pinned in controller/go.mod and tracked by Dependabot.
+# pinned in controller/go.mod and tracked by Renovate.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT/controller"

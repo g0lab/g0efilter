@@ -55,6 +55,11 @@ func TestTransientDockerFailure(t *testing.T) {
 		want bool
 	}{
 		{
+			name: "module proxy stream",
+			out:  "read \"https://proxy.example.com/v1.zip\": stream error: stream ID 473; INTERNAL_ERROR; received from peer",
+			want: true,
+		},
+		{
 			name: "registry metadata",
 			out:  "failed to resolve source metadata: unexpected status from HEAD request: 403 Forbidden",
 			want: true,

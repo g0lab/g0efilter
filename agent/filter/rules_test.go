@@ -285,3 +285,32 @@ func TestAGrantedAnswerReportsTheFilesValidUntilWhenItIsSooner(t *testing.T) {
 			gotUntil, until)
 	}
 }
+
+// Patterns are normalized once, when the rules are set, so however a rule or grant is
+// written it must still find the constraints of the lowercase ASCII name queried.
+func TestOpeningsFindARuleHoweverItsNameIsWritten(t *testing.T) {
+	t.Parallel()
+
+	expires := time.Now().Add(time.Hour)
+	granted := grant("Granted.Example.com", expires)
+	granted.Rule = policy.DomainRule{Pattern: "Granted.Example.com.", Proto: "tcp", Port: 443}
+
+	written := []policy.DomainRule{
+		{Pattern: "API.Example.com.", Proto: "tcp", Port: 443},
+		{Pattern: "*.B\u00fccher.example", Proto: "udp", Port: 53},
+	}
+	rules := NewRules(written, []policy.Grant{granted})
+
+	for host, port := range map[string]int{
+		"api.example.com": 443, "www.xn--bcher-kva.example": 53, "granted.example.com": 443,
+	} {
+		got := rules.load().openings(host)
+		if len(got) != 1 || len(got[0].rules) != 1 || got[0].rules[0].Port != port {
+			t.Errorf("openings(%q) = %+v, want port %d alone", host, got, port)
+		}
+	}
+
+	if written[0].Pattern != "API.Example.com." {
+		t.Error("setting the rules rewrote the caller's policy")
+	}
+}

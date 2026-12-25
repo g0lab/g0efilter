@@ -5,7 +5,7 @@ pass through directly. Other traffic is handled by `FILTER_MODE`.
 
 | Mode | Domain check | Hardcoded IPs blocked? | Best for |
 | --- | --- | ---: | --- |
-| `https` | Each HTTP or HTTPS connection | Yes | Precise web filtering |
+| `https` | Each HTTP request and each HTTPS connection | Unless sent with an allowed name on 80 or 443 | Precise web filtering |
 | `dns` | DNS lookup | No | Simple filtering across protocols |
 | `dns-strict` | DNS lookup and connection | Yes | Strict domain filtering on any port |
 

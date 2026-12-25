@@ -113,6 +113,13 @@ func assertCannotBypass(t *testing.T, kind, name string, sc *corev1.SecurityCont
 		}
 	}
 
+	// No runtime grants these by default, so only an add counts.
+	for _, capability := range []corev1.Capability{"BPF", "SYS_ADMIN", "SYS_MODULE", "SYS_RAWIO"} {
+		if mayHold(sc, capability, false) {
+			t.Fatalf("admitted %s %q, which may hold %s: %+v", kind, name, capability, sc)
+		}
+	}
+
 	if sharedPID && mayHold(sc, "SYS_PTRACE", false) {
 		t.Fatalf("admitted %s %q with SYS_PTRACE in a pod that shares processes: %+v", kind, name, sc)
 	}
@@ -122,7 +129,7 @@ func spellings(extra string) []corev1.Capability {
 	return []corev1.Capability{
 		corev1.Capability(extra), "NET_ADMIN", "NET_RAW", "net_raw", "Net_Admin", "CAP_NET_RAW",
 		"cap_net_admin", "CAP_CAP_NET_RAW", "ALL", "all", "CAP_ALL", "SYS_PTRACE", "sys_ptrace",
-		"CAP_SYS_PTRACE", "CHOWN", "SYS_ADMIN", " NET_RAW",
+		"CAP_SYS_PTRACE", "CHOWN", "SYS_ADMIN", "cap_bpf", " NET_RAW",
 	}
 }
 

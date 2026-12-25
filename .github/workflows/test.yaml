@@ -92,9 +92,122 @@ jobs:
           compression-level: 0
           retention-days: 1
 
+  # Compiled once for every E2E job, which would each spend over a minute on it.
+  tools:
+    name: Build tests
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Filter egress
+        uses: g0lab/g0efilter@58d4b07f374b4406564cb30a9a157b61cdbbe9ff # v0.11.5
+        with:
+          image: 'docker.io/g0lab/g0efilter:v0.11.5@sha256:922d82a7a149a328a08433b3890c1fa1cd03c1620d33e2cd740bc29d693c7656'
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        id: go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: tests/e2e/go.mod
+          cache: false
+
+      - name: Locate Go caches
+        id: go-cache
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      # Reuse unchanged packages when a dependency bump changes the exact key.
+      - name: Cache Go dependencies and builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ steps.go-cache.outputs.build }}
+            ${{ steps.go-cache.outputs.modules }}
+          key: e2e-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('tests/e2e/go.sum') }}
+          restore-keys: |
+            e2e-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+
+      - name: Build the suite and its fixture
+        run: .github/scripts/e2e-tools.sh "$RUNNER_TEMP/e2e-tools.tar.gz"
+
+      - name: Upload tools
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: e2e-tools
+          path: ${{ runner.temp }}/e2e-tools.tar.gz
+          compression-level: 0
+          retention-days: 1
+
+      - name: Test the harness
+        working-directory: tests/e2e
+        run: go test -count=1 ./internal/...
+
+  # Built from source, which takes over a minute cold. Apart from the suite, as only the
+  # kubernetes job waits for it.
+  helm:
+    name: Build Helm
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Filter egress
+        uses: g0lab/g0efilter@58d4b07f374b4406564cb30a9a157b61cdbbe9ff # v0.11.5
+        with:
+          image: 'docker.io/g0lab/g0efilter:v0.11.5@sha256:922d82a7a149a328a08433b3890c1fa1cd03c1620d33e2cd740bc29d693c7656'
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        id: go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: tests/e2e/go.mod
+          cache: false
+
+      - name: Locate Go caches
+        id: go-cache
+        run: |
+          echo "build=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+          echo "modules=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go dependencies and builds
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ${{ steps.go-cache.outputs.build }}
+            ${{ steps.go-cache.outputs.modules }}
+          key: e2e-helm-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('scripts/install-tools.sh') }}
+          restore-keys: |
+            e2e-helm-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-
+
+      - name: Build Helm
+        env:
+          GOBIN: ${{ runner.temp }}/helm
+        run: scripts/install-tools.sh helm
+
+      - name: Upload Helm
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: helm
+          path: ${{ runner.temp }}/helm/helm
+          retention-days: 1
+
   e2e:
-    name: E2E (${{ matrix.mode }})
-    needs: build
+    name: E2E (${{ matrix.mode }}, ${{ matrix.shard }})
+    needs:
+      - build
+      - tools
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -104,6 +217,10 @@ jobs:
           - https
           - dns
           - dns-strict
+        # .github/scripts/e2e-shard.sh says which tests each runs.
+        shard:
+          - load
+          - rest
 
     steps:
       - name: Filter egress
@@ -116,32 +233,34 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Download images
+      - name: Download images and tools
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: e2e-images
+          pattern: e2e-*
+          path: ${{ runner.temp }}/e2e
+          merge-multiple: true
 
       - name: Load images
-        run: docker load -i e2e-images.tar.gz
+        run: docker load -i "$RUNNER_TEMP/e2e/e2e-images.tar.gz"
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: tests/e2e/go.mod
-          cache-dependency-path: tests/e2e/go.sum
+      - name: Unpack the tools
+        run: tar -xzf "$RUNNER_TEMP/e2e/e2e-tools.tar.gz" -C "$RUNNER_TEMP/e2e"
 
-      - name: Run e2e (${{ matrix.mode }})
-        working-directory: tests/e2e
+      - name: Run e2e (${{ matrix.mode }}, ${{ matrix.shard }})
         env:
+          SHARD: ${{ matrix.shard }}
           E2E_FILTER_MODE: ${{ matrix.mode }}
           E2E_BUILD: never
           # Only the weekly run also holds the candidate to the anchor release.
           E2E_ANCHOR: ${{ github.event_name == 'schedule' }}
-        run: go test -count=1 -v -p 1 -parallel=1 -timeout=35m ./...
+        run: .github/scripts/e2e-shard.sh "$SHARD" "$RUNNER_TEMP/e2e/e2e.test"
 
   kubernetes:
     name: E2E (kubernetes)
-    needs: build
+    needs:
+      - build
+      - tools
+      - helm
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -155,38 +274,34 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Download images
+      - name: Download images and tools
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: e2e-images
+          path: ${{ runner.temp }}/e2e
+          merge-multiple: true
 
       - name: Load images
-        run: docker load -i e2e-images.tar.gz
+        run: docker load -i "$RUNNER_TEMP/e2e/e2e-images.tar.gz"
+
+      - name: Unpack the tools
+        run: tar -xzf "$RUNNER_TEMP/e2e/e2e-tools.tar.gz" -C "$RUNNER_TEMP/e2e"
 
       - name: Set up kubectl
         uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
-          go-version-file: tests/e2e/go.mod
-          cache-dependency-path: |
-            tests/e2e/go.sum
-            scripts/install-tools.sh
+          # renovate: datasource=github-releases depName=kubernetes/kubernetes
+          version: 'v1.37.3'
 
-      - name: Install Helm
-        run: scripts/install-tools.sh helm
+      - name: Put Helm on PATH
+        run: sudo install -m 0755 "$RUNNER_TEMP/e2e/helm" /usr/local/bin/helm
 
       # The harness builds the controller image from the checked-out source.
       - name: Run Kubernetes e2e
-        working-directory: tests/e2e
         env:
           E2E_K8S: 'true'
           E2E_FILTER_MODE: https
           E2E_BUILD: never
-        run: |
-          go test -count=1 -v -p 1 -parallel=1 -timeout=35m \
-            -run 'TestPhase18Kubernetes|TestPhase19KubernetesWorkload' ./...
+        run: .github/scripts/e2e-shard.sh kubernetes "$RUNNER_TEMP/e2e/e2e.test"
 
   # The single required check. Suites may be skipped only when the change is irrelevant,
   # so an irrelevant pull request still reports green. tests/repo asserts every job
@@ -196,6 +311,8 @@ jobs:
     needs:
       - changes
       - build
+      - tools
+      - helm
       - e2e
       - kubernetes
     if: always()

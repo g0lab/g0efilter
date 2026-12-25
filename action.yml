@@ -58,6 +58,15 @@ inputs:
     required: false
     default: 'false'
 
+  restore-direct-dns:
+    description: >-
+      GitHub-hosted runners only. On a runner in GitHub's egress proxy trial, whose
+      resolver answers `api.github.com` with a loopback address, point DNS back at
+      systemd-resolved and stop the trial's two services. Set to `false` to leave
+      the runner as it is and only warn: some connections then fail.
+    required: false
+    default: 'true'
+
   notification-urls:
     description: >-
       Whitespace-separated shoutrrr URLs to alert on blocked egress, for

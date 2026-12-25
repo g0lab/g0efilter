@@ -34,9 +34,14 @@ func runRequest(ctx context.Context, args []string, std streams, _ Build) (int, 
 	protocol := fs.String("protocol", "tcp", "tcp or udp")
 	minutes := fs.Int("minutes", 0, "minutes wanted; the approver may allow less")
 	reason := fs.String("reason", "", "why the task needs this host (required)")
-	wait := fs.Duration("wait", envDuration("RELAY_WAIT", defaultWait), "longest to wait for a decision")
+	wait := fs.Duration("wait", defaultWait, "longest to wait for a decision (RELAY_WAIT)")
 
-	err := parse(fs, args)
+	err := setFromEnv(fs, "wait", "RELAY_WAIT")
+	if err != nil {
+		return ExitError, err
+	}
+
+	err = parse(fs, args)
 	if err != nil || fs.NArg() != 1 || strings.TrimSpace(*reason) == "" {
 		_, _ = fmt.Fprintln(std.err, "usage: g0efilter-grants request [-port N] [-minutes N] -reason TEXT HOST")
 
@@ -55,13 +60,17 @@ func runRequest(ctx context.Context, args []string, std streams, _ Build) (int, 
 		return ExitError, fmt.Errorf("request: %w", err)
 	}
 
+	return exitCode(st), nil
+}
+
+func exitCode(st wire.RequestStatus) int {
 	switch {
 	case st.Status == wire.StatusApproved && st.InForce:
-		return ExitOK, nil
+		return ExitOK
 	case st.Status == wire.StatusPending, st.Status == wire.StatusApproved:
-		return ExitPending, nil
+		return ExitPending
 	default:
-		return ExitDenied, nil
+		return ExitDenied
 	}
 }
 

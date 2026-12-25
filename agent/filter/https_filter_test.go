@@ -107,7 +107,7 @@ func TestConnectAndSpliceHTTPS(t *testing.T) {
 
 	// Dial a closed local port: exercises the dial-failure path without depending
 	// on the network (a reachable target would splice against mockConn and hang).
-	err := connectAndSpliceHTTPS(mockConn, buf, "127.0.0.1:1", opts)
+	err := connectAndSpliceHTTPS(mockConn, buf, "127.0.0.1:1", "example.com", opts)
 	if err == nil {
 		t.Error("expected dial error for closed port")
 	}

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -45,6 +46,7 @@ type fakeIDP struct {
 	codes  map[string]idpCode
 	claims map[string]any
 	nonce  string // overrides the nonce the client sent, when set
+	moved  string // redirects the code exchange there, when set
 }
 
 type idpCode struct {
@@ -113,8 +115,14 @@ func (idp *fakeIDP) token(w http.ResponseWriter, r *http.Request) {
 	idp.mu.Lock()
 	c, ok := idp.codes[r.PostForm.Get("code")]
 	delete(idp.codes, r.PostForm.Get("code"))
-	claims, nonce := idp.claims, idp.nonce
+	claims, nonce, moved := idp.claims, idp.nonce, idp.moved
 	idp.mu.Unlock()
+
+	if moved != "" {
+		http.Redirect(w, r, moved, http.StatusTemporaryRedirect)
+
+		return
+	}
 
 	sum := sha256.Sum256([]byte(r.PostForm.Get("code_verifier")))
 	if !ok || base64.RawURLEncoding.EncodeToString(sum[:]) != c.challenge {
@@ -167,8 +175,9 @@ func newWebService(t *testing.T, idp *fakeIDP) *Service {
 
 	cfg := &Config{
 		PublicURL: "https://grants.example.test", SigningKeyFile: filepath.Join(dir, "signing.pem"),
-		OIDC:    &OIDCConfig{Issuer: issuer, ClientID: clientID, GroupsClaim: "groups"},
-		Issuers: []IssuerConfig{{Name: "k8s", Issuer: "https://k8s.example.test", Audience: "grants"}},
+		OIDC:     &OIDCConfig{Issuer: issuer, ClientID: clientID, GroupsClaim: "groups"},
+		Defaults: defaultLimits(),
+		Issuers:  []IssuerConfig{{Name: "k8s", Issuer: "https://k8s.example.test", Audience: "grants"}},
 		Workloads: []WorkloadConfig{
 			{Name: "agent-one", Issuer: "k8s", Subject: "sa:one", Approvers: []string{"email:alice@example.com"}},
 			{Name: "agent-two", Issuer: "k8s", Subject: "sa:two", Approvers: []string{"group:platform"}},
@@ -553,5 +562,168 @@ func TestSigningOutEndsTheSession(t *testing.T) {
 
 	if resp := b.do(http.MethodGet, "/", nil, nil); resp.StatusCode != http.StatusFound {
 		t.Errorf("the old session still works: %d", resp.StatusCode)
+	}
+}
+
+// A provider signs a returning approver straight back in, so signing out must not
+// lead to the sign-in page by itself.
+func TestSigningOutDoesNotSignTheApproverStraightBackIn(t *testing.T) {
+	t.Parallel()
+
+	svc := newWebService(t, nil)
+	b := newBrowser(t, svc)
+	csrf := signedIn(t, svc, b, identity{Subject: "u1", Email: "alice@example.com"})
+
+	resp := b.do(http.MethodPost, "/logout", url.Values{"csrf": {csrf}}, nil)
+
+	resp = b.do(http.MethodGet, resp.Header.Get("Location"), nil, nil)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Body, "You have signed out") {
+		t.Errorf("after signing out = %d to %q, want a page saying so", resp.StatusCode, resp.Header.Get("Location"))
+	}
+}
+
+// The code exchange carries the client secret and the authorization code.
+func TestTheCodeExchangeFollowsNoRedirect(t *testing.T) {
+	t.Parallel()
+
+	var elsewhere atomic.Int32
+
+	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Add(1) }))
+	t.Cleanup(target.Close)
+
+	idp := newFakeIDP(t)
+	idp.moved = target.URL
+	b := newBrowser(t, newWebService(t, idp))
+
+	state, code := idp.authorize(t, beginSignIn(t, b, "/"), map[string]any{})
+
+	if resp := callback(b, state, code); resp.StatusCode != http.StatusForbidden || elsewhere.Load() != 0 {
+		t.Errorf("callback = %d with %d exchanges sent to the redirect target, want 403 and none",
+			resp.StatusCode, elsewhere.Load())
+	}
+}
+
+func TestADecisionMadeElsewhereIsShownInsteadOfABareError(t *testing.T) {
+	t.Parallel()
+
+	svc := newWebService(t, nil)
+	st := pendingRequest(t, svc, "agent-one")
+	b := newBrowser(t, svc)
+	csrf := signedIn(t, svc, b, identity{Subject: "u1", Email: "alice@example.com"})
+
+	_, err := svc.decide(st.ID, "local:uid=1000", false, 0, "use the mirror")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	form := url.Values{"action": {"approve"}, "minutes": {"5"}, "csrf": {csrf}}
+
+	resp := b.do(http.MethodPost, "/requests/"+st.ID+"/decision", form, nil)
+	if resp.StatusCode != http.StatusConflict {
+		t.Errorf("approving a denied request = %d, want 409", resp.StatusCode)
+	}
+
+	for _, want := range []string{"was not recorded", "Denied by local:uid=1000", "use the mirror", "api.example.com"} {
+		if !strings.Contains(resp.Body, want) {
+			t.Errorf("the answer lacks %q:\n%s", want, resp.Body)
+		}
+	}
+
+	if strings.Contains(resp.Body, `value="approve"`) {
+		t.Error("a decided request still offers to approve")
+	}
+}
+
+func TestARevokedGrantNamesWhoRevokedItNotWhoApprovedIt(t *testing.T) {
+	t.Parallel()
+
+	svc := newWebService(t, nil)
+	st := pendingRequest(t, svc, "agent-one")
+
+	approved, err := svc.decide(st.ID, "email:bob@example.com", true, 5, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = svc.revoke(approved.GrantID, "local:uid=1000", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b := newBrowser(t, svc)
+	signedIn(t, svc, b, identity{Subject: "u1", Email: "alice@example.com"})
+
+	for _, path := range []string{"/", "/requests/" + st.ID} {
+		page := b.do(http.MethodGet, path, nil, nil).Body
+		if !strings.Contains(page, "Revoked by local:uid=1000") {
+			t.Errorf("%s does not name who revoked the grant:\n%s", path, page)
+		}
+	}
+}
+
+func TestADecisionNamingNoKnownActionIsRefused(t *testing.T) {
+	t.Parallel()
+
+	svc := newWebService(t, nil)
+	st := pendingRequest(t, svc, "agent-one")
+	b := newBrowser(t, svc)
+	csrf := signedIn(t, svc, b, identity{Subject: "u1", Email: "alice@example.com"})
+
+	for _, action := range []string{"", "Approve"} {
+		form := url.Values{"action": {action}, "minutes": {"5"}, "csrf": {csrf}}
+
+		resp := b.do(http.MethodPost, "/requests/"+st.ID+"/decision", form, nil)
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("action %q = %d, want 400", action, resp.StatusCode)
+		}
+	}
+
+	if got, _, _ := svc.store.get(st.ID); got.Status != wire.StatusPending {
+		t.Errorf("the request became %s without an answer", got.Status)
+	}
+}
+
+func TestAnExpiredRequestOffersNoDecisionBeforeTheSweepRuns(t *testing.T) {
+	t.Parallel()
+
+	svc := newWebService(t, nil)
+	st := pendingRequest(t, svc, "agent-one")
+	b := newBrowser(t, svc)
+	signedIn(t, svc, b, identity{Subject: "u1", Email: "alice@example.com"})
+
+	svc.now = func() time.Time { return time.Now().Add(defaultRequestLifetime) }
+
+	page := b.do(http.MethodGet, "/requests/"+st.ID, nil, nil).Body
+	if strings.Contains(page, `value="approve"`) || !strings.Contains(page, "Expired") {
+		t.Errorf("a request past its lifetime is not shown as expired:\n%s", page)
+	}
+}
+
+func TestSomeoneWhoApprovesNothingIsToldSo(t *testing.T) {
+	t.Parallel()
+
+	svc := newWebService(t, nil)
+
+	for email, want := range map[string]bool{"carol@example.com": true, "alice@example.com": false} {
+		b := newBrowser(t, svc)
+		signedIn(t, svc, b, identity{Subject: "u3", Email: email})
+
+		page := b.do(http.MethodGet, "/", nil, nil).Body
+		if got := strings.Contains(page, "not an approver"); got != want {
+			t.Errorf("%s told they approve nothing = %v, want %v", email, got, want)
+		}
+	}
+}
+
+func TestAnEndedSessionLeadsBackToTheRequest(t *testing.T) {
+	t.Parallel()
+
+	svc := newWebService(t, nil)
+	st := pendingRequest(t, svc, "agent-one")
+	form := url.Values{"action": {"approve"}, "minutes": {"5"}}
+
+	resp := newBrowser(t, svc).do(http.MethodPost, "/requests/"+st.ID+"/decision", form, nil)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(resp.Body, "/login?next=%2Frequests%2F"+st.ID) {
+		t.Errorf("a decision after the session ended = %d, want a link back to the request:\n%s", resp.StatusCode, resp.Body)
 	}
 }

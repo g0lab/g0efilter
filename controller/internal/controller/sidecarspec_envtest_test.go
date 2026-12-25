@@ -136,14 +136,11 @@ func extraEnvRejections() []sidecarRejection {
 //
 //nolint:paralleltest // shares one apiserver
 func TestCRDRejectsInvalidSidecarSpecs(t *testing.T) {
-	c := startEnvtest(t)
-
-	createNamespace(t, c, "sidecar-reject", nil)
+	c := schemaClient(t)
 
 	for _, tc := range sidecarRejections() {
 		t.Run(tc.name, func(t *testing.T) { //nolint:paralleltest // shares one apiserver
 			policy := egressPolicy("invalid", rule("r", []string{"api.example.com"}, nil))
-			policy.Namespace = "sidecar-reject"
 			policy.Name = "sidecar-" + strings.ReplaceAll(tc.name, " ", "-")
 
 			tc.mutate(&policy.Spec.Sidecar)
@@ -162,12 +159,9 @@ func TestCRDRejectsInvalidSidecarSpecs(t *testing.T) {
 
 //nolint:paralleltest // starts a real apiserver and etcd
 func TestCRDAcceptsTheFullSidecarSpec(t *testing.T) {
-	c := startEnvtest(t)
-
-	createNamespace(t, c, "sidecar-accept", nil)
+	c := schemaClient(t)
 
 	policy := egressPolicy("full", rule("apis", []string{"api.example.com"}, nil))
-	policy.Namespace = "sidecar-accept"
 
 	maxDenials := int32(3)
 	hardening := false
@@ -203,12 +197,9 @@ func TestCRDAcceptsTheFullSidecarSpec(t *testing.T) {
 //
 //nolint:paralleltest // starts a real apiserver and etcd
 func TestCRDRejectsDuplicateExtraEnv(t *testing.T) {
-	c := startEnvtest(t)
-
-	createNamespace(t, c, "sidecar-dup", nil)
+	c := schemaClient(t)
 
 	policy := egressPolicy("dup", rule("apis", []string{"api.example.com"}, nil))
-	policy.Namespace = "sidecar-dup"
 	policy.Spec.Sidecar.ExtraEnv = []corev1.EnvVar{
 		{Name: "LOG_FILE", Value: "/dev/stdout", ValueFrom: nil},
 		{Name: "LOG_FILE", Value: "/tmp/other", ValueFrom: nil},

@@ -20,6 +20,8 @@ import (
 const (
 	notifyWorkers   = 4
 	notifyQueueSize = 128
+	// maxRecentAlerts bounds the backoff table, which a scan fills with one entry per target.
+	maxRecentAlerts = 10000
 )
 
 // Notifier handles sending notifications for security events.
@@ -37,6 +39,7 @@ type Notifier struct {
 	// Rate limiting to prevent spam
 	mu            sync.RWMutex
 	recentAlerts  map[string]time.Time
+	lastPrune     time.Time
 	backoffPeriod time.Duration
 
 	ignoreList ignoreRules
@@ -283,12 +286,21 @@ func (n *Notifier) shouldSendAlert(info BlockedConnectionInfo) bool {
 
 	now := time.Now()
 
-	// Clean up old entries periodically (older than 2x backoff period)
-	n.cleanupOldAlerts(now)
+	n.pruneAlerts(now)
 
 	if lastSent, exists := n.recentAlerts[key]; exists {
 		if now.Sub(lastSent) < n.backoffPeriod {
 			return false
+		}
+	}
+
+	// Evicting one at random may repeat its alert early; refusing new ones would let a
+	// flood hide the block that matters.
+	if len(n.recentAlerts) >= maxRecentAlerts {
+		for evicted := range n.recentAlerts {
+			delete(n.recentAlerts, evicted)
+
+			break
 		}
 	}
 
@@ -311,14 +323,17 @@ func destKeyFor(info BlockedConnectionInfo) string {
 	}
 }
 
-func (n *Notifier) cleanupOldAlerts(now time.Time) {
-	if n.recentAlerts == nil {
+// pruneAlerts forgets alerts past their backoff once per period: every block logged
+// waits on it, so a scan of the table for each would stall filtering under a flood.
+func (n *Notifier) pruneAlerts(now time.Time) {
+	if now.Sub(n.lastPrune) < n.backoffPeriod {
 		return
 	}
 
-	cleanupThreshold := now.Add(-2 * n.backoffPeriod)
+	n.lastPrune = now
+
 	for k, lastSent := range n.recentAlerts {
-		if lastSent.Before(cleanupThreshold) {
+		if now.Sub(lastSent) >= n.backoffPeriod {
 			delete(n.recentAlerts, k)
 		}
 	}

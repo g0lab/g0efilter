@@ -24,7 +24,7 @@ const historyKeep = 24 * time.Hour
 var (
 	errNotFound   = errors.New("not found")
 	errNotPending = errors.New("request is no longer pending")
-	errNotActive  = errors.New("grant is not in force")
+	errNotActive  = errors.New("grant has lapsed or was revoked")
 	errTooMany    = errors.New("too many requests")
 	errState      = errors.New("damaged state file")
 	errNotSaved   = errors.New("the change could not be saved")
@@ -67,6 +67,8 @@ func (r *request) open(lifetime time.Duration, now time.Time) bool {
 	return r.Status == wire.StatusPending && now.Sub(r.Created) < lifetime
 }
 
+// active reports an approval that still stands. Only the relay knows whether the
+// workload's filter enforces it, which is what "in force" means.
 func (g *grant) active(now time.Time) bool {
 	return g != nil && g.Revoked.IsZero() && g.Expires.After(now)
 }
@@ -242,7 +244,7 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
-// create records a request, or returns the pending one, or the grant in force,
+// create records a request, or returns the pending one, or the active grant,
 // already covering the same destination.
 func (s *store) create(workload string, tgt target.Target, minutes int, reason string, lim Limits, now time.Time) (
 	request, bool, error,
@@ -276,7 +278,7 @@ func (s *store) create(workload string, tgt target.Target, minutes int, reason s
 	return r, true, nil
 }
 
-// covering returns the workload's open request or grant in force for tgt.
+// covering returns the workload's open request or active grant for tgt.
 // Callers hold mu.
 func (s *store) covering(workload string, tgt target.Target, lifetime time.Duration, now time.Time) *request {
 	for _, r := range s.state.Requests {

@@ -1,5 +1,5 @@
 // Package wire holds the JSON the relay, the approval service and their clients
-// exchange. api/openapi.yaml documents it; changes there and here go together.
+// exchange. grants/api documents it; changes there and here go together.
 package wire
 
 import "time"
@@ -53,6 +53,11 @@ func (s RequestStatus) Terminal() bool {
 	return s.Status != StatusPending
 }
 
+// Lapsed reports whether an approved grant has reached its expiry.
+func (s RequestStatus) Lapsed(now time.Time) bool {
+	return s.Status == StatusApproved && s.Expires != nil && !s.Expires.After(now)
+}
+
 // Grant is one approved destination.
 type Grant struct {
 	ID       string    `json:"id"`
@@ -66,7 +71,7 @@ type Grant struct {
 	Entry string `json:"entry,omitempty"`
 }
 
-// GrantSet is the signed list of a workload's grants in force, replaced whole
+// GrantSet is the signed list of a workload's active grants, replaced whole
 // on every change so a revocation needs no separate message.
 type GrantSet struct {
 	Issuer   string `json:"iss"`

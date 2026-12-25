@@ -757,6 +757,11 @@ func TestAConfigThatCouldNotBeEnforcedIsRefused(t *testing.T) {
 			workload + "oidc:\n  issuer: https://idp.example.test\n  clientId: grants\n",
 		"oidc without approvers": base + issuer + workload +
 			"oidc:\n  issuer: https://idp.example.test\n  clientId: g\n",
+		"a negative request limit":          base + issuer + workload + "defaults:\n  maxPending: -1\n",
+		"no pending requests":               base + issuer + workload + "defaults:\n  maxPending: 0\n",
+		"no requests an hour":               base + issuer + workload + "defaults:\n  maxPerHour: 0\n",
+		"grants of no length":               base + issuer + workload + "defaults:\n  maxMinutes: 0\n",
+		"a workload's grants of no length":  base + issuer + workload + "    maxMinutes: 0\n",
 		"a request lifetime under a minute": base + issuer + workload + "defaults:\n  requestLifetime: 10s\n",
 	}
 

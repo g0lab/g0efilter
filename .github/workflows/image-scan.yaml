@@ -6,7 +6,8 @@ run-name: Scan the latest release's images
 # release with Grype and Trivy, each image's signed OpenVEX document applied, and commits
 # badges and a report to the image-scans branch (.github/scripts/image-scan.sh). A scan
 # that gave no result shows as incomplete, and a release that did not verify as
-# unverified, so a badge never keeps an earlier count. Every run puts the report on its
+# unverified. A run that cannot look the release up fails and publishes nothing, so the
+# badges keep the last result and its date. Every run puts the report on its
 # summary page; a pull request that changes the scan runs it without publishing, and a
 # run whose release a newer one has replaced publishes nothing over it.
 on:
@@ -42,7 +43,7 @@ jobs:
       contents: read  # Check out the scripts and look up the latest release.
       attestations: read  # Verify each image's OpenVEX attestation.
     # Written before verifying, so publish can tell whether a newer release replaced a tag
-    # that failed; with none, the badges are marked unverified as before.
+    # that failed. With none, the lookup failed and nothing is known of any release.
     outputs:
       tag: ${{ steps.verify.outputs.tag }}
     steps:
@@ -155,9 +156,10 @@ jobs:
   publish:
     name: Publish the results
     needs: [release, scan]
-    # Also when the release failed to verify, to mark the badges unverified. A release's
+    # Also when the release failed to verify, to mark the badges unverified, but not when
+    # it could not be looked up: the dated badges stay and the run fails. A release's
     # run calls this on its tag's push; every other run that publishes is on main.
-    if: ${{ !cancelled() && needs.release.result != 'skipped' && ((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
+    if: ${{ !cancelled() && (needs.release.result == 'success' || needs.release.outputs.tag != '') && ((github.event_name != 'pull_request' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))) }}
     # signed-commit.sh only fast-forwards, and a release's run and the schedule's do not
     # share the workflow's group, so one publishes at a time.
     concurrency:

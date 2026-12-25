@@ -283,7 +283,10 @@ func (a *webAuth) open(value string) (login, error) {
 }
 
 func (a *webAuth) exchange(ctx context.Context, code string, pending login) (identity, error) {
-	ctx = oidc.ClientContext(ctx, a.client)
+	// The exchange carries the client secret and the code, so it follows no redirect.
+	client := *a.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	ctx = oidc.ClientContext(ctx, &client)
 
 	token, err := a.oauth.Exchange(ctx, code, oauth2.VerifierOption(pending.Verifier))
 	if err != nil {

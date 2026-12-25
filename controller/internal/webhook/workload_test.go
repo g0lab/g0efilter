@@ -98,7 +98,15 @@ func TestInjectionRefusesContainersADropCannotContain(t *testing.T) {
 		"a container adding CAP_NET_RAW": func(p *corev1.Pod) {
 			p.Spec.Containers[0].SecurityContext = adding("CAP_NET_RAW")
 		},
-		"a container adding ALL": func(p *corev1.Pod) { p.Spec.Containers[0].SecurityContext = adding("ALL") },
+		"a container adding ALL":       func(p *corev1.Pod) { p.Spec.Containers[0].SecurityContext = adding("ALL") },
+		"a container adding BPF":       func(p *corev1.Pod) { p.Spec.Containers[0].SecurityContext = adding("BPF") },
+		"a container adding SYS_RAWIO": func(p *corev1.Pod) { p.Spec.Containers[0].SecurityContext = adding("SYS_RAWIO") },
+		"a container adding cap_sys_admin": func(p *corev1.Pod) {
+			p.Spec.Containers[0].SecurityContext = adding("cap_sys_admin")
+		},
+		"an init container adding SYS_MODULE": func(p *corev1.Pod) {
+			p.Spec.InitContainers = []corev1.Container{{Name: "setup", Image: "setup:1", SecurityContext: adding("SYS_MODULE")}}
+		},
 		"a privileged init container": func(p *corev1.Pod) {
 			p.Spec.InitContainers = []corev1.Container{{Name: "setup", Image: "setup:1", SecurityContext: privileged()}}
 		},
@@ -211,6 +219,7 @@ func TestEphemeralContainersThatCouldBypassTheFilterAreRefused(t *testing.T) {
 	for name, debugger := range map[string]corev1.EphemeralContainer{
 		"sysadmin profile":      debugContainer("debugger", privileged()),
 		"netadmin profile":      debugContainer("debugger", adding("NET_ADMIN", "NET_RAW")),
+		"adding SYS_ADMIN":      debugContainer("debugger", adding("SYS_ADMIN")),
 		"targeting the sidecar": targeting,
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -2,10 +2,12 @@
 package policy
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -29,6 +31,7 @@ var (
 	errInvalidDefaultAction    = errors.New("invalid default_action (want allow or deny)")
 	errPathTraversalNotAllowed = errors.New("path traversal not allowed")
 	errNotRegularFile          = errors.New("not a regular file")
+	errPolicyDocs              = errors.New("the policy holds more than one YAML document")
 	errUnknownAllowlistField   = errors.New("unknown allowlist field")
 
 	// ErrInvalidDNSUpstream means a runtime DNS upstream is not a usable host:port.
@@ -420,37 +423,74 @@ func loadConfig(file string) (Config, error) {
 	return cfg, err
 }
 
-func loadSnapshot(file string) (Config, string, error) {
+func loadSnapshot(file string) (Config, []byte, error) {
 	var cfg Config
 
 	// Validate file path to prevent directory traversal
 	cleanPath := filepath.Clean(file)
 
 	if strings.Contains(cleanPath, "..") {
-		return cfg, "", fmt.Errorf("%w: %s", errPathTraversalNotAllowed, file)
+		return cfg, nil, fmt.Errorf("%w: %s", errPathTraversalNotAllowed, file)
 	}
 
 	// Ensure file is readable regular file
 	fileInfo, err := os.Stat(cleanPath)
 	if err != nil {
-		return cfg, "", fmt.Errorf("error accessing file: %w", err)
+		return cfg, nil, fmt.Errorf("error accessing file: %w", err)
 	}
 
 	if !fileInfo.Mode().IsRegular() {
-		return cfg, "", fmt.Errorf("%w: %s", errNotRegularFile, cleanPath)
+		return cfg, nil, fmt.Errorf("%w: %s", errNotRegularFile, cleanPath)
 	}
 
 	data, err := os.ReadFile(cleanPath)
 	if err != nil {
-		return cfg, "", fmt.Errorf("error reading file: %w", err)
+		return cfg, nil, fmt.Errorf("error reading file: %w", err)
 	}
 
-	err = yaml.Unmarshal(data, &cfg)
+	err = decodeOnly(data, &cfg)
 	if err != nil {
-		return cfg, "", fmt.Errorf("error parsing YAML: %w", err)
+		return cfg, nil, fmt.Errorf("error parsing YAML: %w", err)
 	}
 
-	return cfg, fmt.Sprintf("%x", sha256.Sum256(data)), nil
+	return cfg, data, nil
+}
+
+// decodeOnly decodes the one document data may hold. Rules in a second would be
+// ignored, which opens access when they are a denylist.
+func decodeOnly(data []byte, cfg *Config) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+
+	err := dec.Decode(cfg)
+
+	for err == nil {
+		var extra any
+
+		err = dec.Decode(&extra)
+		if err == nil && extra != nil {
+			return errPolicyDocs
+		}
+	}
+
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+
+	return err //nolint:wrapcheck // the caller says what it was parsing
+}
+
+// warnUnknownKeys reports keys the document sets that this agent ignores, since a
+// misspelled denylist opens access. They are no error: a later release may add some.
+func warnUnknownKeys(lg *slog.Logger, file string, data []byte) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+
+	var strict Config
+
+	err := dec.Decode(&strict)
+	if err != nil && !errors.Is(err, io.EOF) {
+		lg.Warn("policy.unknown_keys", "component", "policy", "file", file, "err", err)
+	}
 }
 
 // ReadPolicy loads and validates the policy, returning only the allowlist IPs and domains.
@@ -500,17 +540,19 @@ func ReadFile(file string) (*Policy, error) {
 
 	lg.Debug("policy.read_start", "component", "policy", "source", "file", "file", strings.TrimSpace(file))
 
-	cfg, hash, err := loadSnapshot(file)
+	cfg, data, err := loadSnapshot(file)
 	if err != nil {
 		return nil, err
 	}
+
+	warnUnknownKeys(lg, file, data)
 
 	defaultAction, err := validateDefaultAction(cfg.DefaultAction)
 	if err != nil {
 		return nil, err
 	}
 
-	pol := &Policy{DefaultAction: defaultAction, Runtime: cfg.Runtime, Hash: hash}
+	pol := &Policy{DefaultAction: defaultAction, Runtime: cfg.Runtime, Hash: fmt.Sprintf("%x", sha256.Sum256(data))}
 
 	pol.AllowIPs, pol.AllowDomainRules, err = validateLists(lg, file, cfg.AllowList, true)
 	if err != nil {

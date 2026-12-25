@@ -126,6 +126,24 @@ func TestControllerChartMandatoryPolicyFollowsTheWebhookSettings(t *testing.T) {
 	}
 }
 
+func TestControllerChartTakesAMandatorySidecarPinnedByReleaseAndDigest(t *testing.T) {
+	t.Parallel()
+
+	digest := "sha256:" + strings.Repeat("a", 64)
+	image := "ghcr.io/g0lab/g0efilter:v1.2.3@" + digest
+	docs := controllerTemplate(t, "--set", "mandatory.enabled=true", "--set", "sidecar.image="+image,
+		"--set", "mandatory.allowedDigests={"+digest+"}")
+
+	if rendered := strings.Join(stringsIn(docs["Deployment"]), "\n"); !strings.Contains(rendered, image) {
+		t.Errorf("the controller is not told to inject %s", image)
+	}
+
+	policy := strings.Join(stringsIn(docs["ValidatingAdmissionPolicy"]), "\n")
+	if !strings.Contains(policy, "['"+digest+"']") {
+		t.Error("the policy does not list the allowed digest")
+	}
+}
+
 // Without the webhook, or with it failing open, a pod could bring a sidecar of its
 // own that no admission policy can tell from the injected one.
 func TestControllerChartRefusesAMandatoryPolicyItCannotUphold(t *testing.T) {
@@ -138,7 +156,21 @@ func TestControllerChartRefusesAMandatoryPolicyItCannotUphold(t *testing.T) {
 	}{
 		{"webhook disabled", "webhook.enabled=false", "needs webhook.enabled"},
 		{"webhook failing open", "webhook.failurePolicy=Ignore", "needs webhook.failurePolicy Fail"},
-		{"a sidecar outside the allowed images", "sidecar.image=registry.example.com/g0efilter:v1", "must include"},
+		{"a sidecar outside the allowed images", "sidecar.image=registry.example.com/g0efilter:v1.2.3", "must include"},
+		{"a sidecar by a moving tag", "sidecar.image=docker.io/g0lab/g0efilter:latest", "tagged with its release"},
+		{
+			"a sidecar by digest alone",
+			"sidecar.image=docker.io/g0lab/g0efilter@sha256:" + strings.Repeat("a", 64), "tagged with its release",
+		},
+		{"a sidecar from before the floor", "sidecar.image=docker.io/g0lab/g0efilter:v0.11.2", "v0.11.3 or later"},
+		{
+			"a version the policy cannot read",
+			"sidecar.image=docker.io/g0lab/g0efilter:v1234567.0.0", "tagged with its release",
+		},
+		{
+			"digests its own sidecar lacks",
+			"mandatory.allowedDigests={sha256:" + strings.Repeat("a", 64) + "}", "pinned to one",
+		},
 		{"no allowed images", "mandatory.allowedImages=null", "allowedImages"},
 	}
 

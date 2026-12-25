@@ -389,3 +389,21 @@ func TestControllerTopologySelectorTracksFullnameOverride(t *testing.T) {
 		t.Errorf("topology selector name = %v, want custom", got)
 	}
 }
+
+// The webhook fails closed, so a drain that took every replica would stop pod creation.
+func TestADrainAlwaysLeavesAControllerReplicaServing(t *testing.T) {
+	t.Parallel()
+
+	fromChart := controllerTemplate(t)["PodDisruptionBudget"]
+	fromKustomize := byKind(t, decodeDocs(t, renderKustomize(t, repoPath("deploy", "controller"))))["PodDisruptionBudget"]
+
+	for name, budget := range map[string]map[string]any{"chart": fromChart, "Kustomize": fromKustomize} {
+		if budget == nil || child(t, budget, "spec")["minAvailable"] == nil {
+			t.Errorf("the %s install keeps no replica through a drain: %v", name, budget)
+		}
+	}
+
+	if budget, found := controllerTemplate(t, "--set", "replicaCount=1")["PodDisruptionBudget"]; found {
+		t.Errorf("a single replica has a budget, which would block every drain: %v", budget)
+	}
+}

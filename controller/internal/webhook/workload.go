@@ -19,6 +19,13 @@ import (
 //nolint:gochecknoglobals // the one list the webhook, its tests, the docs and the admission policy agree on
 var workloadDroppedCapabilities = []corev1.Capability{"NET_ADMIN", "NET_RAW"}
 
+// SECURITY: SYS_ADMIN and BPF can attach programs that set the bypass mark or redirect
+// packets past the rules; SYS_MODULE and SYS_RAWIO reach the kernel itself. No runtime
+// grants them by default, so a container that adds one is refused, not stripped.
+//
+//nolint:gochecknoglobals // the one list the webhook and its tests agree on
+var kernelRefusedCapabilities = []corev1.Capability{"BPF", "SYS_ADMIN", "SYS_MODULE", "SYS_RAWIO"}
+
 // SECURITY: where the pod shares one process namespace, or the host's, a
 // container with SYS_PTRACE can trace the agent and act with its NET_ADMIN. The
 // agent is not dumpable, so without SYS_PTRACE even the same user cannot.
@@ -94,7 +101,7 @@ func hardenEphemeralContainers(spec *corev1.PodSpec, old []corev1.EphemeralConta
 
 // refusedCapabilities lists what no container but the sidecar may add to the pod.
 func refusedCapabilities(spec *corev1.PodSpec) []corev1.Capability {
-	refused := slices.Concat([]corev1.Capability{"ALL"}, workloadDroppedCapabilities)
+	refused := slices.Concat([]corev1.Capability{"ALL"}, workloadDroppedCapabilities, kernelRefusedCapabilities)
 
 	if (spec.ShareProcessNamespace != nil && *spec.ShareProcessNamespace) || spec.HostPID {
 		refused = append(refused, sharedPIDRefusedCapabilities...)

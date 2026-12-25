@@ -5,14 +5,16 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/g0lab/g0efilter/controller/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/rest"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -23,6 +25,61 @@ import (
 //
 //nolint:ireturn // controller-runtime exposes only the client.Client interface
 func startEnvtest(t *testing.T) client.Client {
+	t.Helper()
+
+	_, c := startEnvironment(t)
+
+	return c
+}
+
+//nolint:gochecknoglobals // one control plane for every schema test, stopped by TestMain
+var schemaCluster struct {
+	start       sync.Once
+	environment *envtest.Environment
+	client      client.Client
+}
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+
+	if schemaCluster.environment != nil {
+		_ = schemaCluster.environment.Stop()
+	}
+
+	os.Exit(code)
+}
+
+// schemaClient stores nothing, so the tests of the CRDs' own validation can share it.
+//
+//nolint:ireturn // controller-runtime exposes only the client.Client interface
+func schemaClient(t *testing.T) client.Client {
+	t.Helper()
+
+	schemaCluster.start.Do(func() {
+		schemaCluster.environment, schemaCluster.client = launchEnvironment(t)
+		createNamespace(t, schemaCluster.client, nil)
+	})
+
+	if schemaCluster.client == nil {
+		t.Skip("the shared control plane did not start; see the first test that needed it")
+	}
+
+	return client.NewDryRunClient(schemaCluster.client)
+}
+
+//nolint:ireturn // controller-runtime exposes only the client.Client interface
+func startEnvironment(t *testing.T) (*envtest.Environment, client.Client) {
+	t.Helper()
+
+	environment, c := launchEnvironment(t)
+
+	t.Cleanup(func() { _ = environment.Stop() })
+
+	return environment, c
+}
+
+//nolint:ireturn // controller-runtime exposes only the client.Client interface
+func launchEnvironment(t *testing.T) (*envtest.Environment, client.Client) {
 	t.Helper()
 
 	if os.Getenv("KUBEBUILDER_ASSETS") == "" {
@@ -38,14 +95,17 @@ func startEnvtest(t *testing.T) client.Client {
 		ErrorIfCRDPathMissing: true,
 	}
 
+	// Named so the API server starts on a machine with no default route.
+	environment.ControlPlane.GetAPIServer().Configure().
+		Set("advertise-address", "192.0.2.1").
+		Append("enable-admission-plugins", "OwnerReferencesPermissionEnforcement")
+
 	cfg, err := environment.Start()
 	if err != nil {
 		t.Fatalf("start envtest: %v", err)
 	}
 
-	t.Cleanup(func() { _ = environment.Stop() })
-
-	return newEnvtestClient(t, cfg)
+	return environment, newEnvtestClient(t, cfg)
 }
 
 //nolint:ireturn // controller-runtime exposes only the client.Client interface
@@ -62,10 +122,10 @@ func newEnvtestClient(t *testing.T, cfg *rest.Config) client.Client {
 	return c
 }
 
-func createNamespace(t *testing.T, c client.Client, name string, labels map[string]string) {
+func createNamespace(t *testing.T, c client.Client, labels map[string]string) {
 	t.Helper()
 
-	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: labels}}
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: testNS, Labels: labels}}
 
 	err := c.Create(context.Background(), ns)
 	if err != nil {
@@ -78,9 +138,7 @@ func createNamespace(t *testing.T, c client.Client, name string, labels map[stri
 //
 //nolint:paralleltest // starts a real apiserver and etcd
 func TestCRDRejectsInvalidPolicies(t *testing.T) {
-	c := startEnvtest(t)
-
-	createNamespace(t, c, "reject", nil)
+	c := schemaClient(t)
 
 	tests := []struct {
 		name    string
@@ -118,7 +176,6 @@ func TestCRDRejectsInvalidPolicies(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) { //nolint:paralleltest // shares one apiserver
 			policy := egressPolicy("invalid", rule("r", []string{"api.example.com"}, nil))
-			policy.Namespace = "reject"
 			policy.Name = "invalid-" + strings.ReplaceAll(tc.name, " ", "-")
 
 			tc.mutate(policy)
@@ -137,12 +194,9 @@ func TestCRDRejectsInvalidPolicies(t *testing.T) {
 
 //nolint:paralleltest // starts a real apiserver and etcd
 func TestCRDAcceptsAValidPolicy(t *testing.T) {
-	c := startEnvtest(t)
-
-	createNamespace(t, c, "accept", nil)
+	c := schemaClient(t)
 
 	policy := egressPolicy("valid", rule("apis", []string{"api.example.com", "*.cdn.example.com"}, nil))
-	policy.Namespace = "accept"
 	policy.Spec.Egress[0].Ports = []v1alpha1.EgressPort{
 		{Protocol: "TCP", Port: 443},
 		{Protocol: "UDP", Port: 53},
@@ -158,12 +212,9 @@ func TestCRDAcceptsAValidPolicy(t *testing.T) {
 //
 //nolint:paralleltest // starts a real apiserver and etcd
 func TestCRDDefaultsProtocolToTCP(t *testing.T) {
-	c := startEnvtest(t)
-
-	createNamespace(t, c, "defaults", nil)
+	c := schemaClient(t)
 
 	policy := egressPolicy("defaulted", rule("apis", []string{"api.example.com"}, nil))
-	policy.Namespace = "defaults"
 	policy.Spec.Egress[0].Ports = []v1alpha1.EgressPort{{Protocol: "", Port: 443}}
 
 	err := c.Create(context.Background(), policy)
@@ -171,14 +222,7 @@ func TestCRDDefaultsProtocolToTCP(t *testing.T) {
 		t.Fatalf("create policy: %v", err)
 	}
 
-	var stored v1alpha1.EgressPolicy
-
-	err = c.Get(context.Background(), client.ObjectKey{Namespace: "defaults", Name: "defaulted"}, &stored)
-	if err != nil {
-		t.Fatalf("get policy: %v", err)
-	}
-
-	if got := stored.Spec.Egress[0].Ports[0].Protocol; got != "TCP" {
+	if got := policy.Spec.Egress[0].Ports[0].Protocol; got != "TCP" {
 		t.Errorf("protocol = %q, want the TCP default", got)
 	}
 }
@@ -190,7 +234,7 @@ func TestCRDDefaultsProtocolToTCP(t *testing.T) {
 func TestReconcileAgainstARealAPIServer(t *testing.T) {
 	c := startEnvtest(t)
 
-	createNamespace(t, c, testNS, map[string]string{"tier": "prod"})
+	createNamespace(t, c, map[string]string{"tier": "prod"})
 
 	policy := egressPolicy("web", rule("apis", []string{"api.example.com"}, nil))
 
@@ -266,13 +310,22 @@ func assertReadyStatus(ctx context.Context, t *testing.T, c client.Client) {
 //
 //nolint:paralleltest // starts a real apiserver and etcd
 func TestCRDIsReachableByShortName(t *testing.T) {
-	c := startEnvtest(t)
+	c := schemaClient(t)
 
-	var list v1alpha1.EgressPolicyList
+	for name, want := range map[string]string{"egresspolicies": "g0ep", "clusteregresspolicies": "g0cep"} {
+		crd := &unstructured.Unstructured{}
+		crd.SetAPIVersion("apiextensions.k8s.io/v1")
+		crd.SetKind("CustomResourceDefinition")
 
-	err := c.List(context.Background(), &list)
-	if err != nil && !apierrors.IsNotFound(err) {
-		t.Fatalf("list policies: %v", err)
+		err := c.Get(context.Background(), client.ObjectKey{Name: name + "." + v1alpha1.GroupVersion.Group}, crd)
+		if err != nil {
+			t.Fatalf("get the CRD: %v", err)
+		}
+
+		accepted, _, err := unstructured.NestedStringSlice(crd.Object, "status", "acceptedNames", "shortNames")
+		if err != nil || !slices.Contains(accepted, want) {
+			t.Errorf("%s is served under the short names %v (%v), want %s", name, accepted, err, want)
+		}
 	}
 }
 
@@ -284,7 +337,7 @@ func TestCRDIsReachableByShortName(t *testing.T) {
 func TestARacedClusterBaselineIsCaughtByTheReconciler(t *testing.T) {
 	c := startEnvtest(t)
 
-	createNamespace(t, c, testNS, map[string]string{"tier": "prod"})
+	createNamespace(t, c, map[string]string{"tier": "prod"})
 
 	policy := egressPolicy("web", rule("apis", []string{"api.example.com"}, nil))
 	policy.Spec.Sidecar.Mode = "https"

@@ -34,6 +34,20 @@ jobs:
           image: 'docker.io/g0lab/g0efilter:v0.11.5@sha256:922d82a7a149a328a08433b3890c1fa1cd03c1620d33e2cd740bc29d693c7656'
           egress-policy: audit
 
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Validate the target
+        id: target
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/major-tag-target.sh "$MAJOR_VERSION" "$TARGET"
+
+      # Only now, so nothing before this holds a token that can push.
       - name: Create release app token
         id: app-token
         uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3
@@ -44,20 +58,11 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ steps.target.outputs.commit }}
           token: ${{ steps.app-token.outputs.token }}
-          fetch-depth: 0
-          fetch-tags: true
 
-      - name: Validate inputs
-        run: |
-          case "$MAJOR_VERSION" in
-            v[0-9]|v[0-9][0-9]) ;;
-            *) echo "::error::major_version must look like v0/v1"; exit 1 ;;
-          esac
-          git rev-parse "$TARGET^{commit}" >/dev/null \
-            || { echo "::error::target $TARGET does not exist"; exit 1; }
-
+      # Fully qualified, so a branch of the same name is never pushed.
       - name: Move major tag
         run: |
-          git tag -f "$MAJOR_VERSION" "$TARGET"
-          git push origin "$MAJOR_VERSION" --force
+          git tag -f "$MAJOR_VERSION" HEAD
+          git push --force origin "refs/tags/$MAJOR_VERSION"

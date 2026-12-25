@@ -3,20 +3,29 @@ package certs_test
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/g0lab/g0efilter/controller/internal/certs"
 	admissionregv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func options(t *testing.T) certs.Options {
@@ -33,7 +42,7 @@ func options(t *testing.T) certs.Options {
 }
 
 //nolint:ireturn // the fake builder returns the client interface
-func newClient(t *testing.T, objects ...client.Object) client.Client {
+func newClient(t *testing.T, objects ...client.Object) client.WithWatch {
 	t.Helper()
 
 	scheme := runtime.NewScheme()
@@ -171,6 +180,80 @@ func TestEnsureReplacesUnusableMaterial(t *testing.T) {
 	}
 }
 
+// A stored certificate the API server would refuse is replaced, not served.
+func TestEnsureReplacesACertificateTheAPIServerWouldRefuse(t *testing.T) {
+	t.Parallel()
+
+	now := time.Now()
+
+	for name, tc := range map[string]struct {
+		from, until time.Time
+		usage       x509.ExtKeyUsage
+		kept        bool
+	}{
+		"valid now, for a server": {now.Add(-time.Hour), now.AddDate(1, 0, 0), x509.ExtKeyUsageServerAuth, true},
+		"not valid yet":           {now.Add(time.Hour), now.AddDate(1, 0, 0), x509.ExtKeyUsageServerAuth, false},
+		"expired":                 {now.AddDate(-1, 0, 0), now.Add(-time.Hour), x509.ExtKeyUsageServerAuth, false},
+		"for a client":            {now.Add(-time.Hour), now.AddDate(1, 0, 0), x509.ExtKeyUsageClientAuth, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			opts := options(t)
+			stored := storedCertificate(t, opts, tc.from, tc.until, tc.usage)
+			c := newClient(t, stored, webhookConfiguration(opts.WebhookName))
+
+			err := certs.Ensure(t.Context(), c, opts)
+			if err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+
+			served := readCert(t, opts.Dir).SerialNumber.Int64() == storedSerial
+			if served != tc.kept {
+				t.Errorf("the stored certificate is served: %v, want %v", served, tc.kept)
+			}
+		})
+	}
+}
+
+const storedSerial = 42
+
+func storedCertificate(
+	t *testing.T, opts certs.Options, from, until time.Time, usage x509.ExtKeyUsage,
+) *corev1.Secret {
+	t.Helper()
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	template := x509.Certificate{
+		SerialNumber: big.NewInt(storedSerial), DNSNames: opts.DNSNames(), NotBefore: from, NotAfter: until,
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, ExtKeyUsage: []x509.ExtKeyUsage{usage},
+		BasicConstraintsValid: true, IsCA: true,
+	}
+
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	private, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: opts.SecretName, Namespace: opts.Namespace},
+		Type:       corev1.SecretTypeTLS,
+		Data: map[string][]byte{
+			"tls.crt": pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
+			"tls.key": pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private}),
+		},
+	}
+}
+
 func TestEnsureKeepsThePreviousCertificateTrustedDuringRotation(t *testing.T) {
 	t.Parallel()
 
@@ -294,4 +377,106 @@ func TestEnsureToleratesAMissingValidatingConfiguration(t *testing.T) {
 	}
 
 	readCert(t, opts.Dir)
+}
+
+func publishedBundle(t *testing.T, c client.Client, name string) []byte {
+	t.Helper()
+
+	var configuration admissionregv1.MutatingWebhookConfiguration
+
+	err := c.Get(context.Background(), client.ObjectKey{Name: name}, &configuration)
+	if err != nil {
+		t.Fatalf("get the webhook configuration: %v", err)
+	}
+
+	return configuration.Webhooks[0].ClientConfig.CABundle
+}
+
+// A configuration created after the controller, or replaced by a deploy tool, has no
+// caBundle, and under failurePolicy Fail no pod is admitted until it gets one.
+func TestARecreatedWebhookConfigurationIsTrustedAgainWithinMinutes(t *testing.T) {
+	t.Parallel()
+
+	opts := options(t)
+	c := newClient(t)
+
+	err := certs.Ensure(context.Background(), c, opts)
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		go func() { _ = certs.Renewer{Client: c, Opts: opts}.Start(ctx) }()
+
+		err := c.Create(ctx, webhookConfiguration(opts.WebhookName))
+		if err != nil {
+			t.Fatalf("create the webhook configuration: %v", err)
+		}
+
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+
+		if len(publishedBundle(t, c, opts.WebhookName)) == 0 {
+			t.Error("the caBundle was not published again")
+		}
+	})
+}
+
+// The serving certificate is reloaded whenever its file changes.
+func TestAnUnchangedCertificateIsNotRewritten(t *testing.T) {
+	t.Parallel()
+
+	opts := options(t)
+	c := newClient(t, webhookConfiguration(opts.WebhookName))
+
+	var before os.FileInfo
+
+	for range 2 {
+		err := certs.Ensure(context.Background(), c, opts)
+		if err != nil {
+			t.Fatalf("ensure: %v", err)
+		}
+
+		written, err := os.Stat(filepath.Join(opts.Dir, "tls.crt"))
+		if err != nil {
+			t.Fatalf("stat the certificate: %v", err)
+		}
+
+		if before != nil && !os.SameFile(before, written) {
+			t.Error("the certificate file was replaced by an identical one")
+		}
+
+		before = written
+	}
+}
+
+// Every replica publishes at startup, so on a new install one of them loses the race.
+func TestEnsureRetriesWhenAnotherReplicaPublishesFirst(t *testing.T) {
+	t.Parallel()
+
+	opts := options(t)
+	conflicts := 1
+	c := interceptor.NewClient(newClient(t, webhookConfiguration(opts.WebhookName)), interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, object client.Object, o ...client.UpdateOption) error {
+			if conflicts > 0 {
+				conflicts--
+
+				return apierrors.NewConflict(schema.GroupResource{Resource: "webhooks"}, object.GetName(), nil)
+			}
+
+			return c.Update(ctx, object, o...)
+		},
+	})
+
+	err := certs.Ensure(context.Background(), c, opts)
+	if err != nil {
+		t.Fatalf("ensure: %v", err)
+	}
+
+	if len(publishedBundle(t, c, opts.WebhookName)) == 0 {
+		t.Error("the caBundle was not published")
+	}
 }

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/g0lab/g0efilter/controller/api/v1alpha1"
 	"github.com/g0lab/g0efilter/controller/internal/certs"
@@ -16,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
@@ -36,6 +39,9 @@ const (
 	webhookConfigName  = "g0efilter-sidecar-injector"
 	webhookPath        = "/inject-sidecar"
 	validatePath       = "/validate-policy"
+
+	// Well inside the default 30 second termination grace period.
+	webhookDrain = 5 * time.Second
 )
 
 // Set by scripts/release.sh via ldflags (wired in init()).
@@ -137,6 +143,9 @@ func run(opts options) error {
 		HealthProbeBindAddress: opts.probeAddr,
 		LeaderElection:         opts.leaderElect,
 		LeaderElectionID:       "g0efilter-controller.g0efilter.g0lab.com",
+		// Safe because the process exits as soon as the manager stops.
+		LeaderElectionReleaseOnCancel: true,
+		Cache:                         controller.CacheOptions(),
 		WebhookServer: webhookserver.NewServer(webhookserver.Options{
 			Port:    opts.webhookPort,
 			CertDir: opts.certDir,
@@ -170,12 +179,31 @@ func run(opts options) error {
 
 	logger.Info("starting", "version", version, "commit", commit, "date", date)
 
-	err = mgr.Start(ctrl.SetupSignalHandler())
+	err = mgr.Start(stopContext(opts))
 	if err != nil {
 		return fmt.Errorf("run manager: %w", err)
 	}
 
 	return nil
+}
+
+func stopContext(opts options) context.Context {
+	ctx := ctrl.SetupSignalHandler()
+	if !opts.webhook {
+		return ctx
+	}
+
+	return delayCancel(ctx, webhookDrain)
+}
+
+// delayCancel is parent, canceled wait later. The API server takes a moment to stop
+// using a terminating replica, and a refused call fails the pod it was admitting.
+func delayCancel(parent context.Context, wait time.Duration) context.Context {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+
+	context.AfterFunc(parent, func() { time.AfterFunc(wait, cancel) })
+
+	return ctx
 }
 
 func addChecks(mgr ctrl.Manager, opts options) error {
@@ -194,9 +222,35 @@ func addChecks(mgr ctrl.Manager, opts options) error {
 		if err != nil {
 			return fmt.Errorf("add webhook ready check: %w", err)
 		}
+
+		err = mgr.AddReadyzCheck("cache", cacheSynced(mgr.GetCache(), g0webhook.CachedObjects()))
+		if err != nil {
+			return fmt.Errorf("add cache ready check: %w", err)
+		}
 	}
 
 	return nil
+}
+
+var errCacheNotSynced = errors.New("the cache has not synced")
+
+// cacheSynced passes once admission can be answered from the cache. Asking for each
+// informer also starts it, so a replica that is not leading is ready to answer too.
+func cacheSynced(informers cache.Informers, objects []client.Object) healthz.Checker {
+	return func(req *http.Request) error {
+		for _, object := range objects {
+			informer, err := informers.GetInformer(req.Context(), object, cache.BlockUntilSynced(false))
+			if err != nil {
+				return fmt.Errorf("get the %T informer: %w", object, err)
+			}
+
+			if !informer.HasSynced() {
+				return fmt.Errorf("%w: %T", errCacheNotSynced, object)
+			}
+		}
+
+		return nil
+	}
 }
 
 var errCertSource = errors.New("webhook-cert-source must be self-signed or external")

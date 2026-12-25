@@ -13,10 +13,12 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -43,7 +45,10 @@ const (
 	componentHTTP  = "http"
 )
 
-var errListenAddrEmpty = errors.New("listenAddr cannot be empty")
+var (
+	errListenAddrEmpty = errors.New("listenAddr cannot be empty")
+	errUpstreamSilent  = errors.New("upstream ended the connection without sending anything")
+)
 
 // Options contains configuration for network filtering.
 type Options struct {
@@ -93,6 +98,10 @@ type Options struct {
 	// A/AAAA query. Zero keeps the default.
 	BlockedTTL uint32
 
+	// current is the allowlist a decision on an open connection meets, or false once
+	// another policy has replaced this proxy.
+	current func() (*hostMatcher, bool)
+
 	// Mode labels decision records with the filter mode.
 	Mode string
 
@@ -140,9 +149,16 @@ func normalizeDomain(domain string) string {
 		return domain
 	}
 
-	ascii, err := idna.Lookup.ToASCII(domain)
+	// idna refuses '*', so a leading "*." is set aside: left in Unicode, it would match no host.
+	name, wildcard := strings.CutPrefix(domain, "*.")
+
+	ascii, err := idna.Lookup.ToASCII(name)
 	if err != nil {
 		return domain
+	}
+
+	if wildcard {
+		return "*." + ascii
 	}
 
 	return ascii
@@ -158,9 +174,8 @@ func NormalizePatterns(patterns []string) []string {
 	return out
 }
 
-// regexCache holds compiled /regex/ and wildcard patterns. Patterns come from the
-// validated policy file, so the cache is bounded by policy size. Regex keys start
-// with '/' and wildcard keys don't, so the two kinds cannot collide.
+// regexCache holds compiled /regex/ and wildcard patterns until Rules.Set replaces the
+// policy. Regex keys start with '/' and wildcard keys don't, so the two cannot collide.
 var regexCache sync.Map //nolint:gochecknoglobals
 
 func cachedCompile(pattern string, compile func(string) (*regexp.Regexp, error)) *regexp.Regexp {
@@ -295,15 +310,15 @@ func allowedHost(host string, allowlist []string) bool {
 	return newMatcher(allowlist).allows(host)
 }
 
-// constraintsFor returns host's protocol/port constraints and whether any rule covers
-// it. An unconstrained match returns none: the broader entry wins, as in the kernel.
+// constraintsFor returns host's constraints among rules with normalized patterns, and
+// whether any covers it. An unconstrained match returns none: the broader entry wins.
 func constraintsFor(host string, rules []policy.DomainRule) ([]policy.DomainRule, bool) {
 	host = normalizeDomain(host)
 
 	var matched []policy.DomainRule
 
 	for _, r := range rules {
-		if !matchPattern(host, normalizeDomain(r.Pattern)) {
+		if !matchPattern(host, r.Pattern) {
 			continue
 		}
 
@@ -444,68 +459,93 @@ func setConnTimeouts(conn net.Conn, backend net.Conn, opts Options) {
 	}
 }
 
-// bidirectionalCopy copies data in both directions between connections, using
-// zero-copy splice when possible. One direction runs in the caller's goroutine,
-// so an established connection uses two goroutines rather than three.
-func bidirectionalCopy(conn net.Conn, backend net.Conn, reader io.Reader, opts Options) {
-	done := make(chan struct{})
+// bidirectionalCopy copies data both ways, using zero-copy splice when possible. Its
+// error is an upstream that ended the connection without sending a byte.
+func bidirectionalCopy(conn net.Conn, backend net.Conn, reader io.Reader, opts Options) error {
+	return relayBothWays(conn, backend, opts, func() error {
+		// Check if we can use the splice optimization (reader is *bytes.Buffer).
+		buf, ok := reader.(*bytes.Buffer)
+		if !ok {
+			// For other reader types (e.g., bufio.Reader), use standard copy.
+			_, _ = io.Copy(backend, reader)
 
-	go func() {
-		defer close(done)
-		defer recovery.Guard(opts.Logger, "copy")
-
-		_, _ = io.Copy(conn, backend)
-		if tc, ok := conn.(*net.TCPConn); ok {
-			_ = tc.CloseWrite()
+			return nil
 		}
-	}()
 
-	// Check if we can use the splice optimization (reader is *bytes.Buffer).
-	if buf, ok := reader.(*bytes.Buffer); ok {
 		// Copy peeked bytes first, then the rest directly to enable splice(2).
-		_, _ = io.Copy(backend, buf)
+		_, err := io.Copy(backend, buf)
 		_, _ = io.Copy(backend, conn)
-	} else {
-		// For other reader types (e.g., bufio.Reader), use standard copy.
-		_, _ = io.Copy(backend, reader)
-	}
 
-	if btc, ok := backend.(*net.TCPConn); ok {
-		_ = btc.CloseWrite()
-	}
-
-	<-done
+		return err //nolint:wrapcheck // only its presence matters
+	})
 }
 
-// bidirectionalCopyWithBufferedReader copies data in both directions, flushing
-// buffered data then using splice. One direction runs in the caller's goroutine.
-func bidirectionalCopyWithBufferedReader(conn net.Conn, backend net.Conn, br *bufio.Reader, opts Options) {
+// bidirectionalCopyWithBufferedReader is bidirectionalCopy for a client whose first
+// bytes sit in br: it flushes those, then splices.
+func bidirectionalCopyWithBufferedReader(conn net.Conn, backend net.Conn, br *bufio.Reader, opts Options) error {
+	return relayBothWays(conn, backend, opts, func() error {
+		var err error
+
+		// First, copy any data already buffered by bufio.Reader.
+		if br.Buffered() > 0 {
+			buffered := make([]byte, br.Buffered())
+			_, _ = io.ReadFull(br, buffered)
+			_, err = backend.Write(buffered)
+		}
+		// Then copy rest directly from conn to enable splice(2) on Linux.
+		_, _ = io.Copy(backend, conn)
+
+		return err //nolint:wrapcheck // only its presence matters
+	})
+}
+
+// relayBothWays runs forward, the client's direction, in the caller's goroutine to save
+// one. forward ends when the client does; its error is an upstream refusing first bytes.
+func relayBothWays(conn net.Conn, backend net.Conn, opts Options, forward func() error) error {
+	var (
+		clientDone atomic.Bool
+		silent     error
+	)
+
 	done := make(chan struct{})
 
 	go func() {
 		defer close(done)
 		defer recovery.Guard(opts.Logger, "copy")
 
-		_, _ = io.Copy(conn, backend)
+		sent, err := io.Copy(conn, backend)
+		if sent == 0 && !clientDone.Load() {
+			silent = silentUpstream(err)
+		}
+
 		if tc, ok := conn.(*net.TCPConn); ok {
 			_ = tc.CloseWrite()
 		}
 	}()
 
-	// First, copy any data already buffered by bufio.Reader.
-	if br.Buffered() > 0 {
-		buffered := make([]byte, br.Buffered())
-		_, _ = io.ReadFull(br, buffered)
-		_, _ = backend.Write(buffered)
-	}
-	// Then copy rest directly from conn to enable splice(2) on Linux.
-	_, _ = io.Copy(backend, conn)
+	// Set before the FIN below, so an upstream closing in answer to it is no failure.
+	clientDone.Store(forward() == nil)
 
 	if btc, ok := backend.(*net.TCPConn); ok {
 		_ = btc.CloseWrite()
 	}
 
 	<-done
+
+	return silent
+}
+
+// silentUpstream names how an upstream that sent nothing ended, or is nil when the
+// connection's own deadline or a client that had gone ended it instead.
+func silentUpstream(err error) error {
+	switch {
+	case errors.Is(err, os.ErrDeadlineExceeded), errors.Is(err, unix.EPIPE):
+		return nil
+	case err == nil, errors.Is(err, io.EOF):
+		return errUpstreamSilent
+	default:
+		return fmt.Errorf("%w: %w", errUpstreamSilent, err)
+	}
 }
 
 const (
@@ -982,13 +1022,25 @@ func logPolicyViolation(
 
 // logdstConnDialError logs when connecting to the destination target fails.
 func logdstConnDialError(opts Options, component string, conn net.Conn, target string, err error) {
+	logdstConnFailure(opts, component, "dst_conn_dial_error", conn, target, err)
+}
+
+// logdstConnNoResponse logs an allowed connection whose destination was reached but ended
+// it before sending a byte, which the client sees only as a bare EOF.
+func logdstConnNoResponse(opts Options, component string, conn net.Conn, target, host string, err error) {
+	logdstConnFailure(opts, component, "dst_conn_no_response", conn, target, err, "host", host)
+}
+
+func logdstConnFailure(
+	opts Options, component, event string, conn net.Conn, target string, err error, extra ...any,
+) {
 	if opts.Logger == nil {
 		return
 	}
 
 	sourceIP, sourcePort := sourceAddr(conn)
 	destIP, destPort := parseHostPort(target)
-	opts.Logger.Warn(component+".dst_conn_dial_error",
+	opts.Logger.Warn(component+"."+event, append([]any{
 		"component", component,
 		"destination_ip", destIP,
 		"destination_port", destPort,
@@ -996,5 +1048,5 @@ func logdstConnDialError(opts Options, component string, conn net.Conn, target s
 		"err", err.Error(),
 		"source_ip", sourceIP,
 		"source_port", sourcePort,
-	)
+	}, extra...)...)
 }

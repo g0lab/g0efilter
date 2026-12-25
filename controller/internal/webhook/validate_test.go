@@ -50,9 +50,24 @@ func newValidator(t *testing.T, objects ...client.Object) *g0webhook.Validator {
 func validate(t *testing.T, v *g0webhook.Validator, kind string, object client.Object) admission.Response {
 	t.Helper()
 
+	return validateEdit(t, v, kind, nil, object)
+}
+
+func validateEdit(t *testing.T, v *g0webhook.Validator, kind string, before, object client.Object) admission.Response {
+	t.Helper()
+
 	raw, err := json.Marshal(object)
 	if err != nil {
 		t.Fatalf("marshal %s: %v", kind, err)
+	}
+
+	var old []byte
+
+	if before != nil {
+		old, err = json.Marshal(before)
+		if err != nil {
+			t.Fatalf("marshal the old %s: %v", kind, err)
+		}
 	}
 
 	return v.Handle(context.Background(), admission.Request{
@@ -60,6 +75,7 @@ func validate(t *testing.T, v *g0webhook.Validator, kind string, object client.O
 			Kind:      metav1.GroupVersionKind{Group: v1alpha1.GroupVersion.Group, Version: "v1alpha1", Kind: kind},
 			Namespace: object.GetNamespace(),
 			Object:    runtime.RawExtension{Raw: raw},
+			OldObject: runtime.RawExtension{Raw: old},
 		},
 	})
 }
@@ -297,5 +313,65 @@ func TestValidatorAdmitsABaselineOverAnAuditPolicyInAMandatoryNamespace(t *testi
 
 	if got := validate(t, v, "ClusterEgressPolicy", baseline); !got.Allowed {
 		t.Errorf("a baseline edit was refused over another policy's enforcement: %s", got.Result.Message)
+	}
+}
+
+// The CRD schema takes any operator, and one policy whose selector cannot be read
+// makes admission refuse every pod in its namespace.
+func TestValidatorRejectsAnUnreadablePodSelector(t *testing.T) {
+	t.Parallel()
+
+	v := newValidator(t, testNamespace(nil))
+	policy := policyWithRules(v1alpha1.SidecarSpec{}, domainRule("apis", []string{"api.example.com"}))
+	policy.Spec.PodSelector.MatchExpressions = []metav1.LabelSelectorRequirement{{Key: "app", Operator: "Equals"}}
+
+	got := validate(t, v, "EgressPolicy", policy)
+	if got.Allowed {
+		t.Fatal("a policy whose podSelector cannot be read was admitted")
+	}
+
+	if !strings.Contains(got.Result.Message, "podSelector") {
+		t.Errorf("denial message does not name the field: %s", got.Result.Message)
+	}
+}
+
+// Removing the last finalizer is an update. Refusing it over a spec that has since
+// become unenforceable would leave the policy, and its namespace, terminating forever.
+func TestValidatorLetsAnUnenforceablePolicyFinishDeleting(t *testing.T) {
+	t.Parallel()
+
+	deleted := metav1.Now()
+	port := v1alpha1.EgressPort{Port: 8443, Protocol: "TCP"}
+	mandatory := testNamespace(map[string]string{g0webhook.MandatoryLabel: "true"})
+
+	audit := policyWithRules(v1alpha1.SidecarSpec{Enforcement: "audit"}, domainRule("apis", []string{"api.example.com"}))
+	audit.DeletionTimestamp = &deleted
+	audit.Finalizers = []string{"example.com/cleanup"}
+
+	finished := audit.DeepCopy()
+	finished.Finalizers = nil
+
+	if got := validateEdit(t, newValidator(t, mandatory), "EgressPolicy", audit, finished); !got.Allowed {
+		t.Errorf("an EgressPolicy could not finish deleting: %s", got.Result.Message)
+	}
+
+	blocking := finished.DeepCopy()
+	blocking.Spec.Sidecar.Enforcement = "block"
+
+	if validateEdit(t, newValidator(t, mandatory), "EgressPolicy", blocking, finished).Allowed {
+		t.Error("an EgressPolicy being deleted was switched to a spec its namespace refuses")
+	}
+
+	baseline := &v1alpha1.ClusterEgressPolicy{
+		ObjectMeta: metav1.ObjectMeta{Name: "base", DeletionTimestamp: &deleted},
+		Spec: v1alpha1.ClusterEgressPolicySpec{
+			Egress: []v1alpha1.EgressRule{domainRule("logs", []string{"logs.example.com"}, port)},
+		},
+	}
+	existing := policyWithRules(v1alpha1.SidecarSpec{Mode: "https"}, domainRule("apis", []string{"api.example.com"}))
+
+	v := newValidator(t, testNamespace(nil), existing)
+	if got := validateEdit(t, v, "ClusterEgressPolicy", baseline, baseline); !got.Allowed {
+		t.Errorf("a ClusterEgressPolicy could not finish deleting: %s", got.Result.Message)
 	}
 }

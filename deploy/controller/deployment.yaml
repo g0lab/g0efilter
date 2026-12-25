@@ -26,7 +26,7 @@ metadata:
 rules:
   - apiGroups: ['coordination.k8s.io']
     resources: ['leases']
-    verbs: ['get', 'list', 'watch', 'create', 'update', 'patch', 'delete']
+    verbs: ['get', 'create', 'update']
   - apiGroups: ['']
     resources: ['events']
     verbs: ['create', 'patch']
@@ -42,6 +42,17 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: g0efilter-controller
+---
+# Keeps a replica admitting pods while nodes drain, as the webhook fails closed.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: g0efilter-controller
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: g0efilter-controller
 ---
 apiVersion: apps/v1
 kind: Deployment

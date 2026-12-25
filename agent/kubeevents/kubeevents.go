@@ -52,9 +52,10 @@ type Denial struct {
 
 // Recorder posts Events for denials. A nil Recorder is a no-op.
 type Recorder struct {
-	client   *http.Client
-	endpoint string
-	token    string
+	client    *http.Client
+	endpoint  string
+	token     string
+	tokenFile string
 
 	namespace string
 	pod       string
@@ -73,9 +74,12 @@ type Recorder struct {
 // Config is everything a Recorder needs, so callers and tests can supply it
 // without depending on the in-cluster file layout.
 type Config struct {
-	Client    *http.Client
-	Endpoint  string
-	Token     string
+	Client   *http.Client
+	Endpoint string
+	Token    string
+	// TokenFile, if set, is read for each Event, as kubelet rotates the token in it;
+	// Token is used while it cannot be read.
+	TokenFile string
 	Namespace string
 	Pod       string
 	UID       string
@@ -92,6 +96,7 @@ func New(cfg Config) *Recorder {
 		client:    cfg.Client,
 		endpoint:  cfg.Endpoint,
 		token:     cfg.Token,
+		tokenFile: cfg.TokenFile,
 		namespace: cfg.Namespace,
 		pod:       cfg.Pod,
 		uid:       cfg.UID,
@@ -103,7 +108,8 @@ func New(cfg Config) *Recorder {
 // NewFromEnv builds a Recorder when KUBE_EVENTS=true and the pod carries enough
 // Kubernetes context. A nil result means denials are not recorded as Events.
 func NewFromEnv(lg *slog.Logger) *Recorder {
-	if !strings.EqualFold(strings.TrimSpace(os.Getenv("KUBE_EVENTS")), "true") {
+	limit := maxEvents()
+	if limit == 0 || !strings.EqualFold(strings.TrimSpace(os.Getenv("KUBE_EVENTS")), "true") {
 		return nil
 	}
 
@@ -116,7 +122,9 @@ func NewFromEnv(lg *slog.Logger) *Recorder {
 		return nil
 	}
 
-	token, err := os.ReadFile(serviceAccountDir + "/token")
+	tokenFile := serviceAccountDir + "/token"
+
+	token, err := os.ReadFile(tokenFile)
 	if err != nil {
 		lg.Warn("kubeevents.disabled",
 			"reason", "no ServiceAccount token",
@@ -154,10 +162,11 @@ func NewFromEnv(lg *slog.Logger) *Recorder {
 		Client:    client,
 		Endpoint:  fmt.Sprintf("https://%s/api/v1/namespaces/%s/events", net.JoinHostPort(host, port), namespace),
 		Token:     strings.TrimSpace(string(token)),
+		TokenFile: tokenFile,
 		Namespace: namespace,
 		Pod:       pod,
 		UID:       strings.TrimSpace(os.Getenv("POD_UID")),
-		Max:       maxEvents(),
+		Max:       limit,
 	})
 }
 
@@ -216,6 +225,8 @@ func newClient() (*http.Client, error) {
 			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 			DialContext:     (&net.Dialer{Timeout: dialTimeout}).DialContext,
 		},
+		// SECURITY: the request carries the ServiceAccount token, so it goes nowhere else.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}, nil
 }
 
@@ -297,7 +308,14 @@ func (r *Recorder) post(ctx context.Context, reason, text string) {
 		return
 	}
 
-	req.Header.Set("Authorization", "Bearer "+r.token)
+	token, err := r.currentToken()
+	if err != nil {
+		r.reportFailure(err)
+
+		return
+	}
+
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := r.client.Do(req)
@@ -312,6 +330,20 @@ func (r *Recorder) post(ctx context.Context, reason, text string) {
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		r.reportFailure(fmt.Errorf("%w: %s", errUnexpectedStatus, resp.Status))
 	}
+}
+
+// currentToken never falls back to the token read at startup, long since rotated out.
+func (r *Recorder) currentToken() (string, error) {
+	if r.tokenFile == "" {
+		return r.token, nil
+	}
+
+	token, err := os.ReadFile(r.tokenFile)
+	if err != nil {
+		return "", fmt.Errorf("read the ServiceAccount token: %w", err)
+	}
+
+	return strings.TrimSpace(string(token)), nil
 }
 
 // reportFailure logs the first failure only: a missing RBAC rule would otherwise

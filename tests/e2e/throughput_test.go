@@ -52,9 +52,42 @@ type miss struct{ check, detail string }
 
 // bench holds a stack and bulk server per image, the candidate's first.
 type bench struct {
+	mode    harness.FilterMode
+	limit   int64
 	names   []string
+	images  []string
 	stacks  []*harness.Stack
 	servers []*harness.BulkServer
+}
+
+// started returns b with a new stack and server for each indexed image.
+func (b bench) started(t *testing.T, indexes []int) bench {
+	t.Helper()
+
+	b.stacks = make([]*harness.Stack, len(b.images))
+	b.servers = make([]*harness.BulkServer, len(b.images))
+
+	for _, i := range indexes {
+		cfg := harness.BaselineConfig(t, b.mode)
+		cfg.AgentImage = b.images[i]
+		cfg.AgentMemoryLimit = strconv.FormatInt(b.limit, 10)
+
+		b.stacks[i] = harness.StartStack(t, cfg)
+		b.servers[i] = harness.StartBulkServer(t, b.stacks[i])
+		b.stacks[i].WritePolicyAndWait(t, throughputPolicy(b.mode, b.servers[i].IP))
+	}
+
+	return b
+}
+
+// checkCandidateSurvived is never measured again: running out of memory is no noise.
+func (b bench) checkCandidateSurvived(t *testing.T) {
+	t.Helper()
+
+	if running, restarts := b.stacks[0].AgentHealth(t); !running || restarts > 0 || b.stacks[0].AgentOOMKilled(t) {
+		t.Errorf("the candidate did not survive the load under its shipped %d MiB limit: running=%v restarts=%d",
+			harness.MiB(b.limit), running, restarts)
+	}
 }
 
 // TestPhase31Throughput holds the candidate's throughput to the last release's on the
@@ -64,34 +97,21 @@ func TestPhase31Throughput(t *testing.T) {
 
 	mode := harness.ModeFromEnv(t)
 	baselines := throughputBaselines(t)
-	limit := harness.PackagedMemoryLimit(t)
-
-	images := make([]string, 0, len(baselines)+1)
-	images = append(images, harness.ProductionImage())
-	b := bench{names: make([]string, 0, len(baselines)+1)}
-	b.names = append(b.names, "candidate")
+	b := bench{
+		mode: mode, limit: harness.PackagedMemoryLimit(t),
+		names: []string{"candidate"}, images: []string{harness.ProductionImage()},
+	}
 
 	for _, base := range baselines {
-		images = append(images, base.image)
 		b.names = append(b.names, base.name)
+		b.images = append(b.images, base.image)
 	}
 
-	for _, image := range images {
-		cfg := harness.BaselineConfig(t, mode)
-		cfg.AgentImage = image
-		cfg.AgentMemoryLimit = strconv.FormatInt(limit, 10)
-
-		s := harness.StartStack(t, cfg)
-		server := harness.StartBulkServer(t, s)
-		s.WritePolicyAndWait(t, throughputPolicy(mode, server.IP))
-
-		b.stacks = append(b.stacks, s)
-		b.servers = append(b.servers, server)
-	}
+	b = b.started(t, indexesOf(b.images))
 
 	for _, metric := range throughputMetrics() {
-		confirmed(t, baselines,
-			func(indexes []int) [][]float64 { return b.roundThroughput(t, metric, indexes) },
+		confirmed(t, b, baselines,
+			func(b bench, indexes []int) [][]float64 { return b.roundThroughput(t, metric, indexes) },
 			func(candidate, base []float64, against baseline) []miss {
 				ratios := pairedRatios(candidate, base)
 				ratio := median(ratios)
@@ -107,13 +127,9 @@ func TestPhase31Throughput(t *testing.T) {
 			})
 	}
 
-	confirmed(t, baselines, func(indexes []int) [][]stressSample { return b.stressed(t, indexes) }, stressMisses(t))
-
-	// Running out of memory is no noise, so it is never measured again.
-	if running, restarts := b.stacks[0].AgentHealth(t); !running || restarts > 0 || b.stacks[0].AgentOOMKilled(t) {
-		t.Errorf("the candidate did not survive the load under its shipped %d MiB limit: running=%v restarts=%d",
-			harness.MiB(limit), running, restarts)
-	}
+	confirmed(t, b, baselines,
+		func(b bench, indexes []int) [][]stressSample { return b.stressed(t, indexes) }, stressMisses(t))
+	b.checkCandidateSurvived(t)
 
 	if mode == harness.FilterModeHTTPS {
 		s, server := b.stacks[0], b.servers[0]
@@ -153,20 +169,25 @@ func throughputBaselines(t *testing.T) []baseline {
 	return baselines
 }
 
-// confirmed measures every image, then again only the candidate and each baseline it
-// missed, and fails each check missed both times. Index 0 is the candidate's, i+1 baseline i's.
+func indexesOf(images []string) []int {
+	indexes := make([]int, len(images))
+	for i := range indexes {
+		indexes[i] = i
+	}
+
+	return indexes
+}
+
+// confirmed measures every image, then the candidate and each baseline it missed on new
+// containers, as one pair can differ all run long, and fails each check missed both times.
 func confirmed[S any](
-	t *testing.T, baselines []baseline, measure func(indexes []int) []S,
+	t *testing.T, b bench, baselines []baseline, measure func(b bench, indexes []int) []S,
 	misses func(candidate, base S, against baseline) []miss,
 ) {
 	t.Helper()
 
-	all := make([]int, len(baselines)+1)
-	for i := range all {
-		all[i] = i
-	}
-
-	first := measure(all)
+	// Index 0 is the candidate's, i+1 baseline i's.
+	first := measure(b, indexesOf(b.images))
 	missed := make([][]miss, len(baselines))
 	again := []int{0}
 
@@ -174,7 +195,7 @@ func confirmed[S any](
 		missed[i] = misses(first[0], first[i+1], against)
 
 		for _, m := range missed[i] {
-			t.Logf("%s: %s; measuring again to confirm", m.check, m.detail)
+			t.Logf("%s: %s; measuring again on new containers to confirm", m.check, m.detail)
 		}
 
 		if len(missed[i]) > 0 {
@@ -186,7 +207,9 @@ func confirmed[S any](
 		return
 	}
 
-	second := measure(again)
+	fresh := b.started(t, again)
+	second := measure(fresh, again)
+	fresh.checkCandidateSurvived(t)
 
 	for i, against := range baselines {
 		if len(missed[i]) == 0 {

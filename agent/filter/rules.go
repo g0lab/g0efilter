@@ -1,6 +1,8 @@
 package filter
 
 import (
+	"context"
+	"net"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -13,6 +15,7 @@ type Rules struct {
 	current atomic.Pointer[ruleSet]
 }
 
+// ruleSet holds normalized patterns: dns-strict matches every rule on each query.
 type ruleSet struct {
 	allow     *hostMatcher
 	permanent []policy.DomainRule
@@ -34,13 +37,24 @@ func NewRules(allow []policy.DomainRule, grants []policy.Grant) *Rules {
 	return r
 }
 
-// Set replaces the rules. A query or connection already admitted keeps the set it
-// was admitted under, so one decision never mixes two policies.
+// Set replaces the rules. Each decision, on a query, connection or HTTP request, uses
+// one set throughout, so it never mixes two policies.
 func (r *Rules) Set(allow []policy.DomainRule, grants []policy.Grant) {
+	regexCache.Clear()
+
 	sorted := slices.Clone(grants)
+	for i := range sorted {
+		sorted[i].Rule.Pattern = normalizeDomain(sorted[i].Rule.Pattern)
+	}
+
+	permanent := slices.Clone(allow)
+	for i := range permanent {
+		permanent[i].Pattern = normalizeDomain(permanent[i].Pattern)
+	}
+
 	slices.SortStableFunc(sorted, func(a, b policy.Grant) int { return a.Lapses().Compare(b.Lapses()) })
 
-	r.current.Store(newRuleSet(slices.Clone(allow), sorted))
+	r.current.Store(newRuleSet(permanent, sorted))
 }
 
 // SECURITY: a grant stops admitting when it lapses here, at its expiry or its
@@ -65,6 +79,27 @@ func (r *Rules) load() *ruleSet {
 			return next
 		}
 	}
+}
+
+// currentRules reads rules as they stand until ctx, the proxy's own, ends.
+func currentRules(ctx context.Context, rules *Rules) func() (*hostMatcher, bool) {
+	return func() (*hostMatcher, bool) { return rules.load().allow, ctx.Err() == nil }
+}
+
+// SECURITY: inForce returns the allowlist to decide host by now, or false once another
+// policy replaced this proxy. A name can arrive long after its connection opened, and
+// a rule or grant withdrawn in between must not admit it.
+func (o Options) inForce(opened *hostMatcher, component, host string, conn net.Conn) (*hostMatcher, bool) {
+	if o.current == nil {
+		return opened, true
+	}
+
+	allowlist, serving := o.current()
+	if !serving && o.Logger != nil {
+		o.Logger.Debug(component+".policy_replaced", "host", host, "src", conn.RemoteAddr().String())
+	}
+
+	return allowlist, serving
 }
 
 // newRuleSet takes ownership of allow and grants, which are sorted soonest to lapse first.
@@ -95,7 +130,7 @@ func (s *ruleSet) openings(host string) []opening {
 	var out []opening
 
 	for _, g := range s.grants {
-		if !matchPattern(normalized, normalizeDomain(g.Rule.Pattern)) {
+		if !matchPattern(normalized, g.Rule.Pattern) {
 			continue
 		}
 

@@ -104,7 +104,11 @@ notify:
 - Without `stateFile`, requests and grants are lost on restart. The state is one
   file written atomically, so run one replica.
 - Without `tls`, serve it behind a TLS proxy: relays refuse plain HTTP except on
-  loopback, and sign-in needs an `https` `publicUrl`.
+  loopback, and sign-in needs an `https` `publicUrl`. With it, a renewed certificate
+  is served within a minute, with no restart.
+- `maxMinutes`, `maxPending` and `maxPerHour` must be at least 1, a workload's own
+  `maxMinutes` included. Leave one out for its default.
+- Signing out ends the session with this service only, not with the identity provider.
 
 ### Workload identity
 
@@ -211,7 +215,7 @@ and g0efilter reads, and the one holding g0efilter's
 | `GRANTS_PATH` | The grants file g0efilter reads | required |
 | `RELAY_LISTEN` | Loopback address or `unix:/path` for requests | `127.0.0.1:65200` |
 | `RELAY_FILTER_HEALTH` | g0efilter's `HEALTH_SOCKET_PATH`, which confirms a grants file applied | `/run/g0efilter/health.sock` |
-| `RELAY_MAX_MINUTES` | The longest grant it accepts | `60` |
+| `RELAY_MAX_MINUTES` | The longest grant it accepts, a whole number; the relay refuses to start on anything else | `60` |
 
 - It accepts a grant set only when it is signed by a listed key, typed as a grant
   set, issued by `RELAY_APPROVER_URL` for this workload, fresh, and echoes the
@@ -244,7 +248,7 @@ Copy `g0efilter-grants` into the agent's image, for example
 
 **MCP**, for Claude Code, Codex and any MCP client: `g0efilter-grants mcp` serves
 `request_egress`, `egress_request_status` and `list_egress_grants` on stdio. A
-request waits for the decision (`RELAY_WAIT`, two minutes by default) and
+request waits for the decision (`RELAY_WAIT`, a duration such as `90s`, two minutes by default) and
 returns whether the grant is in force and when it lapses.
 
 ```json
@@ -302,7 +306,8 @@ or Codex cloud, sit outside your network; g0efilter cannot filter or grant them.
   the last sync, even if the relay has crashed or cannot write.
 - **"In force" means enforced.** The relay reports a grant in force only while
   g0efilter is ready, its DNS proxy is listening and it reports the file the
-  relay wrote, rechecked every 10 seconds.
+  relay wrote, rechecked every 10 seconds. The approval pages cannot know that, so
+  they list what is approved, not what is in force.
 - **Revocation and expiry stop new connections.** A connection opened while a
   grant was in force continues until it closes.
 
@@ -331,6 +336,9 @@ Limits:
   and its `policy.grants_rejected`),
   `relay.sync_failed` (the service is unreachable, or the token or CA is wrong),
   `grants.auth_failed` (a token did not match its workload),
+  `grants.request_refused` (a workload asked for something its limits do not allow),
+  `grants.tls_reload_failed` (a renewed certificate could not be read, so the last
+  good one is still served),
   `grants.state_uncertain` (the service saved a change but could not sync its
   state directory, so it stopped; after the restart, check whether the last
   decision was kept).

@@ -109,3 +109,49 @@ func TestOnlyPlainHTTPOrUnixAddressesAreAccepted(t *testing.T) {
 		}
 	}
 }
+
+func TestAwaitStopsAtAGrantThatHasLapsed(t *testing.T) {
+	t.Parallel()
+
+	var polls atomic.Int32
+
+	lapsed := time.Now().Add(-time.Minute)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		polls.Add(1)
+		reply(t, w, wire.RequestStatus{ID: "r1", Status: wire.StatusApproved, Expires: &lapsed})
+	}))
+	defer server.Close()
+
+	c, _ := client.New(server.URL)
+
+	_, err := c.Await(t.Context(), "r1", 2*time.Second)
+	if err != nil || polls.Load() != 1 {
+		t.Errorf("Await polled %d times (%v), want once: a lapsed grant never comes into force", polls.Load(), err)
+	}
+}
+
+// A request says where a workload wants to go, so it never leaves for another address.
+func TestARedirectFromTheRelayIsAnErrorNotFollowed(t *testing.T) {
+	t.Parallel()
+
+	var elsewhere atomic.Int32
+
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { elsewhere.Add(1) }))
+	defer other.Close()
+
+	relay := httptest.NewServer(http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	defer relay.Close()
+
+	c, err := client.New(relay.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, err = c.Request(t.Context(), wire.Request{Host: "api.example.com", Reason: "x"})
+
+	var refused *client.APIError
+	if !errors.As(err, &refused) || refused.Code != http.StatusTemporaryRedirect || elsewhere.Load() != 0 {
+		t.Errorf("Request = %v after %d requests elsewhere, want a 307 error and none", err, elsewhere.Load())
+	}
+}
