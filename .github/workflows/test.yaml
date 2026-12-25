@@ -290,7 +290,7 @@ jobs:
         uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5
         with:
           # renovate: datasource=github-releases depName=kubernetes/kubernetes
-          version: 'v1.37.3'
+          version: 'v1.38.0'
 
       - name: Put Helm on PATH
         run: sudo install -m 0755 "$RUNNER_TEMP/e2e/helm" /usr/local/bin/helm
