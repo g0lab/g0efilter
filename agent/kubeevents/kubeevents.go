@@ -308,7 +308,14 @@ func (r *Recorder) post(ctx context.Context, reason, text string) {
 		return
 	}
 
-	req.Header.Set("Authorization", "Bearer "+r.currentToken())
+	token, err := r.currentToken()
+	if err != nil {
+		r.reportFailure(err)
+
+		return
+	}
+
+	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := r.client.Do(req)
@@ -325,17 +332,18 @@ func (r *Recorder) post(ctx context.Context, reason, text string) {
 	}
 }
 
-func (r *Recorder) currentToken() string {
+// currentToken never falls back to the token read at startup, long since rotated out.
+func (r *Recorder) currentToken() (string, error) {
 	if r.tokenFile == "" {
-		return r.token
+		return r.token, nil
 	}
 
 	token, err := os.ReadFile(r.tokenFile)
 	if err != nil {
-		return r.token
+		return "", fmt.Errorf("read the ServiceAccount token: %w", err)
 	}
 
-	return strings.TrimSpace(string(token))
+	return strings.TrimSpace(string(token)), nil
 }
 
 // reportFailure logs the first failure only: a missing RBAC rule would otherwise

@@ -98,8 +98,8 @@ type Options struct {
 	// A/AAAA query. Zero keeps the default.
 	BlockedTTL uint32
 
-	// current is the allowlist a later request on an open HTTP connection meets, or false
-	// once another policy has replaced this proxy.
+	// current is the allowlist a decision on an open connection meets, or false once
+	// another policy has replaced this proxy.
 	current func() (*hostMatcher, bool)
 
 	// Mode labels decision records with the filter mode.
@@ -174,9 +174,8 @@ func NormalizePatterns(patterns []string) []string {
 	return out
 }
 
-// regexCache holds compiled /regex/ and wildcard patterns. Patterns come from the
-// validated policy file, so the cache is bounded by policy size. Regex keys start
-// with '/' and wildcard keys don't, so the two kinds cannot collide.
+// regexCache holds compiled /regex/ and wildcard patterns until Rules.Set replaces the
+// policy. Regex keys start with '/' and wildcard keys don't, so the two cannot collide.
 var regexCache sync.Map //nolint:gochecknoglobals
 
 func cachedCompile(pattern string, compile func(string) (*regexp.Regexp, error)) *regexp.Regexp {

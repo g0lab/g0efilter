@@ -20,6 +20,7 @@ func Serve443(ctx context.Context, rules *Rules, opts Options) error {
 
 	opts.Denylist = NormalizePatterns(opts.Denylist)
 	opts.denyMatcher = newMatcher(opts.Denylist)
+	opts.current = currentRules(ctx, rules)
 
 	return serveTCP(ctx, opts.ListenAddr, opts.Logger, handle, rules, opts, "https")
 }
@@ -45,6 +46,11 @@ func handle(conn net.Conn, allowlist *hostMatcher, opts Options) error {
 
 	// 1) Extract SNI from ClientHello
 	sni, buf := extractSNIFromConnection(conn, opts)
+
+	allowlist, serving := opts.inForce(allowlist, componentHTTPS, sni, conn)
+	if !serving {
+		return nil
+	}
 
 	// 2) Apply policy
 	permitted := hostPermittedBy(sni, allowlist, opts)

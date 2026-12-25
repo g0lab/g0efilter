@@ -31,6 +31,7 @@ var (
 	errInvalidDefaultAction    = errors.New("invalid default_action (want allow or deny)")
 	errPathTraversalNotAllowed = errors.New("path traversal not allowed")
 	errNotRegularFile          = errors.New("not a regular file")
+	errPolicyDocs              = errors.New("the policy holds more than one YAML document")
 	errUnknownAllowlistField   = errors.New("unknown allowlist field")
 
 	// ErrInvalidDNSUpstream means a runtime DNS upstream is not a usable host:port.
@@ -447,12 +448,35 @@ func loadSnapshot(file string) (Config, []byte, error) {
 		return cfg, nil, fmt.Errorf("error reading file: %w", err)
 	}
 
-	err = yaml.Unmarshal(data, &cfg)
+	err = decodeOnly(data, &cfg)
 	if err != nil {
 		return cfg, nil, fmt.Errorf("error parsing YAML: %w", err)
 	}
 
 	return cfg, data, nil
+}
+
+// decodeOnly decodes the one document data may hold. Rules in a second would be
+// ignored, which opens access when they are a denylist.
+func decodeOnly(data []byte, cfg *Config) error {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+
+	err := dec.Decode(cfg)
+
+	for err == nil {
+		var extra any
+
+		err = dec.Decode(&extra)
+		if err == nil && extra != nil {
+			return errPolicyDocs
+		}
+	}
+
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+
+	return err //nolint:wrapcheck // the caller says what it was parsing
 }
 
 // warnUnknownKeys reports keys the document sets that this agent ignores, since a

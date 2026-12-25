@@ -31,11 +31,6 @@ func Serve80(ctx context.Context, rules *Rules, opts Options) error {
 	return serveTCP(ctx, opts.ListenAddr, opts.Logger, handleHTTP, rules, opts, "http")
 }
 
-// currentRules reads rules as they stand until ctx, the proxy's own, ends.
-func currentRules(ctx context.Context, rules *Rules) func() (*hostMatcher, bool) {
-	return func() (*hostMatcher, bool) { return rules.load().allow, ctx.Err() == nil }
-}
-
 // handleHTTP processes an individual HTTP connection for Host header filtering.
 func handleHTTP(conn net.Conn, allowlist *hostMatcher, opts Options) error {
 	var err error
@@ -58,6 +53,11 @@ func handleHTTP(conn net.Conn, allowlist *hostMatcher, opts Options) error {
 	}
 
 	first, br := parseAndValidateHTTP(conn, tc, opts)
+
+	allowlist, serving := opts.inForce(allowlist, componentHTTP, first.host, conn)
+	if !serving {
+		return nil
+	}
 
 	verdict := firstRequestVerdict(first, allowlist, opts)
 	if opts.Logger != nil {
@@ -682,19 +682,9 @@ func copyRawLine(dst io.Writer, src *bufio.Reader, limit int) (string, error) {
 func authoriseForwardedRequest(
 	conn net.Conn, host string, allowlist *hostMatcher, destIP string, destPort int, opts Options,
 ) bool {
-	// SECURITY: a rule or grant withdrawn since the connection opened admits no
-	// further request on it, or keep-alive would outlast a revocation.
-	if opts.current != nil {
-		var serving bool
-
-		allowlist, serving = opts.current()
-		if !serving {
-			if opts.Logger != nil {
-				opts.Logger.Debug("http.policy_replaced", "host", host, "src", conn.RemoteAddr().String())
-			}
-
-			return false
-		}
+	allowlist, serving := opts.inForce(allowlist, componentHTTP, host, conn)
+	if !serving {
+		return false
 	}
 
 	permitted := hostPermittedBy(host, allowlist, opts)

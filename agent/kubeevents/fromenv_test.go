@@ -246,6 +246,37 @@ func TestARotatedServiceAccountTokenIsUsed(t *testing.T) {
 	}
 }
 
+// The token read at startup may have expired since, so it is no substitute.
+//
+//nolint:paralleltest // mutates serviceAccountDir and the environment
+func TestNoEventIsSentWithoutAReadableToken(t *testing.T) {
+	inCluster(t)
+	fakeServiceAccount(t, completeAccount(t))
+
+	rec := NewFromEnv(slog.New(slog.DiscardHandler))
+	if rec == nil {
+		t.Fatal("no Recorder built")
+	}
+
+	api := newAPIServer(t)
+	rec.client, rec.endpoint = api.server.Client(), api.server.URL
+
+	err := os.Remove(filepath.Join(serviceAccountDir, "token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec.RecordBlock(t.Context(), denial("late.example.com"))
+	rec.Close()
+
+	api.mu.Lock()
+	defer api.mu.Unlock()
+
+	if len(api.tokens) != 0 {
+		t.Errorf("Authorization headers = %v, want no request", api.tokens)
+	}
+}
+
 //nolint:paralleltest // mutates serviceAccountDir and the environment
 func TestAnEventRequestFollowsNoRedirect(t *testing.T) {
 	fakeServiceAccount(t, map[string]string{"ca.crt": selfSignedCA(t)})
