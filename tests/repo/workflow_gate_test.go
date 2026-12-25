@@ -27,6 +27,8 @@ func advisoryJobs() map[string]bool {
 	return map[string]bool{
 		// It scans what already shipped, which only the release it would block can fix.
 		".github/workflows/ci-go.yaml:release-scan": true,
+		// The test modules ship in nothing.
+		".github/workflows/ci-go.yaml:test-audit": true,
 	}
 }
 
@@ -128,23 +130,7 @@ func checkResultNeeds(t *testing.T, name string, parsed workflow, needs needsLis
 func TestTestedReleaseRequiresExactlyTheGatedResultJobs(t *testing.T) {
 	t.Parallel()
 
-	script, err := os.ReadFile(filepath.Join("..", "..", ".github", "scripts", "tested-release.sh"))
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	listed := regexp.MustCompile(`(?m)^REQUIRED=\((.*)\)$`).FindSubmatch(script)
-	if listed == nil {
-		t.Fatal("tested-release.sh has no REQUIRED=(...) line")
-	}
-
-	quoted := regexp.MustCompile(`"([^"]+)"`).FindAllSubmatch(listed[1], -1)
-	required := make([]string, 0, len(quoted))
-
-	for _, match := range quoted {
-		required = append(required, string(match[1]))
-	}
-
+	required := requiredChecks(t)
 	results := make([]string, 0, len(gatedWorkflows()))
 
 	for _, name := range gatedWorkflows() {
@@ -168,5 +154,58 @@ func TestTestedReleaseRequiresExactlyTheGatedResultJobs(t *testing.T) {
 
 	if !slices.Equal(required, results) {
 		t.Errorf("tested-release.sh requires %q; the gated workflows' result jobs are %q", required, results)
+	}
+}
+
+// requiredChecks lists the check names tested-release.sh requires.
+func requiredChecks(t *testing.T) []string {
+	t.Helper()
+
+	script := readFile(t, filepath.Join("..", "..", ".github", "scripts", "tested-release.sh"))
+
+	listed := regexp.MustCompile(`(?m)^REQUIRED=\((.*)\)$`).FindStringSubmatch(script)
+	if listed == nil {
+		t.Fatal("tested-release.sh has no REQUIRED=(...) line")
+	}
+
+	quoted := regexp.MustCompile(`"([^"]+)"`).FindAllStringSubmatch(listed[1], -1)
+	required := make([]string, 0, len(quoted))
+
+	for _, match := range quoted {
+		required = append(required, match[1])
+	}
+
+	return required
+}
+
+// GitHub and tested-release.sh know a check only by its name, so a second job of the same
+// name could pass in the required one's place.
+func TestEachRequiredCheckIsTheNameOfOneJobInOneWorkflow(t *testing.T) {
+	t.Parallel()
+
+	jobs := map[string][]string{}
+
+	for _, file := range workflowFiles(t) {
+		var parsed workflow
+
+		err := yaml.Unmarshal([]byte(readFile(t, file)), &parsed)
+		if err != nil {
+			t.Fatalf("parse %s: %v", file, err)
+		}
+
+		for id, job := range parsed.Jobs {
+			name := job.Name
+			if name == "" {
+				name = id
+			}
+
+			jobs[name] = append(jobs[name], filepath.Base(file)+":"+id)
+		}
+	}
+
+	for _, check := range requiredChecks(t) {
+		if len(jobs[check]) != 1 {
+			t.Errorf("the required check %q is the name of jobs %q, want exactly one", check, jobs[check])
+		}
 	}
 }

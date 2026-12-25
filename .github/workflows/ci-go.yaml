@@ -70,9 +70,12 @@ jobs:
 
       - name: Set up kubectl
         uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5
+        with:
+          # renovate: datasource=github-releases depName=kubernetes/kubernetes
+          version: 'v1.37.3'
 
-      - name: Install Helm
-        run: scripts/install-tools.sh helm
+      - name: Install Helm and the workflow and script linters
+        run: scripts/install-tools.sh helm actionlint shellcheck
 
       - name: Lint agent module
         uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
@@ -162,6 +165,41 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: .github/scripts/release-scan.sh "$RUNNER_TEMP/latest-release"
+
+  # The test modules ship in nothing, so a vulnerability in one is news, not a reason to
+  # hold a change or a release: advisory, weekly, and outside the result job.
+  test-audit:
+    name: Audit the test modules (${{ matrix.module }})
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - tests
+          - tests/e2e
+    steps:
+      - name: Filter egress
+        uses: g0lab/g0efilter@58d4b07f374b4406564cb30a9a157b61cdbbe9ff # v0.11.5
+        with:
+          image: 'docker.io/g0lab/g0efilter:v0.11.5@sha256:922d82a7a149a328a08433b3890c1fa1cd03c1620d33e2cd740bc29d693c7656'
+          egress-policy: audit
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.27.5'
+          cache: false
+
+      - name: Check for reachable known vulnerabilities
+        env:
+          MODULE: ${{ matrix.module }}
+        run: scripts/govulncheck.sh -C "$MODULE" -test ./...
 
   # Releases ship amd64 and arm64, so the netlink encoding is proven on both.
   kernel:

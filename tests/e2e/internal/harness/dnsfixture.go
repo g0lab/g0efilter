@@ -192,9 +192,16 @@ func (f *DNSFixture) start(t *testing.T, s *Stack, inAgent bool, addrs ...string
 	})
 }
 
-// buildDNSFixture compiles the fixture statically, for an image with no C library.
+// buildDNSFixture puts the fixture at out: the one E2E_DNSFIXTURE names, which CI builds
+// once, or else compiled here, statically, for an image with no C library.
 func buildDNSFixture(t *testing.T, out string) {
 	t.Helper()
+
+	if built := Env("E2E_DNSFIXTURE", ""); built != "" {
+		copyDNSFixture(t, built, out)
+
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), dnsFixtureBuild)
 	defer cancel()
@@ -208,5 +215,18 @@ func buildDNSFixture(t *testing.T, out string) {
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("build the DNS fixture: %v\n%s", err, output)
+	}
+}
+
+func copyDNSFixture(t *testing.T, built, out string) {
+	t.Helper()
+
+	binary, err := os.ReadFile(built) //nolint:gosec // the caller's own prebuilt fixture
+	if err == nil {
+		err = os.WriteFile(out, binary, 0o755) //nolint:gosec // run by the container user
+	}
+
+	if err != nil {
+		t.Fatalf("copy the prebuilt DNS fixture: %v", err)
 	}
 }

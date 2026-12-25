@@ -9,7 +9,7 @@ WORKDIR /build
 COPY agent/go.mod agent/go.sum ./agent/
 RUN GOWORK=off go -C agent mod download
 
-COPY . .
+COPY agent ./agent
 
 ENV CGO_ENABLED=0 GOOS=linux
 RUN GOWORK=off go -C agent build -trimpath \

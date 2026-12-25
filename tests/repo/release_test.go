@@ -344,8 +344,9 @@ func releaseCheckout(t *testing.T) string {
 	return root
 }
 
-// gitIn runs git in root, a test's own repository, with no user or system config.
-func gitIn(t *testing.T, root string, args ...string) {
+// gitIn runs git in root, a test's own repository, with no user or system config, and
+// returns what it printed.
+func gitIn(t *testing.T, root string, args ...string) string {
 	t.Helper()
 
 	//nolint:gosec // git with test-chosen arguments
@@ -360,6 +361,8 @@ func gitIn(t *testing.T, root string, args ...string) {
 	if err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
 	}
+
+	return strings.TrimSpace(string(out))
 }
 
 func writeTreeFile(t *testing.T, path, content string) {

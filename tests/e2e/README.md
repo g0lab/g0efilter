@@ -65,7 +65,8 @@ cd tests/e2e
 E2E_BUILD=force go test -count=1 -v -p 1 -parallel=1 -timeout=35m ./...
 ```
 
-CI compiles the suite once (`.github/scripts/e2e-tools.sh`) and runs each mode as two
+CI compiles the suite and its DNS fixture once (`.github/scripts/e2e-tools.sh`; the
+harness takes a built fixture from `E2E_DNSFIXTURE`) and runs each mode as two
 jobs, `load` and `rest`. `.github/scripts/e2e-shard.sh` names the tests in `load`, the
 longest ones, and `rest` runs every other test, so a new test needs no change there.
 
@@ -115,7 +116,8 @@ about a minute: the fixture answers with a 60-second TTL, the agent's floor.
 
 ## Proxy edges
 
-- Phase 21 also writes policies the agent must refuse whole, one that does not
+- Phase 21 sends malformed TLS, HTTP and DNS, and checks the agent parsed and refused
+  each one its mode proxies before asserting it survived. It also writes policies the agent must refuse whole, one that does not
   parse and one with a bad entry beside an allowed one, and asserts the previous
   policy stays in force and the reload failures are counted.
 - Phase 27 sends traffic straight to the active proxies' ports from another host,

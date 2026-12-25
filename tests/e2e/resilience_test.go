@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
@@ -33,7 +34,7 @@ func TestPhase21Resilience(t *testing.T) {
 
 	mark := s.AgentLogMark(t)
 
-	sendHostileInput(t, s)
+	sendHostileInput(t, s, mode)
 	churnPolicyReloads(t, s)
 	refusePolicies(t, s)
 
@@ -43,40 +44,104 @@ func TestPhase21Resilience(t *testing.T) {
 	assertProcessSurvived(t, s, mark)
 }
 
-func hostilePayloads() []string {
-	return []string{
+// hostilePayload is malformed input to one of the agent's parsers, as printf reads it.
+type hostilePayload struct {
+	proto, bytes string
+	// answered means the DNS proxy replies, with an error, rather than dropping it.
+	answered bool
+}
+
+func hostilePayloads() []hostilePayload {
+	return []hostilePayload{
 		// Truncated, then oversized extensions.
-		`printf '\x16\x03\x01\xff\xff\x01' | nc -w2 probe.g0lab.com 443`,
-		`printf '\x16\x03\x01\x00\x05\x01\x00\xff\xfa\x00' | nc -w2 probe.g0lab.com 443`,
+		{"https", `\x16\x03\x01\xff\xff\x01`, false},
+		{"https", `\x16\x03\x01\x00\x05\x01\x00\xff\xfa\x00`, false},
 		// An empty request line, an unterminated header block, then binary.
-		`printf '\r\n\r\n' | nc -w2 probe.g0lab.com 80`,
-		`printf 'GET / HTTP/1.1\r\nHost: ' | nc -w2 probe.g0lab.com 80`,
-		`printf '\x00\x01\x02\x03\xff\xfe\xfd' | nc -w2 probe.g0lab.com 80`,
+		{"http", `\r\n\r\n`, false},
+		{"http", `GET / HTTP/1.1\r\nHost: `, false},
+		{"http", `\x00\x01\x02\x03\xff\xfe\xfd`, false},
 		// A header with no question, two bytes, then an overlong label.
-		`printf '\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00' | nc -u -w2 1.1.1.1 53`,
-		`printf '\x00\x00' | nc -u -w2 1.1.1.1 53`,
-		`printf '\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\xff' | nc -u -w2 1.1.1.1 53`,
+		{"dns", `\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00`, true},
+		{"dns", `\x00\x00`, false},
+		{"dns", `\xab\xcd\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\xff`, true},
 	}
 }
 
-func sendHostileInput(t *testing.T, s *harness.Stack) {
+func sendHostileInput(t *testing.T, s *harness.Stack, mode harness.FilterMode) {
 	t.Helper()
 
-	// Together, as each waits out its own timeout for an answer that never comes.
-	var together strings.Builder
-	for _, payload := range hostilePayloads() {
-		together.WriteString("(" + payload + ") >/dev/null 2>&1 & ")
-	}
+	const rounds = 3
 
-	for round := range 3 {
-		res := s.ExecTester(t, "sh", "-lc", together.String()+"wait")
-		if res.Err != nil {
-			t.Fatalf("round %d of hostile input: %v", round, res.Err)
+	to := map[string]string{
+		"https": "nc -w2 probe.g0lab.com 443", "http": "nc -w2 probe.g0lab.com 80", "dns": "nc -u -w2 1.1.1.1 53",
+	}
+	sent := map[string]int{}
+
+	// Together, as each waits out its own timeout for an answer that never comes, and each
+	// printing how many bytes came back.
+	var together strings.Builder
+
+	for _, payload := range hostilePayloads() {
+		fmt.Fprintf(&together, "(echo \"%s $(printf '%s' | %s 2>/dev/null | wc -c)\") & ",
+			payload.proto, payload.bytes, to[payload.proto])
+
+		sent[payload.proto] += rounds
+		if payload.answered {
+			sent["answered"] += rounds
 		}
 	}
 
+	mark := s.AgentLogMark(t)
+	answered := 0
+
+	for range rounds {
+		answered += dnsAnswers(s.ExecTester(t, "sh", "-lc", together.String()+"wait").Output)
+	}
+
+	assertHostileInputWasParsed(t, s, mode, mark, sent, answered)
+
 	s.ExecTester(t, "sh", "-lc",
 		"for i in $(seq 1 20); do nc -w1 -z probe.g0lab.com 443 >/dev/null 2>&1 || true; done")
+}
+
+// dnsAnswers counts the DNS payloads that got at least a header back.
+func dnsAnswers(output string) int {
+	answers := 0
+
+	for line := range strings.Lines(output) {
+		size, isDNS := strings.CutPrefix(strings.TrimSpace(line), "dns ")
+
+		bytes, err := strconv.Atoi(strings.TrimSpace(size))
+		if isDNS && err == nil && bytes >= 12 {
+			answers++
+		}
+	}
+
+	return answers
+}
+
+// assertHostileInputWasParsed fails when the agent never saw the payloads, which would
+// make surviving them mean nothing. Each mode proxies, and so parses, its own protocols.
+func assertHostileInputWasParsed(
+	t *testing.T, s *harness.Stack, mode harness.FilterMode, mark harness.LogMark, sent map[string]int, answered int,
+) {
+	t.Helper()
+
+	if mode != harness.FilterModeHTTPS {
+		if answered != sent["answered"] {
+			t.Errorf("the DNS proxy answered %d of %d malformed queries it should refuse", answered, sent["answered"])
+		}
+
+		return
+	}
+
+	for proto, event := range map[string]string{"https": "https.peek_failed", "http": "http.blocked"} {
+		harness.Eventually(t, 15*time.Second, 500*time.Millisecond, func() (bool, string) {
+			seen := s.AgentEventCountSince(t, mark, harness.EventMatcher{Event: event})
+
+			return seen >= sent[proto], fmt.Sprintf("%d %s events for %d malformed payloads", seen, event, sent[proto])
+		})
+	}
 }
 
 func churnPolicyReloads(t *testing.T, s *harness.Stack) {

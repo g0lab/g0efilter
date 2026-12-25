@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Provisions the dev container with the primary g0efilter toolchain:
-# Go, golangci-lint and Helm, and Node for the GitHub Action's scripts.
+# Go, its linters and Helm, and Node for the GitHub Action's scripts.
 # Docker-in-docker (from the devcontainer feature) covers the e2e suite.
 set -euo pipefail
 
@@ -10,7 +10,10 @@ export PATH="$GOBIN:$PATH"
 
 # The same pinned, verified tools CI installs (tests/repo checks the golangci-lint
 # versions agree); Helm also lets the chart lint and manifest tests run here.
-"$(dirname "$0")/../scripts/install-tools.sh" golangci-lint helm
+tools=(golangci-lint helm actionlint)
+# Pinned for x86_64 only; elsewhere scripts/test-go.sh skips it.
+[ "$(uname -m)" != x86_64 ] || tools+=(shellcheck)
+"$(dirname "$0")/../scripts/install-tools.sh" "${tools[@]}"
 
 echo ">>> Go modules"
 for module in agent controller grants tests tests/e2e; do
