@@ -106,7 +106,8 @@ notify:
 - Without `tls`, serve it behind a TLS proxy: relays refuse plain HTTP except on
   loopback, and sign-in needs an `https` `publicUrl`. With it, a renewed certificate
   is served within a minute, with no restart.
-- `maxPending` and `maxPerHour` must be at least 1.
+- `maxMinutes`, `maxPending` and `maxPerHour` must be at least 1, a workload's own
+  `maxMinutes` included. Leave one out for its default.
 - Signing out ends the session with this service only, not with the identity provider.
 
 ### Workload identity
@@ -305,7 +306,8 @@ or Codex cloud, sit outside your network; g0efilter cannot filter or grant them.
   the last sync, even if the relay has crashed or cannot write.
 - **"In force" means enforced.** The relay reports a grant in force only while
   g0efilter is ready, its DNS proxy is listening and it reports the file the
-  relay wrote, rechecked every 10 seconds.
+  relay wrote, rechecked every 10 seconds. The approval pages cannot know that, so
+  they list what is approved, not what is in force.
 - **Revocation and expiry stop new connections.** A connection opened while a
   grant was in force continues until it closes.
 

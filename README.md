@@ -109,7 +109,7 @@ pass through directly. Other traffic is handled by `FILTER_MODE`.
 
 | Mode | Checks domains at | Blocks hardcoded IPs? | Best for |
 | --- | --- | ---: | --- |
-| `https` | Connection time, using TLS SNI or the HTTP Host header | Yes | Precise control of web traffic |
+| `https` | Connection time, using TLS SNI, or each HTTP request's host | Unless sent with an allowed name on 80 or 443 | Precise control of web traffic |
 | `dns` | DNS lookup time | No | Simple, broad filtering |
 | `dns-strict` | DNS lookup and connection time | Yes | Strict domain filtering on any port |
 

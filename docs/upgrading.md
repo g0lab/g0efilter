@@ -3,23 +3,42 @@
 ## From 0.11.5: settings now refused or honoured
 
 - **EgressPolicy.** A `podSelector` with an operator Kubernetes does not know is
-  refused; one such policy used to stop every pod in its namespace being admitted. A
+  refused; one such policy used to stop every pod in its namespace being admitted.
+  Operators are `In`, `NotIn`, `Exists` and `DoesNotExist`, spelled exactly; list the
+  ones in use before upgrading:
+
+  ```sh
+  kubectl get egresspolicies -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}: {.spec.podSelector.matchExpressions[*].operator}{"\n"}{end}'
+  ```
+
+  A
   `dns.upstreams` entry the sidecar would refuse now leaves the policy not Ready even
   with the validating webhook off.
 - **Controller chart.** With `mandatory.enabled`, `sidecar.image` must be tagged
   `vX.Y.Z`, optionally with `@sha256:...`: the admission policy already refused the
-  pods any other form produced.
+  pods any other form produced. The release must also be 0.11.3 or later.
+- **Mandatory filtering.** The admission policy now also requires the sidecar to drop
+  `ALL`, add `NET_ADMIN`, keep its startup probe and mount its policy at `/app/policy`.
+  The webhook's sidecar always did. New and optional, `mandatory.allowedDigests` lists
+  the only sidecar digests admitted; see
+  [mandatory filtering](kubernetes.md#mandatory-filtering).
+- **Policy ConfigMaps.** The controller no longer overwrites a ConfigMap of the name it
+  needs that it did not make. The policy goes not Ready with reason
+  `ConfigMapConflict` until you rename or delete that ConfigMap.
 - **Workload capabilities.** The webhook refuses a pod, or a debug container, that adds
   `SYS_ADMIN`, `BPF`, `SYS_MODULE` or `SYS_RAWIO`, as it does `NET_ADMIN`: each could
   be used to get round the filter. Remove the capability, or run that pod unfiltered.
 - **Controller deployment.** Both installs now add a PodDisruptionBudget, the chart
   only with more than one replica, and the controller's RBAC loses verbs it never used.
 - **HTTP keep-alive.** Each plain HTTP request on an open connection now meets the
-  policy in force, not the one the connection opened under. A change that restarts the
+  policy in force, not the one the connection opened under. The first request, or TLS
+  handshake, on a connection opened just before a change does too. A change that restarts the
   filter services, such as a denylist edit, closes idle HTTP connections at their next
   request; clients reconnect.
 - **Policy typos.** A key g0efilter does not know is still ignored, and now logged as
   `policy.unknown_keys`.
+- **One policy document.** A policy file holding a second YAML document is refused; all
+  but the first used to be ignored. Merge them into one.
 - **International wildcards.** A wildcard entry written with non-ASCII letters now
   matches the subdomains it names. It matched nothing before, so an allowlist blocked
   them and a denylist let them through.
@@ -31,10 +50,13 @@
   a byte is logged as `https.dst_conn_no_response` or `http.dst_conn_no_response`.
 - **Grants.** The relay refuses to start on a `RELAY_MAX_MINUTES` that is not a whole
   number, and the MCP server and `request` on a `RELAY_WAIT` with no unit (`120`, not
-  `120s`); each used to mean the default. The approval service refuses a `maxPending`
-  or `maxPerHour` below 1.
+  `120s`); each used to mean the default. The approval service refuses a `maxMinutes`,
+  `maxPending` or `maxPerHour` below 1, a workload's own `maxMinutes` included; 0 used
+  to mean the default.
 - **GitHub Action.** On a GitHub-hosted runner in GitHub's egress proxy trial, setup
-  restores direct DNS; see [GitHub Actions](github-actions.md).
+  restores direct DNS; `restore-direct-dns: false` leaves the runner alone. A release
+  image that cannot be pulled now fails the step rather than running `:latest`. See
+  [GitHub Actions](github-actions.md).
 
 ## From 0.11: tighter defaults
 
