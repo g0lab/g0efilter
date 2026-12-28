@@ -1,6 +1,7 @@
 package e2e_test
 
 import (
+	"net"
 	"strconv"
 	"strings"
 	"testing"
@@ -293,6 +294,51 @@ allowlist:
 			Event:  "dns.blocked",
 			Fields: map[string]string{"qname": "notify-sink"},
 		}, 3*time.Second)
+	})
+}
+
+func TestPhase32IgnoredAlerts(t *testing.T) {
+	t.Parallel()
+
+	mode := harness.ModeFromEnv(t)
+	if mode == harness.FilterModeDNS {
+		t.Skip("dns mode accepts direct-IP traffic, so it never blocks a port")
+	}
+
+	const (
+		blockedIP   = "192.0.2.10"
+		ignoredPort = 3478
+		alertedPort = 3479
+	)
+
+	cfg := harness.NotifyConfig(t, mode)
+	cfg.NotifyIgnore = "port:" + strconv.Itoa(ignoredPort)
+	s := harness.StartStack(t, cfg)
+
+	if mode == harness.FilterModeDNSStrict {
+		t.Run("a blocked lookup has no port, so it still alerts", func(t *testing.T) {
+			s.AssertBlocked(t, "https://denied.g0lab.com")
+			waitForAlertDeliveries(t, s, "denied.g0lab.com")
+		})
+	}
+
+	t.Run("an ignored port is blocked over TCP and UDP without an alert", func(t *testing.T) {
+		mark := s.AgentLogMark(t)
+		ignored := net.JoinHostPort(blockedIP, strconv.Itoa(ignoredPort))
+		alerted := net.JoinHostPort(blockedIP, strconv.Itoa(alertedPort))
+
+		s.AssertUnreachable(t, "http://"+ignored)
+		s.AssertIPVerdictSince(t, mark, "BLOCKED", blockedIP, ignoredPort, "TCP")
+		s.UDPProbe(t, blockedIP, ignoredPort)
+		s.AssertIPVerdictSince(t, mark, "BLOCKED", blockedIP, ignoredPort, "UDP")
+
+		// Alerts are sent in order, so once this one lands an earlier one would have too.
+		s.UDPProbe(t, blockedIP, alertedPort)
+		waitForAlertDeliveries(t, s, alerted)
+
+		if got := s.NotificationsReceived(t); strings.Contains(got, ignored) {
+			t.Errorf("the ignored port alerted: %s", got)
+		}
 	})
 }
 
