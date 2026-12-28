@@ -23,6 +23,7 @@ services:
       # The sink is never allow-listed, so export has to bypass the agent's own policy.
       OTEL_EXPORTER_OTLP_ENDPOINT: http://notify-sink:8080/cgi-bin/otlp
       NOTIFICATION_URLS: ${NOTIFICATION_URLS:-}
+      NOTIFICATION_IGNORE_DOMAINS: ${E2E_NOTIFY_IGNORE:-}
       GRANTS_PATH: ${GRANTS_PATH:-}
       HEALTH_SOCKET_PATH: ${HEALTH_SOCKET_PATH:-}
     cap_add:

@@ -207,6 +207,7 @@ func (c StackConfig) composeEnv() map[string]string {
 		"LEARNING_MODE":      strconv.FormatBool(c.LearningMode),
 		"ENFORCE":            c.Enforce,
 		"NOTIFICATION_URLS":  c.NotifyURLs,
+		"E2E_NOTIFY_IGNORE":  c.NotifyIgnore,
 		"GRANTS_PATH":        c.GrantsPath,
 		"HEALTH_SOCKET_PATH": c.healthSocketPath(),
 		"E2E_AGENT_DNS":      c.AgentDNS,

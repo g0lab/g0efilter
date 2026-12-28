@@ -125,6 +125,10 @@ test("parseIgnoreRule drops empty and malformed patterns", () => {
   assert.equal(parseIgnoreRule("component:"), null);
   assert.equal(parseIgnoreRule("10.0.0.0/64"), null);
   assert.equal(parseIgnoreRule("1.2.3.4:443"), null);
+
+  for (const port of ["", "0", "65536", "-1", "+1", "https", "80-90", "443/tcp", "0x50", "1e3"]) {
+    assert.equal(parseIgnoreRule(`port:${port}`), null, port);
+  }
 });
 
 test("parseIgnoreList accepts the newline input and the comma-joined form", () => {
@@ -160,6 +164,16 @@ test("ntp is UDP to port 123, never TCP or another port", () => {
   assert.ok(!matches("ntp", { dest: "91.189.91.113:443", protocol: "UDP" }));
   assert.ok(!matches("ntp", { dest: "91.189.91.113:123" }), "no protocol: not ntp");
   assert.ok(!matches("local", { dest: "91.189.91.113:123", protocol: "UDP" }), "local is addresses");
+});
+
+test("a port rule matches the destination port over any protocol", () => {
+  assert.ok(matches("port:3478", { dest: "192.0.2.10:3478", protocol: "UDP" }));
+  assert.ok(matches("port:3478", { dest: "192.0.2.10:3478", protocol: "TCP" }));
+  assert.ok(matches("port:3478", { host: "example.com", port: "3478" }), "no protocol");
+  assert.ok(matches("port:65535", { port: "65535" }), "the highest port");
+  assert.ok(!matches("port:3478", { dest: "192.0.2.10:34780", protocol: "UDP" }));
+  assert.ok(!matches("port:53", { component: "dns", host: "example.com" }), "a dns block has no port");
+  assert.ok(!matches("port:123", { dest: "2001:db8::123" }), "a bare IPv6 address has no port");
 });
 
 test("ntp never reads a bare IPv6 address's last group as the port", () => {

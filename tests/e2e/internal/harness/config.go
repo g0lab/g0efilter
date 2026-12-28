@@ -51,6 +51,9 @@ type StackConfig struct {
 
 	NotifyURLs string
 
+	// NotifyIgnore is the agent's NOTIFICATION_IGNORE_DOMAINS; empty alerts on every block.
+	NotifyIgnore string
+
 	// GrantsPath is the agent's GRANTS_PATH; empty leaves grants files off.
 	GrantsPath string
 
@@ -148,7 +151,7 @@ func newPolicyDir() (string, error) {
 func (c StackConfig) fingerprint() string {
 	return strings.Join([]string{
 		string(c.Mode), c.DefaultAction, strconv.FormatBool(c.LearningMode), c.Enforce,
-		c.NotifyURLs, c.GrantsPath, c.PolicyDir, c.AgentImage, c.TesterImage, c.AgentMemoryLimit,
+		c.NotifyURLs, c.NotifyIgnore, c.GrantsPath, c.PolicyDir, c.AgentImage, c.TesterImage, c.AgentMemoryLimit,
 	}, "|")
 }
 

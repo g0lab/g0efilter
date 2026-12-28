@@ -181,6 +181,7 @@ still blocked and logged.
 ```yaml
     notification-ignore: |
       *.telemetry.example.com
+      port:3478
       ip-only
 ```
 

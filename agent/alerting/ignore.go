@@ -65,6 +65,10 @@ func parseIgnoreRule(pattern string) (ignoreRule, bool) {
 		return componentRule{component: component}, true
 	}
 
+	if port, ok := parsePortRule(pattern); ok {
+		return port, true
+	}
+
 	prefix, err := netip.ParsePrefix(pattern)
 	if err == nil {
 		return prefixRule{prefix: prefix.Masked()}, true
@@ -75,7 +79,7 @@ func parseIgnoreRule(pattern string) (ignoreRule, bool) {
 		return prefixRule{prefix: netip.PrefixFrom(addr, addr.BitLen())}, true
 	}
 
-	// A domain holds neither character: this is a malformed CIDR or a host:port.
+	// A domain holds neither character: this is a malformed CIDR, port rule or host:port.
 	if strings.ContainsAny(pattern, "/:") {
 		slog.Warn("notification.ignore_rule_invalid", "pattern", pattern)
 
@@ -168,6 +172,29 @@ type ntpRule struct{}
 
 func (ntpRule) matches(info BlockedConnectionInfo) bool {
 	return strings.EqualFold(info.Protocol, "udp") && destinationPort(info) == "123"
+}
+
+// portRule suppresses blocks to one destination port, whatever the protocol.
+type portRule struct {
+	port string
+}
+
+func parsePortRule(pattern string) (portRule, bool) {
+	text, found := strings.CutPrefix(pattern, "port:")
+	if !found {
+		return portRule{}, false
+	}
+
+	port, err := strconv.ParseUint(text, 10, 16)
+	if err != nil || port == 0 {
+		return portRule{}, false
+	}
+
+	return portRule{port: strconv.FormatUint(port, 10)}, true
+}
+
+func (p portRule) matches(info BlockedConnectionInfo) bool {
+	return destinationPort(info) == p.port
 }
 
 // destinationPort checks both fields, as destinationAddr does.

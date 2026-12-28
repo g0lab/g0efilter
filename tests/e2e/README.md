@@ -52,9 +52,9 @@ coverage means all three, which is how CI runs them:
 | Mode | Suites |
 | --- | --- |
 | every mode | shared phases, learning, resources, load, notifications, resilience, clean shutdown, production image, DNS over TCP, metrics, throughput |
-| `https` | adds IPv6, audit, images, IP port constraints, proxy port guards, HTTPS evasion |
+| `https` | adds IPv6, audit, images, ignored alerts, IP port constraints, proxy port guards, HTTPS evasion |
 | `dns` | adds IP allowlist, proxy port guards |
-| `dns-strict` | adds dns-strict enforcement, IP allowlist, IP/domain port constraints, grant requests, answer integrity |
+| `dns-strict` | adds dns-strict enforcement, IP allowlist, ignored alerts, IP/domain port constraints, grant requests, answer integrity |
 
 The suite builds `g0efilter:test` and `g0efilter:production` from the repository
 source when they are missing, so a fresh clone needs no separate step. It will not
