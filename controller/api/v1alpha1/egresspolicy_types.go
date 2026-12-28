@@ -191,7 +191,7 @@ type NotificationsSpec struct {
 	// accepts domains and wildcards such as `*.telemetry.example.com`, addresses and
 	// CIDRs, the address classes `multicast`, `loopback`, `link-local`, `private`,
 	// `unspecified` and `local`, `ntp` (UDP to port 123), `default` (`local` and
-	// `ntp`), `component:<name>`, and `ip-only`.
+	// `ntp`), `port:<number>` (any protocol), `component:<name>`, and `ip-only`.
 	// +optional
 	// +listType=atomic
 	IgnoreDomains []string `json:"ignoreDomains,omitempty"`

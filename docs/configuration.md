@@ -116,6 +116,7 @@ not alert. The block is still enforced and logged.
 | `public` | anything `local` does not match |
 | `ntp` | a host's clock sync: UDP to port 123 (TCP to 123 still alerts) |
 | `default` | `local` and `ntp`: the noise every host makes |
+| `port:3478` | destinations on that port, over any protocol; one port per entry. A blocked DNS lookup has no port, so it still alerts |
 | `component:dns` | every block reported by that component |
 | `ip-only` | blocks with no hostname, such as raw nflog verdicts |
 

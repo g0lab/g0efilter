@@ -188,6 +188,13 @@ function isDefaultNoise(entry) {
   return (addr !== null && isLocal(unmap(addr))) || isNTP(entry);
 }
 
+// Digits alone, as strconv.ParseUint reads them: Number() would also take "", "0x50" and "1e3".
+function parsePort(text) {
+  const port = /^\d+$/.test(text) ? Number(text) : 0;
+
+  return port >= 1 && port <= 65535 ? String(port) : null;
+}
+
 function parseIgnoreRule(pattern) {
   pattern = pattern.trim().toLowerCase();
   if (pattern === "") return null;
@@ -209,6 +216,12 @@ function parseIgnoreRule(pattern) {
     const component = pattern.slice("component:".length);
 
     return component === "" ? null : (entry) => entry.component.toLowerCase() === component;
+  }
+
+  if (pattern.startsWith("port:")) {
+    const port = parsePort(pattern.slice("port:".length));
+
+    return port === null ? null : (entry) => destinationPort(entry) === port;
   }
 
   const prefix = parsePrefix(pattern);

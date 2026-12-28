@@ -92,8 +92,8 @@ inputs:
       job summary collapses into their own group. Accepts domains
       (`example.com`, `*.example.com`), addresses and CIDRs (`10.0.0.0/8`),
       address classes (`multicast`, `loopback`, `link-local`, `private`,
-      `local`), `ntp` (UDP to port 123), `default`, `component:<name>` and
-      `ip-only`. Added to the default group unless
+      `local`), `ntp` (UDP to port 123), `default`, `port:<number>` (any
+      protocol), `component:<name>` and `ip-only`. Added to the default group unless
       `notification-ignore-default` is `false`.
     required: false
     default: ''

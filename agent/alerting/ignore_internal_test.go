@@ -133,6 +133,28 @@ func TestIgnoreNTPAndDefaultRules(t *testing.T) {
 	})
 }
 
+func TestIgnorePortRuleMatchesAnyProtocol(t *testing.T) {
+	t.Parallel()
+
+	udp := BlockedConnectionInfo{DestinationIP: "192.0.2.10", DestinationPort: "3478", Protocol: "UDP"}
+	tcp := BlockedConnectionInfo{DestinationIP: "192.0.2.10", DestinationPort: "3478", Protocol: "TCP"}
+	named := BlockedConnectionInfo{Destination: "example.com", DestinationPort: "3478"}
+	otherPort := BlockedConnectionInfo{DestinationIP: "192.0.2.10", DestinationPort: "34780", Protocol: "UDP"}
+	sourceOnly := BlockedConnectionInfo{DestinationIP: "192.0.2.10", SourcePort: "3478", DestinationPort: "443"}
+	lookup := BlockedConnectionInfo{Destination: "example.com", Component: "dns"}
+
+	runIgnoreCases(t, []ignoreCase{
+		{"udp to the port", "port:3478", udp, true},
+		{"tcp to the port", "port:3478", tcp, true},
+		{"a named destination with no protocol", "port:3478", named, true},
+		{"a host:port destination", "port:3478", BlockedConnectionInfo{Destination: "192.0.2.10:3478"}, true},
+		{"another port", "port:3478", otherPort, false},
+		{"the source port is not the destination's", "port:3478", sourceOnly, false},
+		{"a dns block has no port", "port:53", lookup, false},
+		{"the highest port", "port:65535", BlockedConnectionInfo{DestinationPort: "65535"}, true},
+	})
+}
+
 func TestCompileIgnoreRulesSkipsUnusable(t *testing.T) {
 	t.Parallel()
 
@@ -169,7 +191,10 @@ func TestIgnoreRulesAreORed(t *testing.T) {
 func TestUnusableIgnorePatternsAreRejected(t *testing.T) {
 	t.Parallel()
 
-	for _, pattern := range []string{"10.0.0.0/33", "1.2.3.4:443", "10.0.0.0/", "component:"} {
+	for _, pattern := range []string{
+		"10.0.0.0/33", "1.2.3.4:443", "10.0.0.0/", "component:",
+		"port:", "port:0", "port:65536", "port:-1", "port:+1", "port:https", "port:80-90", "port:443/tcp",
+	} {
 		rule, ok := parseIgnoreRule(pattern)
 		if ok {
 			t.Errorf("parseIgnoreRule(%q) = %#v, want rejected", pattern, rule)
