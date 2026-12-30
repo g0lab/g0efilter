@@ -150,6 +150,12 @@
       "groupName": "{{manager}} digests"
     },
     {
+      "description": "A tool version passed to an action, such as setup-kubectl's version, has nowhere to hold a digest, so pinning one fails its branch on every run. Renovate reads these inputs itself, so they need no renovate comment.",
+      "matchManagers": ["github-actions"],
+      "matchDatasources": ["github-releases"],
+      "pinDigests": false
+    },
+    {
       "description": "image-scan.yaml runs Grype and Trivy on every release. A new digest under the same tag is how a hijacked scanner would arrive (Trivy's tags were moved to malware in March 2026), so those bumps wait for a person, in their own branch so they hold back no other digest.",
       "matchPackageNames": ["ghcr.io/anchore/grype", "ghcr.io/aquasecurity/trivy"],
       "matchUpdateTypes": ["digest"],
@@ -157,10 +163,11 @@
       "automerge": false
     },
     {
-      "description": "A scanner's new version runs third-party code on every scan and changes what it reports, so it waits for a person as its digests do, after the two-day soak, in its own branch.",
+      "description": "A scanner's new version runs third-party code on every scan and changes what it reports, so it waits for a person as its digests do, in its own branch. ghcr.io gives no release times, so the default timestamp-required would hold it forever; whoever merges checks the release is two days old.",
       "matchPackageNames": ["ghcr.io/anchore/grype", "ghcr.io/aquasecurity/trivy"],
       "matchUpdateTypes": ["minor", "patch"],
       "groupName": "image scanners",
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
       "automerge": false
     },
     {
@@ -191,9 +198,11 @@
       "enabled": true
     },
     {
-      "description": "Renovate releases several times a day; take its own image weekly so its pin is not a daily PR.",
+      "description": "Renovate releases several times a day; take its own image weekly so its pin is not a daily PR. ghcr.io gives no release times to soak by, and the image holds the app token, so a person checks each update's age and merges it.",
       "matchPackageNames": ["ghcr.io/renovatebot/renovate"],
-      "schedule": ["* * * * 1"]
+      "schedule": ["* * * * 1"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "automerge": false
     },
     {
       "description": "ci-go.yaml and scripts/install-tools.sh pin golangci-lint separately, through two datasources. Group them so one PR moves both; tests/repo fails a bump that misses one.",

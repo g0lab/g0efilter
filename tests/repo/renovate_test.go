@@ -496,3 +496,76 @@ func TestRenovateSkipsIndirectPseudoVersionsAndMajorsButNotTaggedUpdates(t *test
 		}
 	}
 }
+
+// Renovate reads a tool version passed to an action itself. A comment would propose each bump
+// twice, and pinning a digest the input cannot hold fails the branch on every run.
+func TestRenovateReadsKubectlOnceAndPinsNoDigestForIt(t *testing.T) {
+	t.Parallel()
+
+	rules := readRenovateRules(t)
+
+	for _, name := range []string{".github/workflows/ci-go.yaml", ".github/workflows/test.yaml"} {
+		if !strings.Contains(readFile(t, filepath.Join("..", "..", name)), "uses: azure/setup-kubectl@") {
+			t.Errorf("%s no longer sets up kubectl; drop it from this test", name)
+		}
+
+		for _, pin := range commentPins(t, name) {
+			if pin.depName == "kubernetes/kubernetes" {
+				t.Errorf("%s marks kubectl with a renovate comment as well", name)
+			}
+		}
+
+		tool := renovateDep{
+			manager: "github-actions", datasource: "github-releases", name: "kubernetes/kubernetes", file: name,
+		}
+		if got := renovateSetting(t, rules, tool, "pinDigests"); got != false {
+			t.Errorf("kubectl in %s: pinDigests = %v, want false", name, got)
+		}
+
+		action := renovateDep{
+			manager: "github-actions", datasource: "github-tags", name: "azure/setup-kubectl", file: name, depType: "action",
+		}
+		if got := renovateSetting(t, rules, action, "pinDigests"); got != nil {
+			t.Errorf("the setup-kubectl action in %s: pinDigests = %v, want the top-level setting", name, got)
+		}
+	}
+}
+
+// ghcr.io gives no release times, so requiring one holds an update forever. Without it nothing
+// enforces the soak, so none of these may merge unattended.
+func TestRenovateOffersGhcrImageUpdatesToAPersonWithoutAReleaseTime(t *testing.T) {
+	t.Parallel()
+
+	rules := readRenovateRules(t)
+	found := 0
+
+	for _, file := range workflowFiles(t) {
+		name := ".github/workflows/" + filepath.Base(file)
+
+		for _, pin := range commentPins(t, name) {
+			if !strings.HasPrefix(pin.depName, "ghcr.io/") {
+				continue
+			}
+
+			found++
+
+			for _, update := range []string{"minor", "patch"} {
+				dep := renovateDep{
+					manager: "custom.regex", datasource: pin.datasource, name: pin.depName, file: name,
+					currentValue: pin.version, updateType: update,
+				}
+				if got := renovateSetting(t, rules, dep, "minimumReleaseAgeBehaviour"); got != "timestamp-optional" {
+					t.Errorf("a %s update of %s: minimumReleaseAgeBehaviour = %v, want timestamp-optional", update, pin.depName, got)
+				}
+
+				if got := renovateSetting(t, rules, dep, "automerge"); got != false {
+					t.Errorf("a %s update of %s: automerge = %v, want false", update, pin.depName, got)
+				}
+			}
+		}
+	}
+
+	if found == 0 {
+		t.Fatal("no workflow pins a ghcr.io image; the pattern no longer matches")
+	}
+}
