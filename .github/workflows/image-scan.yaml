@@ -30,7 +30,7 @@ concurrency:
 
 env:
   # renovate: datasource=docker
-  GRYPE_IMAGE: 'ghcr.io/anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c'
+  GRYPE_IMAGE: 'ghcr.io/anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77'
   # renovate: datasource=docker
   TRIVY_IMAGE: 'ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36'
 
