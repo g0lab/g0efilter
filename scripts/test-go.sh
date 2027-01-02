@@ -51,7 +51,7 @@ GOWORK=off go -C controller vet ./...
 # the API server's own validation, not just by the Go types. Unpinned, setup-envtest
 # takes the newest release; Renovate moves this with the k8s.io modules instead.
 # renovate: datasource=github-releases depName=kubernetes-sigs/controller-tools
-ENVTEST_K8S_VERSION=1.37.0
+ENVTEST_K8S_VERSION=1.38.0
 KUBEBUILDER_ASSETS="$(GOWORK=off go -C controller tool setup-envtest use -p path "$ENVTEST_K8S_VERSION")" \
   GOWORK=off go -C controller test -race -covermode=atomic -coverpkg=./... -coverprofile=coverage.txt ./...
 if [[ "$RUN_LINT" == true ]]; then
